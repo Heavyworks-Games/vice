@@ -68,6 +68,10 @@ const api: TermDeskAPI = {
     return () => ipcRenderer.removeListener('remote:status', handler);
   },
 
+  // Self-Updater
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  applyUpdate: (targetSha) => ipcRenderer.invoke('updater:apply', targetSha),
+
   // Events
   onSessionData: (cb) => {
     const handler = (

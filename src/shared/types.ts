@@ -229,6 +229,18 @@ export interface SessionFeedSnapshot {
   updatedAt: number;
 }
 
+export interface UpdateCheckResult {
+  ok: boolean;
+  currentSha: string;
+  currentShortSha: string;
+  latestSha: string;
+  latestShortSha: string;
+  latestMessage?: string;
+  latestDate?: string;
+  updateAvailable: boolean;
+  error?: string;
+}
+
 export interface FileInspectResult {
   ok: boolean;
   error?: string;
@@ -316,6 +328,10 @@ export interface TermDeskAPI {
   disconnectRemoteDevice: (deviceId?: string) => Promise<RemoteAccessStatus>;
   installCloudflared: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   onRemoteStatus: (cb: (status: RemoteAccessStatus) => void) => () => void;
+
+  // Self-Updater (GitHub main branch)
+  checkForUpdates: () => Promise<UpdateCheckResult>;
+  applyUpdate: (targetSha?: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Events
   onSessionData: (

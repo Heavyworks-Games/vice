@@ -266,6 +266,18 @@ export function installRemoteBrowserTransport(): void {
     installCloudflared: () => Promise.resolve({ ok: false, error: 'PC only' }),
     onRemoteStatus: () => () => {},
 
+    checkForUpdates: () =>
+      Promise.resolve({
+        ok: false,
+        currentSha: '',
+        currentShortSha: '',
+        latestSha: '',
+        latestShortSha: '',
+        updateAvailable: false,
+        error: 'PC only',
+      }),
+    applyUpdate: () => Promise.resolve({ ok: false, error: 'PC only' }),
+
     onSessionData: (cb) => {
       dataListeners.add(cb);
       return () => dataListeners.delete(cb);

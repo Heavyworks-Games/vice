@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   BellRing,
+  Check,
   ChevronDown,
   Columns2,
+  Download,
   ExternalLink,
   EyeOff,
   FolderOpen,
@@ -10,6 +13,7 @@ import {
   GitBranch,
   History,
   KeyRound,
+  Loader2,
   Maximize2,
   Minus,
   Pencil,
@@ -18,6 +22,7 @@ import {
   Plus,
   Power,
   Radio,
+  RefreshCw,
   Rows2,
   Search,
   Send,
@@ -40,6 +45,7 @@ import type {
   TerminalSession,
   ToolAvailability,
   ToolKind,
+  UpdateCheckResult,
   WorkspaceFolder,
 } from './shared/types';
 import {
@@ -105,6 +111,12 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateApplying, setUpdateApplying] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateApplyMessage, setUpdateApplyMessage] = useState<string | null>(null);
+  const updateMenuRef = useRef<HTMLDivElement | null>(null);
   const [newTabModalOpen, setNewTabModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -178,6 +190,63 @@ export default function App() {
       // ignore
     }
   }, [isRemoteBrowser]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    if (isRemoteBrowser) return;
+    setUpdateChecking(true);
+    setUpdateApplyMessage(null);
+    try {
+      const res = await window.termdesk.checkForUpdates();
+      setUpdateInfo(res);
+    } finally {
+      setUpdateChecking(false);
+    }
+  }, [isRemoteBrowser]);
+
+  const handleApplyUpdate = useCallback(async () => {
+    if (isRemoteBrowser || updateApplying) return;
+    setUpdateApplying(true);
+    setUpdateApplyMessage(null);
+    try {
+      const res = await window.termdesk.applyUpdate(updateInfo?.latestSha || undefined);
+      if (res.ok) {
+        setUpdateApplyMessage(
+          'Updater launched in a separate window. Vice will restart automatically once built.'
+        );
+      } else {
+        setUpdateApplyMessage(res.error || 'Failed to launch updater.');
+      }
+    } finally {
+      setUpdateApplying(false);
+    }
+  }, [isRemoteBrowser, updateApplying, updateInfo?.latestSha]);
+
+  // Silent background update check 4s after startup + close update popover on outside click
+  useEffect(() => {
+    if (isRemoteBrowser) return;
+    const t = window.setTimeout(() => {
+      handleCheckUpdates().catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(t);
+  }, [isRemoteBrowser, handleCheckUpdates]);
+
+  useEffect(() => {
+    if (!updatePopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (updateMenuRef.current && !updateMenuRef.current.contains(e.target as Node)) {
+        setUpdatePopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setUpdatePopoverOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [updatePopoverOpen]);
 
   const refreshHistory = useCallback(async () => {
     setIsScanning(true);
@@ -1364,6 +1433,116 @@ export default function App() {
         </div>
 
         <div className="titlebar-right">
+          {/* Check for Updates button + 1-click self-updater popover */}
+          {!isRemoteBrowser && (
+            <div className="update-menu-wrap" ref={updateMenuRef}>
+              <button
+                className={`update-trigger-btn ${
+                  updateInfo?.updateAvailable ? 'has-update' : ''
+                } ${updatePopoverOpen ? 'active' : ''}`}
+                title={
+                  updateInfo?.updateAvailable
+                    ? `Update available (${updateInfo.latestShortSha}) — Click to update Vice`
+                    : 'Check for updates from GitHub'
+                }
+                onClick={() => {
+                  setUpdatePopoverOpen((v) => {
+                    const next = !v;
+                    if (next) handleCheckUpdates().catch(() => {});
+                    return next;
+                  });
+                }}
+              >
+                {updateChecking ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <ArrowUpCircle size={13} />
+                )}
+                <span>{updateInfo?.updateAvailable ? 'Update' : 'Check Update'}</span>
+                {updateInfo?.updateAvailable && <span className="update-avail-dot" />}
+              </button>
+
+              {updatePopoverOpen && (
+                <div className="dropdown-menu update-popover">
+                  <div className="dropdown-header">Vice Updater (GitHub)</div>
+                  <div className="update-popover-body">
+                    {updateChecking && !updateInfo ? (
+                      <div className="update-row-muted">
+                        <Loader2 size={13} className="spin" /> Checking GitHub for latest commit...
+                      </div>
+                    ) : updateInfo && !updateInfo.ok ? (
+                      <div className="update-error-msg">
+                        Could not check updates: {updateInfo.error}
+                      </div>
+                    ) : updateInfo ? (
+                      <>
+                        <div className="update-sha-grid">
+                          <span className="update-sha-label">Installed</span>
+                          <code className="update-sha-val">{updateInfo.currentShortSha}</code>
+                          <span className="update-sha-label">Latest</span>
+                          <code className="update-sha-val">{updateInfo.latestShortSha}</code>
+                        </div>
+
+                        {updateInfo.latestMessage && (
+                          <div className="update-commit-msg" title={updateInfo.latestMessage}>
+                            {updateInfo.latestMessage}
+                          </div>
+                        )}
+
+                        {updateInfo.updateAvailable ? (
+                          <button
+                            className="btn sm primary"
+                            style={{ width: '100%', justifyContent: 'center' }}
+                            disabled={updateApplying}
+                            onClick={handleApplyUpdate}
+                          >
+                            {updateApplying ? (
+                              <>
+                                <Loader2 size={12} className="spin" /> Launching Updater...
+                              </>
+                            ) : (
+                              <>
+                                <Download size={12} /> Update Now ({updateInfo.latestShortSha})
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <div className="update-uptodate">
+                            <Check size={13} /> You&apos;re up to date!
+                          </div>
+                        )}
+                      </>
+                    ) : null}
+
+                    {updateApplyMessage && (
+                      <div className="update-apply-note">{updateApplyMessage}</div>
+                    )}
+
+                    <div className="update-popover-footer">
+                      <button
+                        className="btn sm"
+                        disabled={updateChecking}
+                        onClick={() => handleCheckUpdates()}
+                      >
+                        <RefreshCw size={11} className={updateChecking ? 'spin' : ''} /> Re-check
+                      </button>
+                      {updateInfo?.ok && !updateInfo.updateAvailable && (
+                        <button
+                          className="btn sm"
+                          disabled={updateApplying}
+                          onClick={handleApplyUpdate}
+                          title="Force reinstall latest build from GitHub"
+                        >
+                          Reinstall
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             className={`icon-btn ${broadcastOpen ? 'active' : ''}`}
             title="Multi-Prompt Broadcast Bar (Ctrl+Shift+B)"

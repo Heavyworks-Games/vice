@@ -121,13 +121,22 @@ try {
   if ($running) {
     Write-Step "Closing running Vice instance for update..."
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 1100
   }
 
   # 5) Copy packaged app to %LOCALAPPDATA%\Programs\Vice\app
   Write-Step "Installing application to $AppDir"
   New-Item -ItemType Directory -Force -Path $InstallRoot, $BinDir | Out-Null
-  if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
+  if (Test-Path $AppDir) {
+    for ($try = 0; $try -lt 4; $try++) {
+      try {
+        Remove-Item -Recurse -Force $AppDir -ErrorAction Stop
+        break
+      } catch {
+        Start-Sleep -Milliseconds 600
+      }
+    }
+  }
   Copy-Item -Recurse -Force $UnpackedDir $AppDir
 
   $InstalledExe = Join-Path $AppDir 'Vice.exe'

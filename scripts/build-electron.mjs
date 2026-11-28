@@ -1,8 +1,34 @@
 import esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execSync } from 'node:child_process';
 
 fs.mkdirSync(path.resolve('dist-electron'), { recursive: true });
+
+// Stamp current git commit SHA into dist-electron/build-info.json for 1-click self-updates
+let sha = '';
+let shortSha = '';
+try {
+  sha = execSync('git rev-parse HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  shortSha = sha.slice(0, 7);
+} catch {
+  // non-git build fallback
+}
+fs.writeFileSync(
+  path.resolve('dist-electron', 'build-info.json'),
+  JSON.stringify(
+    {
+      sha,
+      shortSha,
+      repo: 'OxygenButBeta/vice',
+      branch: 'main',
+      builtAt: new Date().toISOString(),
+    },
+    null,
+    2
+  ),
+  'utf8'
+);
 
 const shared = {
   bundle: true,

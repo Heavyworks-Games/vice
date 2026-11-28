@@ -21,6 +21,7 @@ import { scanAllHistory } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
 import { buildSessionFeed } from './services/sessionFeed';
+import { applyUpdate, checkForUpdates } from './services/updater';
 import { getGitStatus } from './services/gitService';
 import {
   classifyFileKind,
@@ -536,6 +537,10 @@ function registerIpc(): void {
   remoteBridge.on('status', (status) => {
     sendToRenderer('remote:status', status);
   });
+
+  // Self-Updater (GitHub main branch)
+  ipcMain.handle('updater:check', () => checkForUpdates());
+  ipcMain.handle('updater:apply', (_e, targetSha?: string) => applyUpdate(targetSha));
 
   // Forward PTY events to renderer
   ptyManager.on('data', (payload) => {
