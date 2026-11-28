@@ -1,4 +1,4 @@
-# Vice Terminal - Single-Command Windows Installer (Heavyworks)
+# Vice Terminal - Single-Command Windows Installer
 # Local:  .\install.ps1
 # Remote: irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
 
@@ -34,7 +34,7 @@ $StartMenu   = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vice.lnk'
 $DesktopLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vice.lnk'
 
 Write-Host ""
-Write-Host "  VICE - Heavyworks Terminal Setup" -ForegroundColor White
+Write-Host "  VICE - Windows Terminal Setup" -ForegroundColor White
 Write-Host "  Claude Code & Antigravity Unified ConPTY Hub" -ForegroundColor DarkGray
 Write-Host ""
 
@@ -79,7 +79,7 @@ if (-not $SourceDir) {
   Write-Ok "Using local repository: $SourceDir"
 }
 
-# 3) Install dependencies & package native Windows Vice.exe (custom icon + Heavyworks metadata)
+# 3) Install dependencies & package native Windows Vice.exe (custom icon)
 Push-Location $SourceDir
 try {
   $pkgInfo = Get-Content (Join-Path $SourceDir 'package.json') -Raw | ConvertFrom-Json
@@ -130,7 +130,11 @@ start "" "$InstalledExe" %*
   $VicePs1 = Join-Path $BinDir 'vice.ps1'
   @"
 `$env:ELECTRON_RUN_AS_NODE = `$null
-Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
+if (`$args.Count -gt 0) {
+  Start-Process -FilePath "$InstalledExe" -ArgumentList `$args -WorkingDirectory (Get-Location).Path
+} else {
+  Start-Process -FilePath "$InstalledExe" -WorkingDirectory (Get-Location).Path
+}
 "@ | Set-Content -Path $VicePs1 -Encoding ASCII
 
   # Add $BinDir to User PATH (deduplicated) + refresh current session PATH
@@ -153,7 +157,7 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
   $sm.TargetPath = $InstalledExe
   $sm.WorkingDirectory = $AppDir
   $sm.IconLocation = "$InstalledExe,0"
-  $sm.Description = 'Vice - Unified AI Terminal by Heavyworks'
+  $sm.Description = 'Vice - Unified AI Terminal'
   $sm.Save()
   Write-Ok "Start Menu / Windows Search shortcut created."
 
@@ -162,12 +166,12 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
     $dt.TargetPath = $InstalledExe
     $dt.WorkingDirectory = $AppDir
     $dt.IconLocation = "$InstalledExe,0"
-    $dt.Description = 'Vice - Unified AI Terminal by Heavyworks'
+    $dt.Description = 'Vice - Unified AI Terminal'
     $dt.Save()
     Write-Ok "Desktop shortcut created."
   }
 
-  # 8) Write uninstaller & register in Windows Apps & Features (Publisher: Heavyworks)
+  # 8) Write uninstaller & register in Windows Apps & Features
   $UninstallScript = Join-Path $InstallRoot 'uninstall.ps1'
   @"
 `$ErrorActionPreference = 'SilentlyContinue'
@@ -181,23 +185,25 @@ Start-Sleep -Milliseconds 500
 
 Remove-Item -Force '$StartMenu'
 Remove-Item -Force '$DesktopLnk'
+Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal' -Recurse -Force
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice' -Recurse -Force
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
 Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -ForegroundColor Yellow
 "@ | Set-Content -Path $UninstallScript -Encoding ASCII
 
-  $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice'
+  $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal'
+  Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice' -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -Path $RegPath -Force | Out-Null
   Set-ItemProperty -Path $RegPath -Name 'DisplayName' -Value 'Vice'
-  Set-ItemProperty -Path $RegPath -Name 'Publisher' -Value 'Heavyworks'
+  Set-ItemProperty -Path $RegPath -Name 'Publisher' -Value 'Vice'
   Set-ItemProperty -Path $RegPath -Name 'DisplayVersion' -Value $AppVersion
   Set-ItemProperty -Path $RegPath -Name 'InstallLocation' -Value $AppDir
   Set-ItemProperty -Path $RegPath -Name 'DisplayIcon' -Value "$InstalledExe,0"
   Set-ItemProperty -Path $RegPath -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$UninstallScript`""
   Set-ItemProperty -Path $RegPath -Name 'NoModify' -Value 1 -Type DWord
   Set-ItemProperty -Path $RegPath -Name 'NoRepair' -Value 1 -Type DWord
-  Write-Ok "Registered in Windows Apps & Features (Publisher: Heavyworks)."
+  Write-Ok "Registered in Windows Apps & Features."
 
   Write-Host ""
   Write-Host "  Installation complete!" -ForegroundColor Green

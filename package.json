@@ -1,8 +1,8 @@
 {
   "name": "vice",
   "version": "0.1.0",
-  "description": "Unified PTY-based desktop terminal by Heavyworks for Claude Code (multi-account) and Antigravity (agy) with drag-and-drop docking and unified chat history",
-  "author": "Heavyworks",
+  "description": "Unified Windows ConPTY desktop terminal for Claude Code (multi-account) and Antigravity (agy) with drag-and-drop docking and unified chat history",
+  "author": "Vice",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
@@ -43,9 +43,9 @@
     "wait-on": "^8.0.2"
   },
   "build": {
-    "appId": "com.heavyworks.vice",
+    "appId": "com.vice.terminal",
     "productName": "Vice",
-    "copyright": "Copyright © 2026 Heavyworks",
+    "copyright": "Copyright © 2026 Vice",
     "directories": {
       "output": "release"
     },
@@ -62,9 +62,6 @@
         "nsis"
       ],
       "icon": "assets/icon.ico",
-      "signtoolOptions": {
-        "publisherName": ["Heavyworks"]
-      },
       "verifyUpdateCodeSignature": false
     },
     "nsis": {

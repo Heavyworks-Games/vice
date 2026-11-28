@@ -454,7 +454,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-              Vice v0.1.0 · Heavyworks
+              Vice v0.1.0
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="btn" onClick={onClose}>

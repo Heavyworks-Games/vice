@@ -7,10 +7,10 @@ import { PtyManager } from './services/ptyManager';
 import { getGitStatus } from './services/gitService';
 import type { AppSettings, CreateSessionRequest } from '../src/shared/types';
 
-// Ensure Windows taskbar, shortcuts, and notifications brand as Vice by Heavyworks (never default Electron)
+// Ensure Windows taskbar, shortcuts, and notifications brand as Vice (never default Electron)
 app.setName('Vice');
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.heavyworks.vice');
+  app.setAppUserModelId('com.vice.terminal');
 }
 
 let mainWindow: BrowserWindow | null = null;

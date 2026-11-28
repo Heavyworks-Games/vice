@@ -1,6 +1,6 @@
 # Vice
 
-Windows desktop terminal by Heavyworks for running Claude Code (`claude`) and Antigravity (`agy`) together in one window.
+Windows desktop terminal for running Claude Code (`claude`) and Antigravity (`agy`) together in one window.
 
 Spawns the real native CLI binaries inside Windows ConPTY (`node-pty` + `@xterm/xterm`) — zero proxy, zero extra token usage.
 
