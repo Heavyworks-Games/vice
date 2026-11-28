@@ -818,7 +818,7 @@ export default function App() {
   );
 
   // Middle-click or X on a top tab: hides from dock if docked & alive (never kills active work!);
-  // only removes if already exited. Explicit Kill lives in Sidebar "Açık" tab & Tab right-click menu.
+  // only removes if already exited. Explicit Kill lives in Sidebar "Open" tab & Tab right-click menu.
   const handleTabDismiss = useCallback(
     (sess: TerminalSession) => {
       if (sess.status === 'exited') {
@@ -828,7 +828,7 @@ export default function App() {
       if (findLeafBySession(dockTreeRef.current, sess.id)) {
         handleHideSessionFromDock(sess.id);
       } else {
-        // Already hidden in background -> focus/bring it back on click; X asks via right-click or Sidebar Açık
+        // Already hidden in background -> focus/bring it back on click; X hints to use right-click or Sidebar Open
         // Show quick toast hint so user is 100% confident their job wasn't killed
         const toastId = `bg-hint-${Date.now()}`;
         setToasts((prev) => [
@@ -837,8 +837,8 @@ export default function App() {
             id: toastId,
             sessionId: sess.id,
             kind: 'done',
-            title: `${sess.title} arka planda çalışıyor`,
-            body: 'Tamamen sonlandırmak için sekmeye sağ tıkla veya sol panelde Açık → × kullan.',
+            title: `${sess.title} is running in the background`,
+            body: 'Right-click the tab or use Open → × in the sidebar to terminate it.',
           },
         ]);
         setTimeout(() => {
@@ -884,12 +884,12 @@ export default function App() {
             <h2>
               {sessions.length === 0
                 ? 'Vice — Claude Code & AGY'
-                : 'Paneller Arka Planda Çalışıyor'}
+                : 'Sessions Running in Background'}
             </h2>
             <p>
               {sessions.length === 0
-                ? 'Gerçek ConPTY terminali, 0 ekstra token. Sol panelden başlat veya sekmeleri birbirinin kenarına sürükleyip istediğin kadar yan yana (2, 3, 4+) böl.'
-                : `${sessions.length} oturum arka planda canlı. Üstteki sekmeye tıklayarak geri açabilir veya kenara sürükleyip yan yana dizebilirsin.`}
+                ? 'Native ConPTY terminals with 0 extra tokens. Launch from the sidebar or drag tabs/headers onto any pane edge to dock 2, 3, 4+ panels.'
+                : `${sessions.length} session(s) running in the background. Click any tab above to bring it back or drag it onto a pane edge to split.`}
             </p>
 
             <div className="empty-actions">
@@ -918,13 +918,13 @@ export default function App() {
                       })
                     }
                   >
-                    AGY Başlat
+                    Start AGY
                   </button>
                   <button
                     className="launch-btn dual"
                     onClick={() => handleLaunchDual(selectedFolder)}
                   >
-                    <Zap size={13} /> Claude + AGY Yan Yana
+                    <Zap size={13} /> Claude + AGY Side-by-Side
                   </button>
                   <button
                     className="launch-btn"
@@ -941,7 +941,7 @@ export default function App() {
                 </>
               ) : (
                 <button className="btn primary" onClick={handleAddFolder}>
-                  <FolderPlus size={14} /> İlk Klasörünü Ekle
+                  <FolderPlus size={14} /> Add Your First Folder
                 </button>
               )}
             </div>
@@ -958,16 +958,16 @@ export default function App() {
               }}
             >
               <span>
-                <span className="kbd">Ctrl+T</span> Yeni Sekme
+                <span className="kbd">Ctrl+T</span> New Tab
               </span>
               <span>
-                <span className="kbd">Ctrl+K</span> Komut Paleti
+                <span className="kbd">Ctrl+K</span> Command Palette
               </span>
               <span>
-                <span className="kbd">Ctrl+Scroll</span> Yakınlaştır
+                <span className="kbd">Ctrl+Scroll</span> Zoom
               </span>
               <span>
-                <span className="kbd">Sürükle-Bırak</span> 2 / 3 / 4+ Panel Böl
+                <span className="kbd">Drag &amp; Drop</span> Dock 2 / 3 / 4+ Panes
               </span>
             </div>
           </div>
@@ -1022,7 +1022,7 @@ export default function App() {
 
           <button
             className="icon-btn"
-            title="Kenar Çubuğunu Aç/Kapat (Ctrl+B)"
+            title="Toggle Sidebar (Ctrl+B)"
             onClick={() => setSidebarOpen((v) => !v)}
           >
             {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
@@ -1040,7 +1040,7 @@ export default function App() {
                     return next;
                   });
                 }}
-                title="Yeni açılacak Claude terminallerinin kullanacağı hesabı seç"
+                title="Select default Claude account for new terminals"
               >
                 <span className="color-dot" style={{ background: activeProfile.color }} />
                 <span>Claude: {activeProfile.name}</span>
@@ -1054,7 +1054,7 @@ export default function App() {
 
               {accountDropdownOpen && (
                 <div className="dropdown-menu">
-                  <div className="dropdown-header">Claude Hesap Profilleri</div>
+                  <div className="dropdown-header">Claude Account Profiles</div>
                   {settings.profiles.map((p) => (
                     <button
                       key={p.id}
@@ -1075,13 +1075,13 @@ export default function App() {
                               maxWidth: 170,
                             }}
                           >
-                            {p.accountHint || (p.hasCredentials ? 'Giriş yapılmış' : 'Giriş bekleniyor')}
+                            {p.accountHint || (p.hasCredentials ? 'Signed in' : 'Login required')}
                           </div>
                         </div>
                       </div>
                       {p.id === activeProfile.id && (
                         <span style={{ fontSize: 10.5, color: 'var(--accent-primary)', fontWeight: 600 }}>
-                          Aktif
+                          Active
                         </span>
                       )}
                     </button>
@@ -1097,7 +1097,7 @@ export default function App() {
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                       <KeyRound size={13} color="var(--accent-claude)" />
-                      Hesapları Yönet / Yeni Hesap Ekle...
+                      Manage Accounts / Add Profile...
                     </span>
                   </button>
                 </div>
@@ -1109,10 +1109,10 @@ export default function App() {
             <button
               className="waiting-pill-btn"
               onClick={jumpToNextWaiting}
-              title="Onay bekleyen terminale atla (Alt+W)"
+              title="Jump to terminal waiting for approval (Alt+W)"
             >
               <BellRing size={12} />
-              <span>{waitingSessions.length} onay bekliyor</span>
+              <span>{waitingSessions.length} waiting</span>
               <span className="kbd">Alt+W</span>
             </button>
           )}
@@ -1122,10 +1122,10 @@ export default function App() {
           <button
             className="palette-trigger"
             onClick={() => setPaletteOpen(true)}
-            title="Hızlı Arama & Komut Paleti"
+            title="Quick Switch & Command Palette"
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Search size={12} /> Hızlı geçiş...
+              <Search size={12} /> Quick switch...
             </span>
             <span className="kbd">Ctrl+K</span>
           </button>
@@ -1134,7 +1134,7 @@ export default function App() {
         <div className="titlebar-right">
           <button
             className={`icon-btn ${broadcastOpen ? 'active' : ''}`}
-            title="Çoklu Prompt Yayın Çubuğu (Ctrl+Shift+B)"
+            title="Multi-Prompt Broadcast Bar (Ctrl+Shift+B)"
             onClick={() => {
               setBroadcastOpen((v) => {
                 const next = !v;
@@ -1148,7 +1148,7 @@ export default function App() {
 
           <button
             className="icon-btn"
-            title="Claude Hesapları"
+            title="Claude Accounts"
             onClick={() => {
               refreshSettings().catch(() => {});
               setAccountsModalOpen(true);
@@ -1159,7 +1159,7 @@ export default function App() {
 
           <button
             className="icon-btn"
-            title="Ayarlar, Font & Temalar"
+            title="Settings, Fonts & Themes"
             onClick={() => setSettingsModalOpen(true)}
           >
             <Settings size={14} />
@@ -1212,7 +1212,7 @@ export default function App() {
                 e.preventDefault();
                 setIsResizingSidebar(true);
               }}
-              title="Kenar çubuğu genişliğini sürükleyerek ayarla"
+              title="Drag to resize sidebar"
             />
           </>
         )}
@@ -1223,7 +1223,7 @@ export default function App() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <History size={14} color="var(--accent-primary)" />
                 <span>
-                  Önceki oturumdan <b>{pendingRestore.sessions.length} sekme</b> kayıtlı.
+                  <b>{pendingRestore.sessions.length} session(s)</b> saved from your previous workspace.
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1232,11 +1232,11 @@ export default function App() {
                   disabled={restoringWorkspace}
                   onClick={() => restoreWorkspaceState(pendingRestore)}
                 >
-                  {restoringWorkspace ? 'Geri Yükleniyor...' : 'Oturumları Geri Yükle'}
+                  {restoringWorkspace ? 'Restoring...' : 'Restore Sessions'}
                 </button>
                 <button
                   className="icon-btn"
-                  title="Kapat"
+                  title="Dismiss"
                   onClick={() => setPendingRestore(null)}
                 >
                   <X size={13} />
@@ -1312,9 +1312,9 @@ export default function App() {
                   }}
                   title={`${sess.title}\n${sess.cwd}\n${
                     isVisible
-                      ? 'Ekranda · Orta tık / ×: arka plana gizle (iş durmaz)'
-                      : 'Arka planda canlı · Tıkla: öne getir · Sağ tık / Açık → ×: sonlandır'
-                  }\nKısayol: Ctrl+${idx + 1} · Sürükle: herhangi bir kenara yasla`}
+                      ? 'Visible · Middle-click / ×: hide to background (keeps running)'
+                      : 'Running in background · Click: focus · Right-click / Open → ×: terminate'
+                  }\nShortcut: Ctrl+${idx + 1} · Drag: dock to any pane edge`}
                 >
                   <span className={`status-dot ${sess.status}`} />
                   <span className={`tool-tag ${sess.tool}`} style={{ padding: '1px 5px' }}>
@@ -1324,7 +1324,7 @@ export default function App() {
                     <span
                       className="color-dot"
                       style={{ width: 7, height: 7, background: sess.profileColor }}
-                      title={`Hesap: ${sess.profileName}`}
+                      title={`Account: ${sess.profileName}`}
                     />
                   )}
                   {isRenaming ? (
@@ -1352,8 +1352,8 @@ export default function App() {
                       }}
                       title={
                         sess.status === 'exited'
-                          ? 'Bitmiş oturumu kaldır'
-                          : 'Ekrandan gizle (Arka planda çalışmaya devam eder)'
+                          ? 'Dismiss exited session'
+                          : 'Hide from view (keeps running in background)'
                       }
                     >
                       <X size={12} />
@@ -1365,7 +1365,7 @@ export default function App() {
 
             <button
               className="new-tab-icon-btn"
-              title="Yeni sekme aç (Ctrl+T)"
+              title="New Tab (Ctrl+T)"
               onClick={() => setNewTabModalOpen(true)}
             >
               <Plus size={15} />
@@ -1375,9 +1375,9 @@ export default function App() {
               <button
                 className="zoom-indicator-pill"
                 onClick={() => setZoomedLeafId(null)}
-                title="Bölünmüş düzene geri dön (Ctrl+Shift+Z)"
+                title="Restore split layout (Ctrl+Shift+Z)"
               >
-                <Maximize2 size={11} /> Panel Büyütüldü · Geri Dön
+                <Maximize2 size={11} /> Pane Maximized · Restore
               </button>
             )}
           </div>
@@ -1401,20 +1401,20 @@ export default function App() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Radio size={13} color="var(--accent-primary)" />
                   <span style={{ fontWeight: 600, fontSize: 12 }}>
-                    Çoklu Prompt / Komut Yayını ({broadcastTargets.length} hedef)
+                    Broadcast Prompt / Command ({broadcastTargets.length} targets)
                   </span>
                   <div className="broadcast-scope-pills">
                     <button
                       className={`pill ${broadcastScope === 'visible' ? 'active' : ''}`}
                       onClick={() => setBroadcastScope('visible')}
                     >
-                      Görünür Paneller
+                      Visible Panes
                     </button>
                     <button
                       className={`pill ${broadcastScope === 'all' ? 'active' : ''}`}
                       onClick={() => setBroadcastScope('all')}
                     >
-                      Tüm Oturumlar
+                      All Sessions
                     </button>
                   </div>
                 </div>
@@ -1426,11 +1426,11 @@ export default function App() {
                       checked={broadcastAutoEnter}
                       onChange={(e) => setBroadcastAutoEnter(e.target.checked)}
                     />
-                    Enter ekle
+                    Append Enter
                   </label>
                   <button
                     className="icon-btn"
-                    title="Kapat (Ctrl+Shift+B)"
+                    title="Close (Ctrl+Shift+B)"
                     onClick={() => setBroadcastOpen(false)}
                   >
                     <X size={13} />
@@ -1444,7 +1444,7 @@ export default function App() {
                   rows={2}
                   value={broadcastText}
                   onChange={(e) => setBroadcastText(e.target.value)}
-                  placeholder="Tek mesaj yaz, seçili tüm terminallere aynı anda gönder... (Enter: Gönder, Shift+Enter: Alt satır)"
+                  placeholder="Write once, send to all targeted terminals simultaneously... (Enter: Send, Shift+Enter: Newline)"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -1458,7 +1458,7 @@ export default function App() {
                   disabled={!broadcastText.trim() || broadcastTargets.length === 0}
                   onClick={handleSendBroadcast}
                 >
-                  <Send size={13} /> Gönder ({broadcastTargets.length})
+                  <Send size={13} /> Send ({broadcastTargets.length})
                 </button>
               </div>
             </div>
@@ -1475,22 +1475,22 @@ export default function App() {
                     opacity: runningCount ? 1 : 0.35,
                   }}
                 />
-                {runningCount} çalışan
+                {runningCount} running
               </span>
               {waitingSessions.length > 0 && (
                 <button className="status-chip warning" onClick={jumpToNextWaiting}>
                   <span className="status-dot waiting" />
-                  {waitingSessions.length} onay bekliyor
+                  {waitingSessions.length} waiting
                 </button>
               )}
               <span className="status-chip muted">
-                {visibleSessionIds.length} ekranda · {sessions.length} açık
+                {visibleSessionIds.length} visible · {sessions.length} open
               </span>
               {selectedFolderGit?.isRepo && (
                 <button
                   className="status-chip"
                   onClick={() => refreshSelectedGit(true)}
-                  title="Seçili klasör git durumu (yenilemek için tıkla)"
+                  title="Git status of selected folder (click to refresh)"
                 >
                   <GitBranch size={11} />
                   <span>{selectedFolderGit.branch}</span>
@@ -1511,7 +1511,7 @@ export default function App() {
                     return next;
                   });
                 }}
-                title="Çoklu Yayın Çubuğu (Ctrl+Shift+B)"
+                title="Broadcast Bar (Ctrl+Shift+B)"
               >
                 <Radio size={11} /> Broadcast
               </button>
@@ -1525,21 +1525,21 @@ export default function App() {
               <div className="status-font-control">
                 <button
                   className="status-chip"
-                  title="Yazı boyutunu küçült (Ctrl+Scroll / Ctrl+-)"
+                  title="Decrease font size (Ctrl+Scroll / Ctrl+-)"
                   onClick={() => handleAdjustFontSize(-1)}
                 >
                   A−
                 </button>
                 <button
                   className="status-chip"
-                  title="Font & Tema ayarlarını aç"
+                  title="Open Font & Theme settings"
                   onClick={() => setSettingsModalOpen(true)}
                 >
                   {settings?.fontSize || 13}px
                 </button>
                 <button
                   className="status-chip"
-                  title="Yazı boyutunu büyüt (Ctrl+Scroll / Ctrl++)"
+                  title="Increase font size (Ctrl+Scroll / Ctrl++)"
                   onClick={() => handleAdjustFontSize(1)}
                 >
                   A+
@@ -1568,7 +1568,7 @@ export default function App() {
             }}
           >
             <span className="ctx-item-left">
-              <Columns2 size={13} /> Sağa Yasla (Split)
+              <Columns2 size={13} /> Split Right
             </span>
           </button>
 
@@ -1582,7 +1582,7 @@ export default function App() {
             }}
           >
             <span className="ctx-item-left">
-              <Rows2 size={13} /> Alta Yasla (Split)
+              <Rows2 size={13} /> Split Down
             </span>
           </button>
 
@@ -1595,7 +1595,7 @@ export default function App() {
             }}
           >
             <span className="ctx-item-left">
-              <Pencil size={13} /> Yeniden Adlandır
+              <Pencil size={13} /> Rename Tab
             </span>
           </button>
 
@@ -1608,7 +1608,7 @@ export default function App() {
               }}
             >
               <span className="ctx-item-left">
-                <EyeOff size={13} /> Ekrandan Gizle (Arka Plan)
+                <EyeOff size={13} /> Hide to Background
               </span>
             </button>
           )}
@@ -1623,7 +1623,7 @@ export default function App() {
             }}
           >
             <span className="ctx-item-left">
-              <Power size={13} /> Oturumu Sonlandır
+              <Power size={13} /> Terminate Session
             </span>
           </button>
         </div>

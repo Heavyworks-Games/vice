@@ -72,7 +72,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Plus size={16} color="var(--accent-primary)" />
-            <h3>Yeni Terminal Sekmesi Aç</h3>
+            <h3>New Terminal Tab</h3>
           </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -82,7 +82,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
         <div className="modal-body" style={{ gap: 14 }}>
           {/* Folder selector */}
           <div className="field">
-            <label>Çalışma Klasörü</label>
+            <label>Working Folder</label>
             <div style={{ display: 'flex', gap: 6 }}>
               <select
                 value={selectedCwd}
@@ -99,24 +99,24 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
                   </option>
                 ))}
                 {folders.length === 0 && !selectedCwd && (
-                  <option value="">Varsayılan Kullanıcı Klasörü</option>
+                  <option value="">Default Home Directory</option>
                 )}
               </select>
               <button
                 type="button"
                 className="btn sm"
                 onClick={handlePickCustomFolder}
-                title="Bilgisayardan başka bir klasör seç"
+                title="Browse for another folder"
               >
-                <FolderOpen size={13} /> Gözat
+                <FolderOpen size={13} /> Browse
               </button>
             </div>
           </div>
 
-          {/* Claude profile picker (shown when 2+ profiles exist) */}
+          {/* Claude profile picker */}
           {profiles.length > 1 && (
             <div className="field">
-              <label>Claude Hesabı</label>
+              <label>Claude Account</label>
               <div className="newtab-profile-chips">
                 {profiles.map((p) => (
                   <button
@@ -146,7 +146,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               <div className="newtab-card-body">
                 <div className="newtab-card-title">Claude Code</div>
                 <div className="newtab-card-sub">
-                  Hesap: {activeProf?.name || 'Default'} · Native CLI
+                  Account: {activeProf?.name || 'Default'} · Native CLI
                 </div>
               </div>
             </button>
@@ -161,7 +161,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               </div>
               <div className="newtab-card-body">
                 <div className="newtab-card-title">AGY (Antigravity)</div>
-                <div className="newtab-card-sub">Antigravity native CLI oturumu</div>
+                <div className="newtab-card-sub">Native Antigravity CLI session</div>
               </div>
             </button>
 
@@ -174,8 +174,8 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
                 <Zap size={18} />
               </div>
               <div className="newtab-card-body">
-                <div className="newtab-card-title">Claude + AGY Yan Yana</div>
-                <div className="newtab-card-sub">Tek tıkla 2 sütunlu split görünüm</div>
+                <div className="newtab-card-title">Claude + AGY Side-by-Side</div>
+                <div className="newtab-card-sub">Instant 2-column split layout</div>
               </div>
             </button>
 
@@ -189,7 +189,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               </div>
               <div className="newtab-card-body">
                 <div className="newtab-card-title">PowerShell / Shell</div>
-                <div className="newtab-card-sub">Düz terminal (git, npm, build)</div>
+                <div className="newtab-card-sub">Plain terminal (git, npm, build)</div>
               </div>
             </button>
           </div>
@@ -201,7 +201,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               onChange={(e) => setOpenInSplit(e.target.checked)}
             />
             <Columns2 size={13} color="var(--text-muted)" />
-            <span>Mevcut panelin yanında yeni bölmede (Split) aç</span>
+            <span>Open in a new split pane alongside the active panel</span>
           </label>
         </div>
       </div>

@@ -65,7 +65,6 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Inline edit state for existing profiles
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState(SWATCH_COLORS[0]);
@@ -93,7 +92,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
       setName('');
       setCustomDir('');
       setColor(SWATCH_COLORS[(profiles.length + 1) % SWATCH_COLORS.length]);
-      setStatusMsg('Profil oluşturuldu! "Giriş Yap / Aç" ile ikinci Claude hesabını bağlayabilirsin.');
+      setStatusMsg('Profile created! Click "Login / Open" to sign into this Claude account.');
     } finally {
       setBusy(false);
     }
@@ -103,11 +102,11 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setStatusMsg(null);
     const res = await onSyncProfile(id);
     if (res.synced.length > 0) {
-      setStatusMsg(`Senkronize edildi: ${res.synced.join(', ')}`);
+      setStatusMsg(`Synced: ${res.synced.join(', ')}`);
     } else if (res.errors.length > 0) {
-      setStatusMsg(`Hata: ${res.errors.join(' | ')}`);
+      setStatusMsg(`Error: ${res.errors.join(' | ')}`);
     } else {
-      setStatusMsg('Paylaşılacak yeni skill/config bulunamadı (zaten güncel).');
+      setStatusMsg('Already up to date (no new shared config found).');
     }
   };
 
@@ -124,7 +123,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     }
     await onUpdateProfile(editingId, { name: editName.trim(), color: editColor });
     setEditingId(null);
-    setStatusMsg('Profil güncellendi.');
+    setStatusMsg('Profile updated.');
   };
 
   return (
@@ -133,15 +132,15 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <KeyRound size={16} color="var(--accent-claude)" />
-            <h3>Claude Çoklu Hesap Yönetimi</h3>
+            <h3>Claude Multi-Account Profiles</h3>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <button
               className="icon-btn"
-              title="Hesap giriş durumlarını yenile"
+              title="Refresh login status"
               onClick={async () => {
                 await onRefreshProfiles();
-                setStatusMsg('Profil durumları yenilendi.');
+                setStatusMsg('Profile statuses refreshed.');
               }}
             >
               <RefreshCw size={14} />
@@ -158,15 +157,15 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
               fontSize: 12,
               color: 'var(--text-secondary)',
               lineHeight: 1.5,
-              background: 'rgba(245, 158, 11, 0.08)',
-              border: '1px solid rgba(245, 158, 11, 0.22)',
+              background: 'rgba(212, 154, 106, 0.08)',
+              border: '1px solid rgba(212, 154, 106, 0.22)',
               padding: '9px 11px',
               borderRadius: 8,
             }}
           >
-            Her profil kendi izole <code>CLAUDE_CONFIG_DIR</code> klasörünü kullanır. Böylece aynı
-            pencerede yan yana farklı Claude hesaplarıyla paralel çalışabilir, geçmiş sohbetlerini
-            hangi hesapla açtıysan o hesapla tek tıkla devam ettirebilirsin. <b>0 ekstra token.</b>
+            Each profile uses an isolated <code>CLAUDE_CONFIG_DIR</code> so you can run multiple
+            Claude accounts side-by-side and resume any past session under its owning account.{' '}
+            <b>0 extra tokens.</b>
           </div>
 
           {statusMsg && (
@@ -175,16 +174,15 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                 fontSize: 12,
                 padding: '8px 10px',
                 borderRadius: 6,
-                background: 'rgba(52, 211, 153, 0.12)',
-                border: '1px solid rgba(52, 211, 153, 0.3)',
-                color: '#a7f3d0',
+                background: 'rgba(104, 179, 137, 0.12)',
+                border: '1px solid rgba(104, 179, 137, 0.3)',
+                color: '#a7dfc0',
               }}
             >
               {statusMsg}
             </div>
           )}
 
-          {/* Existing Profiles */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {profiles.map((profile) => {
               const isActive = profile.id === activeProfileId;
@@ -195,7 +193,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                   key={profile.id}
                   className="card-box"
                   style={{
-                    borderColor: isActive ? 'rgba(99, 102, 241, 0.55)' : undefined,
+                    borderColor: isActive ? 'var(--accent-primary)' : undefined,
                   }}
                 >
                   {isEditing ? (
@@ -222,10 +220,10 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           autoFocus
                         />
                         <button className="btn sm primary" onClick={commitEdit}>
-                          <Check size={12} /> Kaydet
+                          <Check size={12} /> Save
                         </button>
                         <button className="btn sm" onClick={() => setEditingId(null)}>
-                          İptal
+                          Cancel
                         </button>
                       </div>
                       <div className="color-swatches">
@@ -268,7 +266,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             {profile.name}
                             {isActive && (
                               <span className="mini-badge shell" style={{ fontSize: 10 }}>
-                                Aktif Seçili
+                                Active
                               </span>
                             )}
                             {profile.planHint && (
@@ -280,18 +278,18 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                               <span
                                 style={{
                                   fontSize: 11,
-                                  color: '#34d399',
+                                  color: 'var(--accent-shell)',
                                   display: 'inline-flex',
                                   alignItems: 'center',
                                   gap: 3,
                                 }}
                               >
                                 <CheckCircle2 size={11} />
-                                {profile.accountHint || 'Bağlı'}
+                                {profile.accountHint || 'Signed in'}
                               </span>
                             ) : (
                               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                Giriş bekleniyor
+                                Login required
                               </span>
                             )}
                           </div>
@@ -315,9 +313,9 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           <button
                             className="btn sm"
                             onClick={() => onSelectActive(profile.id)}
-                            title="Yeni Claude sekmeleri için bu hesabı seç"
+                            title="Set as default account for new Claude tabs"
                           >
-                            <UserCheck size={12} /> Seç
+                            <UserCheck size={12} /> Select
                           </button>
                         )}
                         <button
@@ -326,20 +324,20 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             onLaunchProfileLogin(profile);
                             onClose();
                           }}
-                          title="Bu profille Claude terminali aç (giriş / /login yapmak için ideal)"
+                          title="Open a Claude terminal using this profile (ideal for /login)"
                         >
-                          Giriş Yap / Aç
+                          Login / Open
                         </button>
                         <button
                           className="icon-btn"
-                          title="Profil adını / rengini düzenle"
+                          title="Rename or change color"
                           onClick={() => startEdit(profile)}
                         >
                           <Pencil size={13} />
                         </button>
                         <button
                           className="icon-btn"
-                          title="Config klasörünü Explorer'da aç"
+                          title="Open config folder in Explorer"
                           onClick={() => window.termdesk.openInExplorer(profile.configDir)}
                         >
                           <FolderOpen size={13} />
@@ -348,14 +346,14 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           <>
                             <button
                               className="icon-btn"
-                              title="Default ~/.claude içindeki skills, agents, hooks ve CLAUDE.md dosyalarını paylaş"
+                              title="Sync skills, agents, hooks, and CLAUDE.md from default ~/.claude"
                               onClick={() => handleSync(profile.id)}
                             >
                               <Link2 size={14} />
                             </button>
                             <button
                               className="icon-btn danger"
-                              title="Profili listeden kaldır"
+                              title="Remove profile from list"
                               onClick={() => onDeleteProfile(profile.id)}
                             >
                               <Trash2 size={14} />
@@ -370,23 +368,22 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
             })}
           </div>
 
-          {/* Add New Profile Form */}
           <form className="card-box" onSubmit={handleAdd}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>Yeni Claude Hesap Profili Ekle</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Add Claude Account Profile</div>
             <div className="form-grid">
               <div className="field">
-                <label>Profil Adı</label>
+                <label>Profile Name</label>
                 <input
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="ör. İş Hesabı, Max #2, Kişisel"
+                  placeholder="e.g. Work, Max #2, Personal"
                   required
                 />
               </div>
 
               <div className="field">
-                <label>Renk Etiketi</label>
+                <label>Color Tag</label>
                 <div className="color-swatches" style={{ paddingTop: 4 }}>
                   {SWATCH_COLORS.map((c) => (
                     <button
@@ -402,13 +399,13 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
             </div>
 
             <div className="field">
-              <label>Özel Config Klasörü (opsiyonel — boş bırakılırsa otomatik oluşturulur)</label>
+              <label>Custom Config Folder (optional — auto-created if empty)</label>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
                   type="text"
                   value={customDir}
                   onChange={(e) => setCustomDir(e.target.value)}
-                  placeholder="Otomatik: ~/.vice/claude-profiles/<profil>"
+                  placeholder="Auto: ~/.vice/claude-profiles/<profile>"
                   style={{ flex: 1 }}
                 />
                 <button
@@ -419,7 +416,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                     if (picked) setCustomDir(picked);
                   }}
                 >
-                  <FolderOpen size={13} /> Seç
+                  <FolderOpen size={13} /> Browse
                 </button>
               </div>
             </div>
@@ -430,13 +427,12 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                 checked={shareConfig}
                 onChange={(e) => setShareConfig(e.target.checked)}
               />
-              Default profildeki skills, hooks, agents ve CLAUDE.md ayarlarını paylaş (hesap oturumu
-              ayrı kalır)
+              Share skills, hooks, agents, and CLAUDE.md from default profile (auth stays isolated)
             </label>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="submit" className="btn primary" disabled={busy || !name.trim()}>
-                <Plus size={14} /> Profil Ekle
+                <Plus size={14} /> Add Profile
               </button>
             </div>
           </form>

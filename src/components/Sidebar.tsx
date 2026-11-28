@@ -94,15 +94,15 @@ function parseShellArgs(input: string): string[] {
 function formatRelativeTime(ts: number, now: number): string {
   if (!ts) return '';
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
-  if (diffSec < 60) return 'az önce';
+  if (diffSec < 60) return 'just now';
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} dk`;
+  if (mins < 60) return `${mins}m`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs} sa`;
+  if (hrs < 24) return `${hrs}h`;
   const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days} gün`;
+  if (days < 30) return `${days}d`;
   const months = Math.floor(days / 30);
-  return `${months} ay`;
+  return `${months}mo`;
 }
 
 function formatParentPath(fullPath: string): string {
@@ -144,7 +144,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [claudeMenuOpen, setClaudeMenuOpen] = useState(false);
   const claudeMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Optional launch flags drawer
   const [flagsOpen, setFlagsOpen] = useState(false);
   const [claudePermMode, setClaudePermMode] = useState('');
   const [claudeEffort, setClaudeEffort] = useState('');
@@ -237,10 +236,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <button
                 className="workspace-picker-btn"
                 onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
-                title={`${selectedFolder}\n(Klasör değiştirmek için tıkla)`}
+                title={`${selectedFolder}\n(Click to switch folder)`}
               >
                 <div className="workspace-icon-box">
-                  <FolderOpen size={16} color="#818cf8" />
+                  <FolderOpen size={16} color="var(--accent-primary)" />
                 </div>
                 <div className="workspace-hero-text">
                   <div className="workspace-hero-name">
@@ -264,14 +263,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="workspace-hero-tools">
                 <button
                   className="icon-btn"
-                  title="Explorer'da Aç"
+                  title="Open in Explorer"
                   onClick={() => onOpenExplorer(selectedFolder)}
                 >
                   <FolderOpen size={14} />
                 </button>
                 <button
                   className={`icon-btn ${flagsOpen ? 'active' : ''}`}
-                  title="Başlatma Parametreleri (CLI Flags)"
+                  title="Launch CLI Flags (Optional)"
                   onClick={() => setFlagsOpen((v) => !v)}
                 >
                   <SlidersHorizontal size={14} />
@@ -283,7 +282,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="workspace-git-row">
                 <button
                   className={`git-pill ${selectedFolderGit.dirty ? 'dirty' : ''}`}
-                  title={`Git dalı: ${selectedFolderGit.branch} (Yenilemek için tıkla)`}
+                  title={`Git branch: ${selectedFolderGit.branch} (Click to refresh)`}
                   onClick={onRefreshGit}
                 >
                   <GitBranch size={11} />
@@ -295,13 +294,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             )}
 
-            {/* Spacious Launch Grid */}
+            {/* Launch Grid */}
             <div className="launch-buttons">
               <div className="split-launch-wrap" ref={claudeMenuRef}>
                 <button
                   className="launch-btn claude"
                   style={{ flex: 1 }}
-                  title={`Aktif hesap (${activeProfile.name}) ile yeni Claude oturumu aç`}
+                  title={`Start Claude Code with active account (${activeProfile.name})`}
                   onClick={() =>
                     onLaunchNew({
                       tool: 'claude',
@@ -316,7 +315,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {profiles.length > 1 && (
                   <button
                     className="launch-btn claude split-caret"
-                    title="Farklı bir Claude hesabıyla başlat"
+                    title="Launch with a specific Claude account"
                     onClick={() => setClaudeMenuOpen((v) => !v)}
                   >
                     <ChevronDown size={13} />
@@ -324,7 +323,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
                 {claudeMenuOpen && (
                   <div className="dropdown-menu" style={{ top: 'calc(100% + 5px)', minWidth: 215 }}>
-                    <div className="dropdown-header">Hesap Seçerek Başlat</div>
+                    <div className="dropdown-header">Launch with Account</div>
                     {profiles.map((p) => (
                       <button
                         key={p.id}
@@ -344,7 +343,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {p.name}
                         </span>
                         <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {p.hasCredentials ? 'Hazır' : 'Login'}
+                          {p.hasCredentials ? 'Ready' : 'Login'}
                         </span>
                       </button>
                     ))}
@@ -354,7 +353,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               <button
                 className="launch-btn agy"
-                title="Bu klasörde yeni AGY oturumu aç"
+                title="Start a new AGY session in this folder"
                 onClick={() =>
                   onLaunchNew({
                     tool: 'agy',
@@ -368,16 +367,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               <button
                 className="launch-btn dual"
-                title="Claude + AGY'yi aynı klasörde yan yana aç"
+                title="Launch Claude + AGY side-by-side in this folder"
                 onClick={() => onLaunchDual(selectedFolder)}
               >
                 <Zap size={13} />
-                <span>Yan Yana</span>
+                <span>Side-by-Side</span>
               </button>
 
               <button
                 className="launch-btn"
-                title="Bu klasörde PowerShell terminali aç"
+                title="Open a plain PowerShell terminal in this folder"
                 onClick={() => onLaunchNew({ tool: 'shell', cwd: selectedFolder })}
               >
                 <Terminal size={13} />
@@ -393,7 +392,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     value={claudePermMode}
                     onChange={(e) => setClaudePermMode(e.target.value)}
                   >
-                    <option value="">Varsayılan</option>
+                    <option value="">Default</option>
                     <option value="plan">plan</option>
                     <option value="acceptEdits">acceptEdits</option>
                     <option value="auto">auto</option>
@@ -405,7 +404,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     value={claudeEffort}
                     onChange={(e) => setClaudeEffort(e.target.value)}
                   >
-                    <option value="">Varsayılan</option>
+                    <option value="">Default</option>
                     <option value="low">low</option>
                     <option value="medium">medium</option>
                     <option value="high">high</option>
@@ -415,18 +414,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="flag-row">
                   <span>AGY Mode</span>
                   <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
-                    <option value="">Varsayılan</option>
+                    <option value="">Default</option>
                     <option value="plan">plan</option>
                     <option value="accept-edits">accept-edits</option>
                     <option value="auto">auto</option>
                   </select>
                 </div>
                 <div className="flag-row">
-                  <span>Ek CLI Arg</span>
+                  <span>Extra CLI Args</span>
                   <input
                     value={customArgs}
                     onChange={(e) => setCustomArgs(e.target.value)}
-                    placeholder="ör. --model opus"
+                    placeholder="e.g. --model opus"
                     style={{ width: 145 }}
                   />
                 </div>
@@ -435,22 +434,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 2px' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Çalışma Klasörü Seç</div>
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Select a Working Folder</div>
             <button className="btn primary" onClick={onAddFolder}>
-              <FolderPlus size={14} /> Klasör Ekle
+              <FolderPlus size={14} /> Add Folder
             </button>
           </div>
         )}
       </div>
 
-      {/* Clean Segmented Navigation Bar */}
+      {/* Segmented Navigation Bar */}
       <div className="sidebar-nav-tabs">
         <button
           className={`sidebar-nav-tab ${activeView === 'history' ? 'active' : ''}`}
           onClick={() => setActiveView('history')}
         >
           <History size={13} />
-          <span>Geçmiş</span>
+          <span>History</span>
           <span className="nav-count">{filteredHistory.length}</span>
         </button>
         <button
@@ -458,7 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => setActiveView('folders')}
         >
           <Folder size={13} />
-          <span>Klasörler</span>
+          <span>Folders</span>
           <span className="nav-count">{folders.length}</span>
         </button>
         <button
@@ -466,14 +465,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => setActiveView('sessions')}
         >
           <Layers size={13} />
-          <span>Açık</span>
+          <span>Open</span>
           <span className={`nav-count ${waitingCount > 0 ? 'attention' : ''}`}>
             {sessions.length}
           </span>
         </button>
       </div>
 
-      {/* VIEW 1: Unified Chat History (Full Height, Airy Cards) */}
+      {/* VIEW 1: Unified Chat History */}
       {activeView === 'history' && (
         <div className="sidebar-panel-body">
           <div className="sidebar-toolbar">
@@ -482,7 +481,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <input
                 value={historyQuery}
                 onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder="Sohbetlerde ara..."
+                placeholder="Search chats..."
               />
               {historyQuery && (
                 <button className="inline-clear-btn" onClick={() => setHistoryQuery('')}>
@@ -492,7 +491,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <button
               className="icon-btn"
-              title="Geçmişi Yenile"
+              title="Refresh History"
               onClick={onRefreshHistory}
               disabled={isScanning}
             >
@@ -506,7 +505,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`pill ${toolFilter === 'all' ? 'active' : ''}`}
                 onClick={() => setToolFilter('all')}
               >
-                Tümü
+                All
               </button>
               <button
                 className={`pill ${toolFilter === 'claude' ? 'active' : ''}`}
@@ -525,9 +524,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
               onClick={() => setShowAllFoldersHistory((v) => !v)}
-              title="Sadece seçili klasör yerine tüm klasörlerdeki sohbetleri listele"
+              title="Toggle between selected folder and all folders"
             >
-              {showAllFoldersHistory ? 'Tümü' : 'Bu Klasör'}
+              {showAllFoldersHistory ? 'All Folders' : 'This Folder'}
             </button>
           </div>
 
@@ -537,15 +536,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <History size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
                 <div>
                   {selectedFolder && !showAllFoldersHistory
-                    ? 'Bu klasörde geçmiş sohbet bulunamadı.'
-                    : 'Eşleşen sohbet bulunamadı.'}
+                    ? 'No past chats found in this folder.'
+                    : 'No matching chats found.'}
                 </div>
                 {!showAllFoldersHistory && historyItems.length > 0 && (
                   <button
                     className="btn sm"
                     onClick={() => setShowAllFoldersHistory(true)}
                   >
-                    Tüm Klasörleri Göster ({historyItems.length})
+                    Show All Folders ({historyItems.length})
                   </button>
                 )}
               </div>
@@ -564,7 +563,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <span className="profile-tag">
                           <span
                             className="color-dot"
-                            style={{ background: item.profileColor || '#f59e0b' }}
+                            style={{ background: item.profileColor || '#d49a6a' }}
                           />
                           {item.profileName}
                         </span>
@@ -586,7 +585,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </span>
                       )}
                       {item.messageCount ? (
-                        <span className="history-stat-item">{item.messageCount} mesaj</span>
+                        <span className="history-stat-item">{item.messageCount} msgs</span>
                       ) : null}
                     </div>
 
@@ -596,7 +595,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       <button
                         className="mini-action-btn"
-                        title="Yan bölmede (Split) devam ettir"
+                        title="Resume in a new split pane"
                         onClick={() => onResumeHistory(item, { inNewPane: true })}
                       >
                         <Columns2 size={12} /> Split
@@ -604,7 +603,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {item.tool === 'claude' && (
                         <button
                           className="mini-action-btn"
-                          title="Çatallayarak (--fork-session) aç"
+                          title="Fork this session (--fork-session)"
                           onClick={() => onResumeHistory(item, { fork: true })}
                         >
                           <GitFork size={12} /> Fork
@@ -612,7 +611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       <button
                         className="mini-action-btn"
-                        title="Sohbet ID'sini kopyala"
+                        title="Copy Session ID"
                         onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
                       >
                         <Copy size={11} />
@@ -626,7 +625,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* VIEW 2: Folders Directory (Full Height, Spacious Rows) */}
+      {/* VIEW 2: Folders Directory */}
       {activeView === 'folders' && (
         <div className="sidebar-panel-body">
           <div className="sidebar-toolbar">
@@ -635,7 +634,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <input
                 value={folderQuery}
                 onChange={(e) => setFolderQuery(e.target.value)}
-                placeholder="Klasör ara..."
+                placeholder="Filter folders..."
               />
               {folderQuery && (
                 <button className="inline-clear-btn" onClick={() => setFolderQuery('')}>
@@ -643,8 +642,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
             </div>
-            <button className="btn sm" title="Yeni Klasör Sabitle" onClick={onAddFolder}>
-              <FolderPlus size={13} /> Ekle
+            <button className="btn sm" title="Pin a new folder" onClick={onAddFolder}>
+              <FolderPlus size={13} /> Add
             </button>
           </div>
 
@@ -652,9 +651,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {filteredFolders.length === 0 ? (
               <div className="sidebar-empty-state">
                 <Folder size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
-                <div>Klasör bulunamadı.</div>
+                <div>No folders found.</div>
                 <button className="btn sm" onClick={onAddFolder}>
-                  <FolderPlus size={13} /> Klasör Ekle
+                  <FolderPlus size={13} /> Add Folder
                 </button>
               </div>
             ) : (
@@ -681,21 +680,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <div className="folder-card-main">
                       {isSelected ? (
-                        <FolderOpen size={16} color="#818cf8" style={{ flexShrink: 0 }} />
+                        <FolderOpen size={16} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
                       ) : (
                         <Folder size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
                       )}
 
                       <div className="folder-info">
                         <div className="folder-card-name">
-                          {folder.pinned && <Pin size={11} color="#818cf8" style={{ flexShrink: 0 }} />}
+                          {folder.pinned && (
+                            <Pin size={11} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
+                          )}
                           <span>{folder.name}</span>
                           {liveInFolder.length > 0 && (
                             <span
                               className={`status-dot ${
                                 hasWaiting ? 'waiting' : hasRunning ? 'running' : 'idle'
                               }`}
-                              title={`${liveInFolder.length} açık oturum`}
+                              title={`${liveInFolder.length} active session(s)`}
                             />
                           )}
                         </div>
@@ -714,14 +715,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       <button
                         className="icon-btn"
-                        title={folder.pinned ? 'Sabitlemeyi Kaldır' : 'Sabitle'}
+                        title={folder.pinned ? 'Unpin' : 'Pin folder'}
                         onClick={() => onTogglePin(folder.path, folder.pinned)}
                       >
                         {folder.pinned ? <PinOff size={13} /> : <Pin size={13} />}
                       </button>
                       <button
                         className="icon-btn"
-                        title="Explorer'da Aç"
+                        title="Open in Explorer"
                         onClick={() => onOpenExplorer(folder.path)}
                       >
                         <FolderOpen size={13} />
@@ -742,7 +743,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {sessions.length === 0 ? (
               <div className="sidebar-empty-state">
                 <Layers size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
-                <div>Henüz açık terminal oturumu yok.</div>
+                <div>No active terminal sessions yet.</div>
               </div>
             ) : (
               sessions.map((sess) => {
@@ -757,7 +758,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     className="folder-card"
                     onClick={() => onFocusSession(sess.id)}
-                    title={`${sess.title}\n${sess.cwd}\n(Tıkla: öne getir · Sürükle: panele yasla · ×: tamamen sonlandır)`}
+                    title={`${sess.title}\n${sess.cwd}\n(Click: focus · Drag: dock to pane · ×: terminate)`}
                   >
                     <div className="folder-card-main">
                       <span className={`status-dot ${sess.status}`} />
@@ -775,14 +776,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </div>
                         <div className="folder-card-meta">
                           <span>{sess.cwd.split('\\').pop()}</span>
-                          <span>· {isOnScreen ? 'Ekranda' : 'Arka planda'}</span>
+                          <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
                         </div>
                       </div>
                     </div>
 
                     <button
                       className="icon-btn danger"
-                      title="Oturumu Tamamen Sonlandır"
+                      title="Terminate Session"
                       onClick={(e) => {
                         e.stopPropagation();
                         onTerminateSession(sess.id);

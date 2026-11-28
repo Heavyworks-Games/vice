@@ -406,8 +406,8 @@ export class PtyManager extends EventEmitter {
           this.emit('notification', {
             sessionId: live.meta.id,
             kind: 'waiting' as const,
-            title: `${live.meta.title} onay bekliyor`,
-            body: 'Terminalde izin veya kullanıcı yanıtı bekleniyor.',
+            title: `${live.meta.title} needs approval`,
+            body: 'A permission prompt or user input is waiting in this terminal.',
           });
         }
       } else {
@@ -417,8 +417,8 @@ export class PtyManager extends EventEmitter {
           this.emit('notification', {
             sessionId: live.meta.id,
             kind: 'done' as const,
-            title: `${live.meta.title} tamamlandı`,
-            body: 'Agent yanıtını bitirdi ve yeni girdi bekliyor.',
+            title: `${live.meta.title} finished`,
+            body: 'The agent completed its turn and is ready for input.',
           });
         }
       }

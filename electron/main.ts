@@ -221,7 +221,7 @@ function registerIpc(): void {
   ipcMain.handle('workspace:pickFolder', async () => {
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory'],
-      title: 'Klasör Seç',
+      title: 'Select Folder',
     };
     const res = mainWindow
       ? await dialog.showOpenDialog(mainWindow, opts)
@@ -247,11 +247,11 @@ function registerIpc(): void {
   ipcMain.handle('transcript:save', async (_e, defaultFilename: string, content: string) => {
     const safeName = (defaultFilename || 'terminal-log.txt').replace(/[<>:"/\\|?*]+/g, '_');
     const opts: Electron.SaveDialogOptions = {
-      title: 'Terminal Çıktısını Kaydet',
+      title: 'Save Terminal Transcript',
       defaultPath: safeName,
       filters: [
-        { name: 'Metin Dosyası', extensions: ['txt', 'log', 'md'] },
-        { name: 'Tüm Dosyalar', extensions: ['*'] },
+        { name: 'Text File', extensions: ['txt', 'log', 'md'] },
+        { name: 'All Files', extensions: ['*'] },
       ],
     };
     const res = mainWindow

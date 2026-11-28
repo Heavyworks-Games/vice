@@ -20,7 +20,7 @@ const DEFAULT_SNIPPETS: PromptSnippet[] = [
   {
     id: 'snip-git-review',
     title: 'Git Diff Review',
-    content: 'git diff ile mevcut değişiklikleri incele, olası bug ve edge case varsa özetle.',
+    content: 'Review current changes with git diff and summarize any bugs or edge cases.',
     tool: 'all',
   },
   {
@@ -32,7 +32,7 @@ const DEFAULT_SNIPPETS: PromptSnippet[] = [
   {
     id: 'snip-plan',
     title: 'Plan First',
-    content: 'Kod yazmadan önce kısa ve net bir uygulama planı çıkar, onayımı bekle.',
+    content: 'Before writing any code, outline a concise implementation plan and wait for approval.',
     tool: 'all',
   },
 ];

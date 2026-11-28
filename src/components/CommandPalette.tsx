@@ -81,15 +81,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const actions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [];
 
-    // Waiting sessions at the very top for instant jump
     const waiting = sessions.filter((s) => s.status === 'waiting');
     for (const w of waiting) {
       list.push({
         id: `wait-${w.id}`,
-        group: 'Onay Bekleyen',
-        label: `Onay Bekliyor: ${w.title}`,
+        group: 'Needs Approval',
+        label: `Waiting: ${w.title}`,
         sublabel: `${w.tool.toUpperCase()} · ${w.cwd}`,
-        icon: <BellRing size={14} color="#f59e0b" />,
+        icon: <BellRing size={14} color="var(--accent-claude)" />,
         run: () => onFocusSession(w.id),
       });
     }
@@ -98,45 +97,44 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       list.push(
         {
           id: 'new-claude',
-          group: 'Hızlı Başlat',
-          label: 'Yeni Claude Code Oturumu Aç',
+          group: 'Quick Launch',
+          label: 'New Claude Code Session',
           sublabel: selectedFolder,
           icon: <Terminal size={14} color="var(--accent-claude)" />,
           run: () => onLaunchNew('claude', selectedFolder),
         },
         {
           id: 'new-agy',
-          group: 'Hızlı Başlat',
-          label: 'Yeni AGY Oturumu Aç',
+          group: 'Quick Launch',
+          label: 'New AGY Session',
           sublabel: selectedFolder,
           icon: <Terminal size={14} color="var(--accent-agy)" />,
           run: () => onLaunchNew('agy', selectedFolder),
         },
         {
           id: 'new-dual',
-          group: 'Hızlı Başlat',
-          label: 'Claude + AGY Yan Yana Aç',
+          group: 'Quick Launch',
+          label: 'Launch Claude + AGY Side-by-Side',
           sublabel: selectedFolder,
-          icon: <Zap size={14} color="#c084fc" />,
+          icon: <Zap size={14} color="var(--accent-primary)" />,
           run: () => onLaunchDual(selectedFolder),
         },
         {
           id: 'new-shell',
-          group: 'Hızlı Başlat',
-          label: 'Yeni PowerShell Terminali Aç',
+          group: 'Quick Launch',
+          label: 'New PowerShell Terminal',
           sublabel: selectedFolder,
           icon: <Terminal size={14} color="var(--accent-shell)" />,
           run: () => onLaunchNew('shell', selectedFolder),
         }
       );
 
-      // Direct launch per Claude profile when multiple exist
       if (profiles.length > 1) {
         for (const p of profiles) {
           list.push({
             id: `launch-prof-${p.id}`,
-            group: 'Hesapla Başlat',
-            label: `Claude Başlat (${p.name})`,
+            group: 'Launch with Account',
+            label: `Start Claude (${p.name})`,
             sublabel: selectedFolder,
             icon: <span className="color-dot" style={{ background: p.color }} />,
             run: () => onLaunchNew('claude', selectedFolder, p.id),
@@ -145,60 +143,58 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
-    // Productivity tools
     list.push(
       {
         id: 'open-new-tab',
-        group: 'Araçlar',
-        label: 'Yeni Sekme Seçim Penceresini Aç',
+        group: 'Actions',
+        label: 'Open New Tab Dialog',
         sublabel: 'Ctrl+T',
         icon: <Plus size={14} color="var(--accent-primary)" />,
         run: onOpenNewTab,
       },
       {
         id: 'toggle-broadcast',
-        group: 'Araçlar',
-        label: 'Çoklu Prompt Yayın Çubuğunu Aç / Kapat (Broadcast)',
-        sublabel: 'Ctrl+Shift+B — Tüm görünür panellere tek seferde prompt/komut gönder',
+        group: 'Actions',
+        label: 'Toggle Multi-Prompt Broadcast Bar',
+        sublabel: 'Ctrl+Shift+B — Send one prompt/command to multiple panes',
         icon: <Radio size={14} color="var(--accent-primary)" />,
         run: onToggleBroadcast,
       },
       {
         id: 'toggle-zoom',
-        group: 'Araçlar',
-        label: 'Aktif Paneli Büyüt / Eski Haline Getir (Zoom)',
+        group: 'Actions',
+        label: 'Maximize / Restore Active Pane',
         sublabel: 'Ctrl+Shift+Z',
         icon: <Maximize2 size={14} color="var(--text-secondary)" />,
         run: onToggleZoom,
       },
       {
         id: 'refresh-history',
-        group: 'Araçlar',
-        label: 'Sohbet Geçmişini Yeniden Tara',
+        group: 'Actions',
+        label: 'Rescan Chat History',
         icon: <RefreshCw size={14} color="var(--text-secondary)" />,
         run: onRefreshHistory,
       },
       {
         id: 'open-accounts',
-        group: 'Araçlar',
-        label: 'Claude Çoklu Hesap Yönetimi',
+        group: 'Actions',
+        label: 'Manage Claude Accounts',
         icon: <KeyRound size={14} color="var(--accent-claude)" />,
         run: onOpenAccounts,
       },
       {
         id: 'open-settings',
-        group: 'Araçlar',
-        label: 'Ayarlar & Temalar',
+        group: 'Actions',
+        label: 'Settings, Fonts & Themes',
         icon: <Settings size={14} color="var(--accent-agy)" />,
         run: onOpenSettings,
       }
     );
 
-    // Open sessions
     for (const s of sessions) {
       list.push({
         id: `sess-${s.id}`,
-        group: 'Açık Oturumlar',
+        group: 'Open Sessions',
         label: s.title,
         sublabel: `${s.tool.toUpperCase()} · ${s.cwd}`,
         icon: <span className={`status-dot ${s.status}`} />,
@@ -206,23 +202,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
-    // Profiles
     for (const p of profiles) {
       list.push({
         id: `prof-${p.id}`,
-        group: 'Claude Hesapları',
-        label: `Aktif Hesap Yap: ${p.name}`,
+        group: 'Claude Accounts',
+        label: `Switch Default Account: ${p.name}`,
         sublabel: p.accountHint || p.configDir,
         icon: <KeyRound size={14} color={p.color} />,
         run: () => onSelectProfile(p.id),
       });
     }
 
-    // Folders
     for (const f of folders) {
       list.push({
         id: `folder-${f.path}`,
-        group: 'Klasörler',
+        group: 'Folders',
         label: f.name,
         sublabel: f.path,
         icon: <Folder size={14} color="var(--accent-primary)" />,
@@ -230,11 +224,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
-    // Recent History (top 60)
     for (const h of historyItems.slice(0, 60)) {
       list.push({
         id: `hist-${h.tool}-${h.id}`,
-        group: 'Geçmiş Sohbetler',
+        group: 'Chat History',
         label: h.title,
         sublabel: `${h.tool.toUpperCase()}${h.profileName ? ` (${h.profileName})` : ''} · ${h.cwd}`,
         icon: (
@@ -300,7 +293,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Klasör, geçmiş sohbet, hesap veya komut ara..."
+            placeholder="Search folders, chat history, accounts, or commands..."
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
               if (e.key === 'ArrowDown') {
@@ -323,7 +316,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="palette-list">
           {filtered.length === 0 ? (
             <div style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
-              Sonuç bulunamadı.
+              No matching results.
             </div>
           ) : (
             filtered.map((item, idx) => (

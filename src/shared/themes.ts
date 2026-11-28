@@ -29,7 +29,7 @@ export interface TerminalThemePreset {
 export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
   obsidian: {
     id: 'obsidian',
-    name: 'Rider Dark (Varsayılan)',
+    name: 'Rider Dark (Default)',
     swatch: ['#131417', '#548af7', '#d49a6a'],
     ui: {
       bgRoot: '#131417',

@@ -98,7 +98,7 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
               : { left: `${sp.left}%`, top: `${sp.top}%`, width: `${sp.width}%` }
           }
           onMouseDown={(e) => startResize(sp, e)}
-          title="Bölmeleri yeniden boyutlandır"
+          title="Resize panes"
         />
       ))}
     </div>

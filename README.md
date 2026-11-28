@@ -8,7 +8,7 @@ Spawns the real native CLI binaries inside Windows ConPTY (`node-pty` + `@xterm/
 
 - **Native ConPTY terminals** for `claude`, `agy`, and PowerShell
 - **Drag-and-drop docking** — drag any tab or pane header onto the left, right, top, bottom, or center of another pane to arrange 2, 3, 4+ splits with resizable dividers
-- **Background sessions** — hiding a panel or middle-clicking a tab keeps the process running in the background; terminate explicitly from the **Açık** sidebar tab or right-click menu
+- **Background sessions** — hiding a panel or middle-clicking a tab keeps the process running in the background; terminate explicitly from the **Open** sidebar tab or right-click menu
 - **Unified folder history** — reads local `~/.claude/projects` and `~/.gemini/antigravity-cli` history per folder with 1-click resume, split, and Claude `--fork-session`
 - **Claude multi-account profiles** — per-terminal `CLAUDE_CONFIG_DIR` isolation with optional config junction sharing (`skills`, `hooks`, `agents`, `CLAUDE.md`)
 - **Daily utilities** — Broadcast multi-prompt bar (`Ctrl+Shift+B`), live Git branch/dirty status, `Ctrl+Scroll` font zoom, 1-click links, smooth cursor, 6 dark themes (Rider Dark default), and file drag-and-drop path pasting

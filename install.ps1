@@ -22,7 +22,7 @@ function Write-Ok([string]$msg) {
 
 function Require-Command([string]$cmd, [string]$hint) {
   if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
-    throw "'$cmd' bulunamadi. $hint"
+    throw "'$cmd' not found. $hint"
   }
 }
 
@@ -39,8 +39,8 @@ Write-Host "  Claude Code & Antigravity Unified ConPTY Hub" -ForegroundColor Dar
 Write-Host ""
 
 # 1) Check prerequisites
-Require-Command 'node' 'Lutfen Node.js (v20+) yukleyin: https://nodejs.org'
-Require-Command 'npm'  'Lutfen Node.js / npm yukleyin: https://nodejs.org'
+Require-Command 'node' 'Please install Node.js (v20+): https://nodejs.org'
+Require-Command 'npm'  'Please install Node.js / npm: https://nodejs.org'
 
 # 2) Determine whether running inside a local Vice repo or remotely via `irm | iex`
 $SourceDir = $null
@@ -57,8 +57,8 @@ if (Test-Path $PkgJson) {
 }
 
 if (-not $SourceDir) {
-  Require-Command 'git' 'Uzak kurulum icin Git gerekli: https://git-scm.com'
-  Write-Step "Kaynak kod indiriliyor ($RepoUrl)..."
+  Require-Command 'git' 'Git is required for remote install: https://git-scm.com'
+  Write-Step "Fetching source ($RepoUrl)..."
   New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
   if (Test-Path (Join-Path $SrcCacheDir '.git')) {
     Push-Location $SrcCacheDir
@@ -74,52 +74,52 @@ if (-not $SourceDir) {
     git clone --depth 1 --branch $Branch $RepoUrl $SrcCacheDir
   }
   $SourceDir = $SrcCacheDir
-  Write-Ok "Kaynak hazir: $SourceDir"
+  Write-Ok "Source ready: $SourceDir"
 } else {
-  Write-Ok "Yerel proje klasoru kullaniliyor: $SourceDir"
+  Write-Ok "Using local repository: $SourceDir"
 }
 
-# 3) Install dependencies & package native Windows Vice.exe (with custom icon + Heavyworks metadata)
+# 3) Install dependencies & package native Windows Vice.exe (custom icon + Heavyworks metadata)
 Push-Location $SourceDir
 try {
   $pkgInfo = Get-Content (Join-Path $SourceDir 'package.json') -Raw | ConvertFrom-Json
   $AppVersion = if ($pkgInfo.version) { [string]$pkgInfo.version } else { '0.1.0' }
 
   if (-not (Test-Path (Join-Path $SourceDir 'node_modules\electron\dist\electron.exe'))) {
-    Write-Step "Bagimliliklar kuruluyor (npm install)..."
+    Write-Step "Installing dependencies (npm install)..."
     npm install
-    if ($LASTEXITCODE -ne 0) { throw "npm install basarisiz oldu." }
+    if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
   }
 
-  Write-Step "Vice uygulamasi paketleniyor (Vice.exe + ozel ikon)..."
+  Write-Step "Packaging Vice (Vice.exe + custom icon)..."
   npm run pack:win
-  if ($LASTEXITCODE -ne 0) { throw "npm run pack:win basarisiz oldu." }
+  if ($LASTEXITCODE -ne 0) { throw "npm run pack:win failed." }
 
   $UnpackedDir = Join-Path $SourceDir 'release\win-unpacked'
   $BuiltExe = Join-Path $UnpackedDir 'Vice.exe'
   if (-not (Test-Path $BuiltExe)) {
-    throw "Paketlenen Vice.exe bulunamadi: $BuiltExe"
+    throw "Packaged Vice.exe not found: $BuiltExe"
   }
 
   # 4) Stop running Vice instance if updating
   $running = Get-Process -Name 'Vice' -ErrorAction SilentlyContinue
   if ($running) {
-    Write-Step "Acik Vice penceresi guncelleme icin kapatiliyor..."
+    Write-Step "Closing running Vice instance for update..."
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 600
   }
 
   # 5) Copy packaged app to %LOCALAPPDATA%\Programs\Vice\app
-  Write-Step "Uygulama kuruluyor: $AppDir"
+  Write-Step "Installing application to $AppDir"
   New-Item -ItemType Directory -Force -Path $InstallRoot, $BinDir | Out-Null
   if (Test-Path $AppDir) { Remove-Item -Recurse -Force $AppDir }
   Copy-Item -Recurse -Force $UnpackedDir $AppDir
 
   $InstalledExe = Join-Path $AppDir 'Vice.exe'
-  Write-Ok "Vice.exe kuruldu."
+  Write-Ok "Vice.exe installed."
 
   # 6) Create CLI launcher shims (`vice` / `vice .`)
-  Write-Step "Terminal komutu ('vice') kaydediliyor..."
+  Write-Step "Registering 'vice' terminal command..."
   $ViceCmd = Join-Path $BinDir 'vice.cmd'
   @"
 @echo off
@@ -143,10 +143,10 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
   if (-not (($env:Path -split ';') -contains $BinDir)) {
     $env:Path = "$env:Path;$BinDir"
   }
-  Write-Ok "Artik herhangi bir terminalde 'vice' veya 'vice .' yazabilirsin."
+  Write-Ok "You can now run 'vice' or 'vice .' from any terminal."
 
-  # 7) Create Windows Start Menu & Desktop Shortcuts (Windows Search -> "vice")
-  Write-Step "Baslat Menusu ve kisayollar olusturuluyor..."
+  # 7) Create Windows Start Menu & Desktop Shortcuts (Windows Search -> "Vice")
+  Write-Step "Creating Start Menu and Desktop shortcuts..."
   $wsh = New-Object -ComObject WScript.Shell
 
   $sm = $wsh.CreateShortcut($StartMenu)
@@ -155,7 +155,7 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
   $sm.IconLocation = "$InstalledExe,0"
   $sm.Description = 'Vice - Unified AI Terminal by Heavyworks'
   $sm.Save()
-  Write-Ok "Baslat Menusu / Windows Arama kisayolu olusturuldu."
+  Write-Ok "Start Menu / Windows Search shortcut created."
 
   if (-not $NoDesktopShortcut) {
     $dt = $wsh.CreateShortcut($DesktopLnk)
@@ -164,7 +164,7 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
     $dt.IconLocation = "$InstalledExe,0"
     $dt.Description = 'Vice - Unified AI Terminal by Heavyworks'
     $dt.Save()
-    Write-Ok "Masaustu kisayolu olusturuldu."
+    Write-Ok "Desktop shortcut created."
   }
 
   # 8) Write uninstaller & register in Windows Apps & Features (Publisher: Heavyworks)
@@ -184,7 +184,7 @@ Remove-Item -Force '$DesktopLnk'
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice' -Recurse -Force
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
-Write-Host 'Vice kaldirildi. (~/.vice ve ~/.claude kullanici verileri korundu.)' -ForegroundColor Yellow
+Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -ForegroundColor Yellow
 "@ | Set-Content -Path $UninstallScript -Encoding ASCII
 
   $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice'
@@ -197,12 +197,12 @@ Write-Host 'Vice kaldirildi. (~/.vice ve ~/.claude kullanici verileri korundu.)'
   Set-ItemProperty -Path $RegPath -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$UninstallScript`""
   Set-ItemProperty -Path $RegPath -Name 'NoModify' -Value 1 -Type DWord
   Set-ItemProperty -Path $RegPath -Name 'NoRepair' -Value 1 -Type DWord
-  Write-Ok "Windows Uygulamalar & Ozellikler kaydi eklendi (Gelistirici: Heavyworks)."
+  Write-Ok "Registered in Windows Apps & Features (Publisher: Heavyworks)."
 
   Write-Host ""
-  Write-Host "  Kurulum tamamlandi!" -ForegroundColor Green
-  Write-Host "  - Windows Arama'da 'Vice' yazarak acabilirsin" -ForegroundColor Gray
-  Write-Host "  - Herhangi bir terminalde 'vice' veya 'vice .' yazabilirsin" -ForegroundColor Gray
+  Write-Host "  Installation complete!" -ForegroundColor Green
+  Write-Host "  - Open from Windows Search by typing 'Vice'" -ForegroundColor Gray
+  Write-Host "  - Or run 'vice' / 'vice .' in any terminal" -ForegroundColor Gray
   Write-Host ""
 
   if ($LaunchAfterInstall) {

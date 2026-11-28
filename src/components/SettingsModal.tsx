@@ -115,7 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Settings size={16} color="var(--accent-agy)" />
-            <h3>Ayarlar, Font & Tema</h3>
+            <h3>Settings, Fonts &amp; Themes</h3>
           </div>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
@@ -126,12 +126,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Font & Live Terminal Preview */}
           <div className="card-box">
             <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Type size={14} color="var(--accent-claude)" /> Yazı Tipi & Boyut
+              <Type size={14} color="var(--accent-claude)" /> Font &amp; Size
             </div>
 
             <div className="font-size-slider-row">
               <span style={{ fontSize: 12, color: 'var(--text-secondary)', minWidth: 82 }}>
-                Yazı Boyutu
+                Font Size
               </span>
               <button
                 type="button"
@@ -160,7 +160,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="field">
-              <label>Hazır Fontlar</label>
+              <label>Font Presets</label>
               <div className="font-preset-chips">
                 {FONT_PRESETS.map((preset) => {
                   const active = fontFamily.toLowerCase().includes(preset.label.toLowerCase());
@@ -180,7 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="field">
-              <label>Özel Font Ailesi (CSS font-family)</label>
+              <label>Custom Font Family (CSS font-family)</label>
               <input
                 type="text"
                 value={fontFamily}
@@ -188,7 +188,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
             </div>
 
-            {/* Live Terminal Font & Theme Preview */}
             <div
               className="terminal-preview-box"
               style={{
@@ -199,16 +198,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }}
             >
               <div>
-                <span style={{ color: previewTheme.green }}>~/Custom Terminal</span>{' '}
+                <span style={{ color: previewTheme.green }}>~/vice</span>{' '}
                 <span style={{ color: previewTheme.cyan }}>(main)</span>{' '}
                 <span style={{ color: previewTheme.yellow }}>❯</span> claude --resume
               </div>
               <div style={{ marginTop: 4 }}>
                 <span style={{ color: previewTheme.magenta }}>●</span>{' '}
-                <span>Hazır — 0 ekstra token, native ConPTY</span>
+                <span>Ready — 0 extra tokens, native ConPTY</span>
                 <span
                   className="preview-caret"
-                  style={{ background: previewTheme.cursor || '#f59e0b' }}
+                  style={{ background: previewTheme.cursor || '#548af7' }}
                 />
               </div>
             </div>
@@ -219,14 +218,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 checked={smoothCursor}
                 onChange={(e) => setSmoothCursor(e.target.checked)}
               />
-              Yazarken yumuşak imleç hareketi (Smooth Cursor & Smooth Scroll)
+              Smooth cursor animation &amp; smooth scroll
             </label>
           </div>
 
-          {/* Terminal Theme Picker */}
+          {/* Theme Picker */}
           <div className="card-box">
             <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Palette size={14} color="var(--accent-primary)" /> Terminal Renk Teması
+              <Palette size={14} color="var(--accent-primary)" /> Color Theme
             </div>
             <div className="theme-grid">
               {Object.values(TERMINAL_THEMES).map((preset) => (
@@ -259,36 +258,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Tool Diagnostics */}
           {tools && (
             <div className="card-box">
-              <div style={{ fontWeight: 600, fontSize: 13 }}>Algılanan CLI Araçları</div>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>Detected CLI Tools</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 12.5 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   {tools.claude.found ? (
-                    <CheckCircle2 size={14} color="#34d399" />
+                    <CheckCircle2 size={14} color="var(--accent-shell)" />
                   ) : (
-                    <XCircle size={14} color="#f43f5e" />
+                    <XCircle size={14} color="var(--accent-danger)" />
                   )}
                   <b>Claude Code:</b>
                   <span style={{ color: 'var(--text-secondary)' }}>
                     {tools.claude.found
-                      ? `${tools.claude.version || 'Bulundu'} (${tools.claude.path})`
-                      : 'PATH üzerinde bulunamadı'}
+                      ? `${tools.claude.version || 'Found'} (${tools.claude.path})`
+                      : 'Not found in PATH'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   {tools.agy.found ? (
-                    <CheckCircle2 size={14} color="#34d399" />
+                    <CheckCircle2 size={14} color="var(--accent-shell)" />
                   ) : (
-                    <XCircle size={14} color="#f43f5e" />
+                    <XCircle size={14} color="var(--accent-danger)" />
                   )}
                   <b>AGY (Antigravity):</b>
                   <span style={{ color: 'var(--text-secondary)' }}>
                     {tools.agy.found
                       ? `${tools.agy.version ? `v${tools.agy.version} ` : ''}(${tools.agy.path})`
-                      : 'PATH üzerinde bulunamadı'}
+                      : 'Not found in PATH'}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <CheckCircle2 size={14} color="#34d399" />
+                  <CheckCircle2 size={14} color="var(--accent-shell)" />
                   <b>Shell:</b>
                   <span style={{ color: 'var(--text-secondary)' }}>{tools.shell.path}</span>
                 </div>
@@ -298,10 +297,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* CLI Commands & Notifications */}
           <div className="card-box">
-            <div style={{ fontWeight: 600, fontSize: 13 }}>Komutlar & Davranış</div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>Commands &amp; Behavior</div>
             <div className="form-grid">
               <div className="field">
-                <label>Claude Komutu</label>
+                <label>Claude Command</label>
                 <input
                   type="text"
                   value={claudeCommand}
@@ -309,7 +308,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </div>
               <div className="field">
-                <label>AGY Komutu</label>
+                <label>AGY Command</label>
                 <input
                   type="text"
                   value={agyCommand}
@@ -317,7 +316,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </div>
               <div className="field" style={{ gridColumn: '1 / -1' }}>
-                <label>Shell Komutu</label>
+                <label>Shell Command</label>
                 <input
                   type="text"
                   value={shellPath}
@@ -332,7 +331,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 checked={notifyOnWaiting}
                 onChange={(e) => setNotifyOnWaiting(e.target.checked)}
               />
-              Arka plandaki sekme onay / izin istediğinde bildirim göster
+              Notify when a background session waits for approval / input
             </label>
             <label className="checkbox-row">
               <input
@@ -340,7 +339,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 checked={notifyOnDone}
                 onChange={(e) => setNotifyOnDone(e.target.checked)}
               />
-              Arka plandaki uzun agent görevi bittiğinde bildirim göster
+              Notify when a long background agent run completes
             </label>
             <label className="checkbox-row">
               <input
@@ -348,14 +347,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 checked={autoRestoreWorkspace}
                 onChange={(e) => setAutoRestoreWorkspace(e.target.checked)}
               />
-              Uygulama yeniden açıldığında önceki açık sekmeleri otomatik geri yükle
+              Automatically restore open sessions on launch
             </label>
           </div>
 
           {/* Prompt Snippets */}
           <div className="card-box">
             <div style={{ fontWeight: 600, fontSize: 13 }}>
-              Hızlı Prompt / Komut Şablonları (0 ekstra token)
+              Quick Prompt / Command Snippets (0 extra tokens)
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {snippets.map((s) => (
@@ -403,21 +402,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="form-grid">
               <div className="field">
-                <label>Başlık</label>
+                <label>Title</label>
                 <input
                   type="text"
                   value={newSnipTitle}
                   onChange={(e) => setNewSnipTitle(e.target.value)}
-                  placeholder="ör. Testleri Çalıştır"
+                  placeholder="e.g. Run Tests"
                 />
               </div>
               <div className="field">
-                <label>Araç</label>
+                <label>Tool</label>
                 <select
                   value={newSnipTool}
                   onChange={(e) => setNewSnipTool(e.target.value as ToolKind | 'all')}
                 >
-                  <option value="all">Tümü</option>
+                  <option value="all">All</option>
                   <option value="claude">Claude</option>
                   <option value="agy">AGY</option>
                   <option value="shell">Shell</option>
@@ -445,10 +444,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     handleAddSnippet();
                   }
                 }}
-                placeholder="Terminale yazılacak metin veya /komut..."
+                placeholder="Text or /command to paste into terminal..."
               />
               <button type="button" className="btn sm" onClick={handleAddSnippet}>
-                <Plus size={13} /> Ekle
+                <Plus size={13} /> Add
               </button>
             </div>
           </div>
@@ -459,10 +458,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button className="btn" onClick={onClose}>
-                İptal
+                Cancel
               </button>
               <button className="btn primary" onClick={handleSave}>
-                Kaydet
+                Save
               </button>
             </div>
           </div>

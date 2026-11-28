@@ -103,11 +103,11 @@ function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
 }
 
 const ZONE_LABELS: Record<DockDropZone, string> = {
-  left: 'Sola Yasla',
-  right: 'Sağa Yasla',
-  top: 'Üste Yasla',
-  bottom: 'Alta Yasla',
-  center: 'Yer Değiştir',
+  left: 'Dock Left',
+  right: 'Dock Right',
+  top: 'Dock Top',
+  bottom: 'Dock Bottom',
+  center: 'Swap Pane',
 };
 
 type XtermCoreAccess = {
@@ -703,14 +703,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           e.dataTransfer.setData('application/x-termdesk-session', session.id);
           e.dataTransfer.effectAllowed = 'move';
         }}
-        title="Başlıktan tutup başka bir panelin sağına/soluna/üstüne/altına sürükleyerek böl"
+        title="Drag header onto any pane edge to dock or split"
       >
         <div className="pane-header-left">
           <GripVertical size={13} className="pane-drag-grip" />
-          <span className={`status-dot ${session.status}`} title={`Durum: ${session.status}`} />
+          <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
           <span className={`tool-tag ${session.tool}`}>{session.tool}</span>
           {session.tool === 'claude' && session.profileName && (
-            <span className="profile-tag" title={`Claude Hesabı: ${session.profileName}`}>
+            <span className="profile-tag" title={`Claude Account: ${session.profileName}`}>
               <span
                 className="color-dot"
                 style={{ background: session.profileColor || '#d49a6a' }}
@@ -724,7 +724,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           {gitStatus?.isRepo && (
             <button
               className={`git-pill ${gitStatus.dirty ? 'dirty' : ''}`}
-              title={`Git dalı: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Değişmiş: ${gitStatus.modified || 0}, Yeni: ${gitStatus.untracked || 0}\n(Yenilemek için tıkla)`}
+              title={`Git branch: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Modified: ${gitStatus.modified || 0}, Untracked: ${gitStatus.untracked || 0}\n(Click to refresh)`}
               onClick={(e) => {
                 e.stopPropagation();
                 refreshGit(true);
@@ -739,7 +739,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           )}
           <span
             className="pane-cwd"
-            title={`${session.cwd}\n(Tam yolu kopyalamak için tıkla)`}
+            title={`${session.cwd}\n(Click to copy full path)`}
             onClick={(e) => {
               e.stopPropagation();
               navigator.clipboard.writeText(session.cwd).catch(() => {});
@@ -753,7 +753,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
           <button
             className={`icon-btn ${searchOpen ? 'active' : ''}`}
-            title="Terminalde Ara (Ctrl+F)"
+            title="Find in Terminal (Ctrl+F)"
             onClick={(e) => {
               e.stopPropagation();
               setSearchOpen((v) => !v);
@@ -765,7 +765,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <button
             className={`icon-btn ${snippetsOpen ? 'active' : ''}`}
-            title="Hızlı Prompt / Komut Ekle (0 ekstra token)"
+            title="Insert Prompt Snippet (0 extra tokens)"
             onClick={(e) => {
               e.stopPropagation();
               setSnippetsOpen((v) => !v);
@@ -776,7 +776,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <button
             className="icon-btn"
-            title="Temiz Terminal Çıktısını Kopyala"
+            title="Copy Clean Transcript"
             onClick={(e) => {
               e.stopPropagation();
               handleCopyTranscript();
@@ -787,7 +787,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <button
             className="icon-btn"
-            title="Terminal Çıktısını Dosyaya Kaydet (.txt)"
+            title="Save Transcript (.txt)"
             onClick={(e) => {
               e.stopPropagation();
               handleSaveTranscript();
@@ -798,7 +798,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <button
             className="icon-btn"
-            title="Ekranı Temizle"
+            title="Clear Screen"
             onClick={(e) => {
               e.stopPropagation();
               termRef.current?.clear();
@@ -812,8 +812,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               className={`icon-btn ${isZoomed ? 'active' : ''}`}
               title={
                 isZoomed
-                  ? 'Bölünmüş Düzene Dön (Ctrl+Shift+Z)'
-                  : 'Bu Paneli Tam Ekran Büyüt (Ctrl+Shift+Z)'
+                  ? 'Restore Split Layout (Ctrl+Shift+Z)'
+                  : 'Maximize Pane (Ctrl+Shift+Z)'
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -826,7 +826,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <button
             className="icon-btn"
-            title="Oturumu Yeniden Başlat"
+            title="Restart Session"
             onClick={(e) => {
               e.stopPropagation();
               termRef.current?.reset();
@@ -840,8 +840,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             className="icon-btn"
             title={
               session.status === 'exited'
-                ? 'Bitmiş Oturumu Kaldır'
-                : 'Paneli Gizle (Oturum arka planda çalışmaya devam eder)'
+                ? 'Dismiss Exited Session'
+                : 'Hide Pane (keeps running in background)'
             }
             onClick={(e) => {
               e.stopPropagation();
@@ -860,7 +860,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <input
             ref={searchInputRef}
             value={searchQuery}
-            placeholder="Terminal çıktısında ara..."
+            placeholder="Find in terminal output..."
             onChange={(e) => {
               setSearchQuery(e.target.value);
               if (e.target.value) searchRef.current?.findNext(e.target.value);
@@ -873,10 +873,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               }
             }}
           />
-          <button className="icon-btn" onClick={() => handleSearchNext('prev')} title="Önceki">
+          <button className="icon-btn" onClick={() => handleSearchNext('prev')} title="Previous">
             <ChevronUp size={13} />
           </button>
-          <button className="icon-btn" onClick={() => handleSearchNext('next')} title="Sonraki">
+          <button className="icon-btn" onClick={() => handleSearchNext('next')} title="Next">
             <ChevronDown size={13} />
           </button>
           <button
@@ -897,10 +897,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           className="snippet-popover"
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <div className="dropdown-header">Hızlı Prompt / Komut Ekle</div>
+          <div className="dropdown-header">Quick Prompt / Command Snippets</div>
           {compatibleSnippets.length === 0 ? (
             <div style={{ padding: '10px', color: 'var(--text-muted)', fontSize: 12.5 }}>
-              Kayıtlı snippet yok. Ayarlardan ekleyebilirsin.
+              No snippets saved. You can add snippets in Settings.
             </div>
           ) : (
             compatibleSnippets.map((snip) => (
@@ -945,7 +945,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       {scrolledUp && (
         <button
           className="jump-bottom-btn"
-          title="En Alta İn"
+          title="Jump to Bottom"
           onClick={(e) => {
             e.stopPropagation();
             termRef.current?.scrollToBottom();
@@ -953,7 +953,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             termRef.current?.focus();
           }}
         >
-          <ArrowDown size={13} /> En Alta İn
+          <ArrowDown size={13} /> Jump to Bottom
         </button>
       )}
 
@@ -965,12 +965,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       )}
 
       {fileDragOver && (
-        <div className="pane-drop-overlay">Dosya yolunu terminale yapıştır</div>
+        <div className="pane-drop-overlay">Drop to paste file path</div>
       )}
 
       {session.status === 'exited' && (
         <div className="pane-exited-banner">
-          <span>Oturum sonlandı (exit code: {session.exitCode ?? 0})</span>
+          <span>Session exited (exit code: {session.exitCode ?? 0})</span>
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               className="btn sm"
@@ -979,10 +979,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 onRestart();
               }}
             >
-              <RotateCw size={12} /> Yeniden Başlat
+              <RotateCw size={12} /> Restart
             </button>
             <button className="btn sm" onClick={onTerminate}>
-              Kaldır
+              Dismiss
             </button>
           </div>
         </div>
@@ -1009,7 +1009,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Copy size={13} /> Kopyala
+              <Copy size={13} /> Copy
             </span>
             <span className="ctx-kbd">Ctrl+Shift+C</span>
           </button>
@@ -1028,7 +1028,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <ClipboardPaste size={13} /> Yapıştır
+              <ClipboardPaste size={13} /> Paste
             </span>
             <span className="ctx-kbd">Ctrl+V</span>
           </button>
@@ -1042,7 +1042,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Type size={13} /> Tümünü Seç
+              <Type size={13} /> Select All
             </span>
           </button>
 
@@ -1057,7 +1057,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Search size={13} /> Terminalde Ara
+              <Search size={13} /> Find in Terminal
             </span>
             <span className="ctx-kbd">Ctrl+F</span>
           </button>
@@ -1071,7 +1071,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Eraser size={13} /> Ekranı Temizle
+              <Eraser size={13} /> Clear Screen
             </span>
           </button>
 
@@ -1083,7 +1083,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Copy size={13} /> Temiz Çıktıyı Kopyala
+              <Copy size={13} /> Copy Clean Transcript
             </span>
           </button>
 
@@ -1095,7 +1095,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Download size={13} /> Çıktıyı Kaydet (.txt)
+              <Download size={13} /> Save Transcript (.txt)
             </span>
           </button>
 
@@ -1103,26 +1103,26 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
           <div className="ctx-font-row">
             <span className="ctx-item-left" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-              <Type size={13} /> Yazı Boyutu
+              <Type size={13} /> Font Size
             </span>
             <div className="ctx-font-btns">
               <button
                 className="mini-action-btn"
-                title="Küçült (Ctrl+Scroll / Ctrl+-)"
+                title="Decrease (Ctrl+Scroll / Ctrl+-)"
                 onClick={() => onAdjustFontSize(-1)}
               >
                 A−
               </button>
               <button
                 className="mini-action-btn"
-                title="Varsayılana Sıfırla (Ctrl+0)"
+                title="Reset (Ctrl+0)"
                 onClick={() => onAdjustFontSize('reset')}
               >
                 {fontSize}px
               </button>
               <button
                 className="mini-action-btn"
-                title="Büyüt (Ctrl+Scroll / Ctrl++)"
+                title="Increase (Ctrl+Scroll / Ctrl++)"
                 onClick={() => onAdjustFontSize(1)}
               >
                 A+
@@ -1140,7 +1140,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <FolderOpen size={13} /> Klasörü Explorer'da Aç
+              <FolderOpen size={13} /> Open Folder in Explorer
             </span>
           </button>
 
@@ -1153,7 +1153,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <RotateCw size={13} /> Oturumu Yeniden Başlat
+              <RotateCw size={13} /> Restart Session
             </span>
           </button>
 
@@ -1165,7 +1165,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <Power size={13} /> Oturumu Tamamen Sonlandır
+              <Power size={13} /> Terminate Session
             </span>
           </button>
         </div>
