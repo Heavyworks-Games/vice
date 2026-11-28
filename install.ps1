@@ -117,8 +117,12 @@ try {
   }
 
   # 4) Stop running Vice instance if updating
-  $running = Get-Process -Name 'Vice' -ErrorAction SilentlyContinue
-  if ($running) {
+  # node-pty helpers (OpenConsole.exe, winpty-agent.exe) outlive Vice.exe and keep files in $AppDir locked.
+  $appPrefix = [IO.Path]::GetFullPath($AppDir).TrimEnd('\') + '\'
+  $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -eq 'Vice' -or ($_.Path -and $_.Path.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase))
+  })
+  if ($running.Count -gt 0) {
     Write-Step "Closing running Vice instance for update..."
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 1100
@@ -127,19 +131,24 @@ try {
   # 5) Copy packaged app to %LOCALAPPDATA%\Programs\Vice\app
   Write-Step "Installing application to $AppDir"
   New-Item -ItemType Directory -Force -Path $InstallRoot, $BinDir | Out-Null
-  if (Test-Path $AppDir) {
-    for ($try = 0; $try -lt 4; $try++) {
-      try {
-        Remove-Item -Recurse -Force $AppDir -ErrorAction Stop
-        break
-      } catch {
-        Start-Sleep -Milliseconds 600
-      }
+  for ($try = 0; (Test-Path $AppDir) -and $try -lt 8; $try++) {
+    try {
+      Remove-Item -Recurse -Force $AppDir -ErrorAction Stop
+    } catch {
+      Start-Sleep -Milliseconds 750
     }
   }
-  Copy-Item -Recurse -Force $UnpackedDir $AppDir
+  if (Test-Path $AppDir) {
+    throw "Could not remove previous install at $AppDir (files in use). Close Vice and re-run the installer."
+  }
+  # Copying the folder onto an existing $AppDir would nest it as $AppDir\win-unpacked; copy its contents instead.
+  New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+  Copy-Item -Recurse -Force (Join-Path $UnpackedDir '*') $AppDir
 
   $InstalledExe = Join-Path $AppDir 'Vice.exe'
+  if (-not (Test-Path $InstalledExe)) {
+    throw "Install failed: $InstalledExe not found after copy."
+  }
   Write-Ok "Vice.exe installed."
 
   # 6) Create detached CLI launcher shims (`vice` / `vice .`)
