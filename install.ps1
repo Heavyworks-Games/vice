@@ -65,10 +65,10 @@ if (-not $SourceDir) {
     try {
       git fetch --depth 1 origin $Branch
       if ($LASTEXITCODE -ne 0) { throw "git fetch failed." }
-      git checkout -B $Branch FETCH_HEAD
-      if ($LASTEXITCODE -ne 0) { throw "git checkout failed." }
       git reset --hard FETCH_HEAD
       if ($LASTEXITCODE -ne 0) { throw "git reset failed." }
+      git checkout -f -B $Branch FETCH_HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git checkout failed." }
     } finally {
       Pop-Location
     }
