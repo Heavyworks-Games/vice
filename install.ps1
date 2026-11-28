@@ -1,18 +1,6 @@
-﻿<#
-.SYNOPSIS
-  Vice Terminal — Single-Command Windows Installer (Heavyworks)
-
-.DESCRIPTION
-  Installs Vice as a native Windows application (with custom icon, Start Menu
-  search entry, Heavyworks publisher metadata, and global `vice` CLI command).
-
-  Works both:
-    1) Locally inside the cloned repo:
-         .\install.ps1
-    2) Remotely from GitHub via one-liner:
-         irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
-       (or override repo URL with: $env:VICE_REPO_URL="https://github.com/<OWNER>/<REPO>.git"; irm ... | iex)
-#>
+# Vice Terminal - Single-Command Windows Installer (Heavyworks)
+# Local:  .\install.ps1
+# Remote: irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
 
 [CmdletBinding()]
 param(
@@ -46,7 +34,7 @@ $StartMenu   = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vice.lnk'
 $DesktopLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vice.lnk'
 
 Write-Host ""
-Write-Host "  VICE — Heavyworks Terminal Setup" -ForegroundColor White
+Write-Host "  VICE - Heavyworks Terminal Setup" -ForegroundColor White
 Write-Host "  Claude Code & Antigravity Unified ConPTY Hub" -ForegroundColor DarkGray
 Write-Host ""
 
@@ -143,7 +131,7 @@ start "" "$InstalledExe" %*
   @"
 `$env:ELECTRON_RUN_AS_NODE = `$null
 Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
-"@ | Set-Content -Path $VicePs1 -Encoding UTF8
+"@ | Set-Content -Path $VicePs1 -Encoding ASCII
 
   # Add $BinDir to User PATH (deduplicated) + refresh current session PATH
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -165,7 +153,7 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
   $sm.TargetPath = $InstalledExe
   $sm.WorkingDirectory = $AppDir
   $sm.IconLocation = "$InstalledExe,0"
-  $sm.Description = 'Vice — Unified AI Terminal by Heavyworks'
+  $sm.Description = 'Vice - Unified AI Terminal by Heavyworks'
   $sm.Save()
   Write-Ok "Baslat Menusu / Windows Arama kisayolu olusturuldu."
 
@@ -174,7 +162,7 @@ Start-Process -FilePath "$InstalledExe" -ArgumentList `$args
     $dt.TargetPath = $InstalledExe
     $dt.WorkingDirectory = $AppDir
     $dt.IconLocation = "$InstalledExe,0"
-    $dt.Description = 'Vice — Unified AI Terminal by Heavyworks'
+    $dt.Description = 'Vice - Unified AI Terminal by Heavyworks'
     $dt.Save()
     Write-Ok "Masaustu kisayolu olusturuldu."
   }
@@ -197,7 +185,7 @@ Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Hea
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
 Write-Host 'Vice kaldirildi. (~/.vice ve ~/.claude kullanici verileri korundu.)' -ForegroundColor Yellow
-"@ | Set-Content -Path $UninstallScript -Encoding UTF8
+"@ | Set-Content -Path $UninstallScript -Encoding ASCII
 
   $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice'
   New-Item -Path $RegPath -Force | Out-Null
@@ -213,8 +201,8 @@ Write-Host 'Vice kaldirildi. (~/.vice ve ~/.claude kullanici verileri korundu.)'
 
   Write-Host ""
   Write-Host "  Kurulum tamamlandi!" -ForegroundColor Green
-  Write-Host "  • Windows Arama'da 'Vice' yazarak acabilirsin" -ForegroundColor Gray
-  Write-Host "  • Herhangi bir terminalde 'vice' veya 'vice .' yazabilirsin" -ForegroundColor Gray
+  Write-Host "  - Windows Arama'da 'Vice' yazarak acabilirsin" -ForegroundColor Gray
+  Write-Host "  - Herhangi bir terminalde 'vice' veya 'vice .' yazabilirsin" -ForegroundColor Gray
   Write-Host ""
 
   if ($LaunchAfterInstall) {
