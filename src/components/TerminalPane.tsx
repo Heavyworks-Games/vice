@@ -77,8 +77,11 @@ function shortFolderLabel(cwd: string): string {
 function isAppLevelShortcut(ev: KeyboardEvent): boolean {
   const key = ev.key.toLowerCase();
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
-    if (key === 'k' || key === 'b' || key === 't' || key === 'o') return true;
-    if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b')) return true;
+    // Keep Ctrl+O, Ctrl+T, Ctrl+B free so Claude Code receives its native sub-agent/task/transcript shortcuts!
+    if (!ev.shiftKey && (key === 'k' || key === '\\')) return true;
+    if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b' || key === 't' || key === 'o')) {
+      return true;
+    }
     if (key === 'tab') return true;
     if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
     if (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0') return true;
@@ -417,7 +420,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       cursorStyle: 'bar',
       fontSize,
       fontFamily,
-      lineHeight: 1.26,
+      lineHeight: 1.16,
       scrollback: 12000,
       smoothScrollDuration: smoothCursorRef.current ? 110 : 0,
       allowProposedApi: true,
@@ -432,6 +435,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         : initialPreset.xterm,
       windowsPty: {
         backend: 'conpty',
+        buildNumber: 22621,
       },
     });
 
@@ -568,11 +572,36 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     });
     const resizeDisposable = term.onResize(() => scheduleCaret(false));
 
-    const syncFit = () => {
+    let active = true;
+
+    const syncFit = (forceRedrawNudge = false) => {
       try {
-        fit.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          window.termdesk.resizeSession(session.id, term.cols, term.rows);
+        const core = (term as unknown as XtermCoreAccess)._core;
+        const cell = core?._renderService?.dimensions?.css?.cell;
+        const rect = container.getBoundingClientRect();
+        if (cell && cell.width > 0 && cell.height > 0 && rect.width > 40 && rect.height > 40) {
+          // Reserve scrollbar width + 6px vertical safety margin so bottom TUI status/sub-agent bars
+          // NEVER get clipped at 4K / high-DPI Windows scaling (125% / 150% / 200%).
+          const availW = Math.max(0, rect.width - 12);
+          const availH = Math.max(0, rect.height - 6);
+          const cols = Math.max(20, Math.floor(availW / cell.width));
+          const rows = Math.max(8, Math.floor(availH / cell.height));
+          if (term.cols !== cols || term.rows !== rows) {
+            term.resize(cols, rows);
+          }
+          if (forceRedrawNudge && rows > 9) {
+            window.termdesk.resizeSession(session.id, cols, rows - 1);
+            window.setTimeout(() => {
+              if (active) window.termdesk.resizeSession(session.id, cols, rows);
+            }, 50);
+          } else {
+            window.termdesk.resizeSession(session.id, cols, rows);
+          }
+        } else {
+          fit.fit();
+          if (term.cols > 0 && term.rows > 0) {
+            window.termdesk.resizeSession(session.id, term.cols, term.rows);
+          }
         }
         scheduleCaret(false);
       } catch {
@@ -580,8 +609,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
     };
 
+    // Fit immediately BEFORE buffer hydration so fullscreen TUIs replay at true pane dimensions
+    syncFit(false);
+
     // Lossless, zero-duplication hydration using monotonic buffer sequence numbers
-    let active = true;
     let hydrated = false;
     let pendingChunks: Array<{ data: string; seq: number }> = [];
 
@@ -596,6 +627,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     window.termdesk.getSessionBuffer(session.id).then((snap) => {
       if (!active) return;
+      syncFit(false);
       if (snap.buffer) {
         term.write(snap.buffer);
       }
@@ -606,14 +638,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
       pendingChunks = [];
       hydrated = true;
-      requestAnimationFrame(syncFit);
+      requestAnimationFrame(() => syncFit(true));
     });
 
     // Re-fit once web/system fonts finish loading so cell metrics match 100% accurately
-    let fontSettleTimer = window.setTimeout(syncFit, 180);
+    let fontSettleTimer = window.setTimeout(() => syncFit(false), 180);
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
-        if (active) requestAnimationFrame(syncFit);
+        if (active) requestAnimationFrame(() => syncFit(false));
       });
     }
 
@@ -668,27 +700,40 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     };
   }, [session.id, updateSmoothCaret]);
 
-  useEffect(() => {
+  const fitTerminalSafe = useCallback(() => {
     const term = termRef.current;
     const fit = fitRef.current;
-    if (!term || !fit) return;
-    requestAnimationFrame(() => {
-      try {
-        fit.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          window.termdesk.resizeSession(session.id, term.cols, term.rows);
+    const container = hostRef.current;
+    if (!term || !fit || !container) return;
+    try {
+      const core = (term as unknown as XtermCoreAccess)._core;
+      const cell = core?._renderService?.dimensions?.css?.cell;
+      const rect = container.getBoundingClientRect();
+      if (cell && cell.width > 0 && cell.height > 0 && rect.width > 40 && rect.height > 40) {
+        const cols = Math.max(20, Math.floor((rect.width - 12) / cell.width));
+        const rows = Math.max(8, Math.floor((rect.height - 6) / cell.height));
+        if (term.cols !== cols || term.rows !== rows) {
+          term.resize(cols, rows);
         }
-        updateSmoothCaret(false);
-      } catch {
-        // ignore
+      } else {
+        fit.fit();
       }
-    });
-  }, [session.createdAt, session.id, updateSmoothCaret]);
+      if (term.cols > 0 && term.rows > 0) {
+        window.termdesk.resizeSession(session.id, term.cols, term.rows);
+      }
+      updateSmoothCaret(false);
+    } catch {
+      // ignore layout race
+    }
+  }, [session.id, updateSmoothCaret]);
+
+  useEffect(() => {
+    requestAnimationFrame(fitTerminalSafe);
+  }, [session.createdAt, fitTerminalSafe]);
 
   useEffect(() => {
     const term = termRef.current;
-    const fit = fitRef.current;
-    if (!term || !fit) return;
+    if (!term) return;
     const preset = getTerminalTheme(themeId);
     term.options.fontSize = fontSize;
     term.options.fontFamily = fontFamily;
@@ -697,16 +742,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.options.theme = smoothCursor
       ? { ...preset.xterm, cursor: 'rgba(0,0,0,0)', cursorAccent: 'rgba(0,0,0,0)' }
       : preset.xterm;
-    requestAnimationFrame(() => {
-      try {
-        fit.fit();
-        window.termdesk.resizeSession(session.id, term.cols, term.rows);
-        updateSmoothCaret(false);
-      } catch {
-        // ignore
-      }
-    });
-  }, [fontSize, fontFamily, themeId, smoothCursor, session.id, updateSmoothCaret]);
+    requestAnimationFrame(fitTerminalSafe);
+  }, [fontSize, fontFamily, themeId, smoothCursor, fitTerminalSafe]);
 
   useEffect(() => {
     if (focused) {

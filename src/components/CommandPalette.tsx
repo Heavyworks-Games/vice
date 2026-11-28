@@ -160,7 +160,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'open-file-preview',
         group: 'Actions',
         label: 'Open File in Preview Tab...',
-        sublabel: 'Ctrl+O — Preview images, PDFs, code, markdown, video inside Vice',
+        sublabel: 'Ctrl+Shift+O — Preview images, PDFs, code, markdown, video inside Vice',
         icon: <Eye size={14} color="var(--accent-primary)" />,
         run: onOpenFileInTab,
       },

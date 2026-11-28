@@ -897,12 +897,12 @@ export default function App() {
         setPaletteOpen((v) => !v);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 't') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 't') {
         e.preventDefault();
         setNewTabModalOpen(true);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'o') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'o') {
         e.preventDefault();
         handlePickAndOpenFile().catch(() => {});
         return;
@@ -916,7 +916,7 @@ export default function App() {
         });
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'b') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === '\\') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
         return;
@@ -1286,7 +1286,7 @@ export default function App() {
 
           <button
             className="icon-btn"
-            title="Toggle Sidebar (Ctrl+B)"
+            title="Toggle Sidebar (Ctrl+\)"
             onClick={() => setSidebarOpen((v) => !v)}
           >
             {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
@@ -1842,7 +1842,7 @@ export default function App() {
 
             <button
               className="new-tab-icon-btn"
-              title="New Tab (Ctrl+T)"
+              title="New Tab (Ctrl+Shift+T)"
               onClick={() => setNewTabModalOpen(true)}
             >
               <Plus size={15} />
