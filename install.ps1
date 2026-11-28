@@ -131,18 +131,19 @@ try {
   # 5) Copy packaged app to %LOCALAPPDATA%\Programs\Vice\app
   Write-Step "Installing application to $AppDir"
   New-Item -ItemType Directory -Force -Path $InstallRoot, $BinDir | Out-Null
-  for ($try = 0; (Test-Path $AppDir) -and $try -lt 8; $try++) {
-    try {
-      Remove-Item -Recurse -Force $AppDir -ErrorAction Stop
-    } catch {
-      Start-Sleep -Milliseconds 750
-    }
+  # Only the contents are cleared: shells started from Vice inherit $AppDir as their working
+  # directory, which locks the folder itself (not its files) against deletion.
+  New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+  for ($try = 0; $try -lt 8; $try++) {
+    $left = @(Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue)
+    if ($left.Count -eq 0) { break }
+    $left | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 750
   }
-  if (Test-Path $AppDir) {
-    throw "Could not remove previous install at $AppDir (files in use). Close Vice and re-run the installer."
+  if (@(Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+    throw "Could not clear previous install at $AppDir (files in use). Close Vice and re-run the installer."
   }
   # Copying the folder onto an existing $AppDir would nest it as $AppDir\win-unpacked; copy its contents instead.
-  New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
   Copy-Item -Recurse -Force (Join-Path $UnpackedDir '*') $AppDir
 
   $InstalledExe = Join-Path $AppDir 'Vice.exe'
@@ -193,7 +194,7 @@ if (`$args.Count -gt 0) {
 
   $sm = $wsh.CreateShortcut($StartMenu)
   $sm.TargetPath = $InstalledExe
-  $sm.WorkingDirectory = $AppDir
+  $sm.WorkingDirectory = $env:USERPROFILE
   $sm.IconLocation = "$InstalledExe,0"
   $sm.Description = 'Vice - Unified AI Terminal'
   $sm.Save()
@@ -202,7 +203,7 @@ if (`$args.Count -gt 0) {
   if (-not $NoDesktopShortcut) {
     $dt = $wsh.CreateShortcut($DesktopLnk)
     $dt.TargetPath = $InstalledExe
-    $dt.WorkingDirectory = $AppDir
+    $dt.WorkingDirectory = $env:USERPROFILE
     $dt.IconLocation = "$InstalledExe,0"
     $dt.Description = 'Vice - Unified AI Terminal'
     $dt.Save()

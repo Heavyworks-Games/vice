@@ -145,6 +145,7 @@ export async function applyUpdate(targetSha?: string): Promise<{ ok: boolean; er
     const cmdLauncher = [
       '@echo off',
       'title Vice Updater',
+      'cd /d "%USERPROFILE%"',
       `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${tempScript}"`,
       'if errorlevel 1 (',
       '  echo.',
