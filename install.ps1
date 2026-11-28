@@ -186,14 +186,12 @@ Start-Sleep -Milliseconds 500
 Remove-Item -Force '$StartMenu'
 Remove-Item -Force '$DesktopLnk'
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal' -Recurse -Force
-Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice' -Recurse -Force
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
 Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -ForegroundColor Yellow
 "@ | Set-Content -Path $UninstallScript -Encoding ASCII
 
   $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal'
-  Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Heavyworks.Vice' -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -Path $RegPath -Force | Out-Null
   Set-ItemProperty -Path $RegPath -Name 'DisplayName' -Value 'Vice'
   Set-ItemProperty -Path $RegPath -Name 'Publisher' -Value 'Vice'
