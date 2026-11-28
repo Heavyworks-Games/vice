@@ -8,6 +8,7 @@ import {
   FolderPlus,
   GitBranch,
   GitFork,
+  Globe,
   History,
   Layers,
   Pin,
@@ -40,7 +41,7 @@ interface SidebarProps {
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
   isScanning: boolean;
-  onSelectFolder: (folderPath: string) => void;
+  onSelectFolder: (folderPath: string | null) => void;
   onAddFolder: () => void;
   onTogglePin: (folderPath: string, currentlyPinned: boolean) => void;
   onOpenExplorer: (folderPath: string) => void;
@@ -191,10 +192,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [folders, selectedFolder]
   );
 
+  const showingAllFolders = selectedFolder === null || showAllFoldersHistory;
+
   const filteredHistory = useMemo(() => {
     const q = historyQuery.trim().toLowerCase();
     return historyItems.filter((item) => {
-      if (!showAllFoldersHistory && selectedFolder) {
+      if (!showingAllFolders && selectedFolder) {
         if (item.cwd.toLowerCase() !== selectedFolder.toLowerCase()) return false;
       }
       if (toolFilter !== 'all' && item.tool !== toolFilter) return false;
@@ -204,7 +207,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
       return true;
     });
-  }, [historyItems, selectedFolder, showAllFoldersHistory, toolFilter, historyQuery]);
+  }, [historyItems, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
+
+  const totalCounts = useMemo(() => {
+    let claude = 0;
+    let agy = 0;
+    for (const item of historyItems) {
+      if (item.tool === 'claude') claude++;
+      else agy++;
+    }
+    return { claude, agy };
+  }, [historyItems]);
 
   const buildExtraArgs = (tool: ToolKind): string[] => {
     const args: string[] = [];
@@ -226,220 +239,233 @@ export const Sidebar: React.FC<SidebarProps> = ({
     (selectedFolderGit?.untracked || 0);
 
   const waitingCount = sessions.filter((s) => s.status === 'waiting').length;
+  const launchCwd = selectedFolder || '';
+  const showAnyInFolderList =
+    !folderQuery.trim() ||
+    'any all folders'.includes(folderQuery.trim().toLowerCase());
 
   return (
     <aside className="sidebar" style={{ width }}>
       {/* Pinned Active Workspace Card */}
       <div className="workspace-hero">
-        {selectedFolder ? (
-          <>
-            <div className="workspace-hero-top">
-              <button
-                className="workspace-picker-btn"
-                onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
-                title={`${selectedFolder}\n(Click to switch folder)`}
-              >
-                <div className="workspace-icon-box">
-                  <FolderOpen size={16} color="var(--text-secondary)" />
-                </div>
-                <div className="workspace-hero-text">
-                  <div className="workspace-hero-name">
-                    <span>{selectedFolderObj?.name || selectedFolder}</span>
-                    <ChevronDown
-                      size={14}
-                      color="var(--text-muted)"
-                      style={{
-                        transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
-                        transition: 'transform 0.15s',
-                        flexShrink: 0,
-                      }}
-                    />
-                  </div>
-                  <div className="workspace-hero-sub">
-                    {formatParentPath(selectedFolder) || selectedFolder}
-                  </div>
-                </div>
-              </button>
-
-              <div className="workspace-hero-tools">
-                <button
-                  className="icon-btn"
-                  title="Open in Explorer"
-                  onClick={() => onOpenExplorer(selectedFolder)}
-                >
-                  <FolderOpen size={14} />
-                </button>
-                <button
-                  className={`icon-btn ${flagsOpen ? 'active' : ''}`}
-                  title="Launch CLI Flags (Optional)"
-                  onClick={() => setFlagsOpen((v) => !v)}
-                >
-                  <SlidersHorizontal size={14} />
-                </button>
+        <div className="workspace-hero-top">
+          <button
+            className="workspace-picker-btn"
+            onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
+            title={
+              selectedFolder
+                ? `${selectedFolder}\n(Click to switch folder)`
+                : 'Showing history across all folders\n(Click to pick a specific folder)'
+            }
+          >
+            <div className="workspace-icon-box">
+              {selectedFolder ? (
+                <FolderOpen size={16} color="var(--text-secondary)" />
+              ) : (
+                <Globe size={16} color="var(--text-secondary)" />
+              )}
+            </div>
+            <div className="workspace-hero-text">
+              <div className="workspace-hero-name">
+                <span>{selectedFolder ? selectedFolderObj?.name || selectedFolder : 'Any'}</span>
+                <ChevronDown
+                  size={14}
+                  color="var(--text-muted)"
+                  style={{
+                    transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
+                    transition: 'transform 0.15s',
+                    flexShrink: 0,
+                  }}
+                />
+              </div>
+              <div className="workspace-hero-sub">
+                {selectedFolder
+                  ? formatParentPath(selectedFolder) || selectedFolder
+                  : `All folders · ${historyItems.length} chats`}
               </div>
             </div>
+          </button>
 
-            {selectedFolderGit?.isRepo && (
-              <div className="workspace-git-row">
-                <button
-                  className={`git-pill ${selectedFolderGit.dirty ? 'dirty' : ''}`}
-                  title={`Git branch: ${selectedFolderGit.branch} (Click to refresh)`}
-                  onClick={onRefreshGit}
-                >
-                  <GitBranch size={11} />
-                  <span>{selectedFolderGit.branch}</span>
-                  {gitDirtyCount > 0 && <span className="git-dirty-count">*{gitDirtyCount}</span>}
-                  {(selectedFolderGit.ahead || 0) > 0 && <span>↑{selectedFolderGit.ahead}</span>}
-                  {(selectedFolderGit.behind || 0) > 0 && <span>↓{selectedFolderGit.behind}</span>}
-                </button>
-              </div>
+          <div className="workspace-hero-tools">
+            {selectedFolder ? (
+              <button
+                className="icon-btn"
+                title="Open in Explorer"
+                onClick={() => onOpenExplorer(selectedFolder)}
+              >
+                <FolderOpen size={14} />
+              </button>
+            ) : (
+              <button
+                className="icon-btn"
+                title="Pin a Folder"
+                onClick={onAddFolder}
+              >
+                <FolderPlus size={14} />
+              </button>
             )}
-
-            {/* Launch Grid (sleek monochrome buttons + crisp tool icons) */}
-            <div className="launch-buttons">
-              <div className="split-launch-wrap" ref={claudeMenuRef}>
-                <button
-                  className="launch-btn mono-claude"
-                  style={{ flex: 1 }}
-                  title={`Start Claude Code with active account (${activeProfile.name})`}
-                  onClick={() =>
-                    onLaunchNew({
-                      tool: 'claude',
-                      cwd: selectedFolder,
-                      extraArgs: buildExtraArgs('claude'),
-                    })
-                  }
-                >
-                  <ClaudeIcon size={13} className="tool-svg-claude" />
-                  <span>Claude</span>
-                </button>
-                {profiles.length > 1 && (
-                  <button
-                    className="launch-btn mono-claude split-caret"
-                    title="Launch with a specific Claude account"
-                    onClick={() => setClaudeMenuOpen((v) => !v)}
-                  >
-                    <ChevronDown size={13} />
-                  </button>
-                )}
-                {claudeMenuOpen && (
-                  <div className="dropdown-menu" style={{ top: 'calc(100% + 5px)', minWidth: 215 }}>
-                    <div className="dropdown-header">Launch with Account</div>
-                    {profiles.map((p) => (
-                      <button
-                        key={p.id}
-                        className="dropdown-item"
-                        onClick={() => {
-                          setClaudeMenuOpen(false);
-                          onLaunchNew({
-                            tool: 'claude',
-                            cwd: selectedFolder,
-                            profileId: p.id,
-                            extraArgs: buildExtraArgs('claude'),
-                          });
-                        }}
-                      >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                          <span className="color-dot" style={{ background: p.color }} />
-                          {p.name}
-                        </span>
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {p.hasCredentials ? 'Ready' : 'Login'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <button
-                className="launch-btn mono-agy"
-                title="Start a new AGY session in this folder"
-                onClick={() =>
-                  onLaunchNew({
-                    tool: 'agy',
-                    cwd: selectedFolder,
-                    extraArgs: buildExtraArgs('agy'),
-                  })
-                }
-              >
-                <AgyIcon size={13} className="tool-svg-agy" />
-                <span>AGY</span>
-              </button>
-
-              <button
-                className="launch-btn mono-dual"
-                title="Launch Claude + AGY side-by-side in this folder"
-                onClick={() => onLaunchDual(selectedFolder)}
-              >
-                <Zap size={13} color="var(--text-secondary)" />
-                <span>Side-by-Side</span>
-              </button>
-
-              <button
-                className="launch-btn"
-                title="Open a plain PowerShell terminal in this folder"
-                onClick={() => onLaunchNew({ tool: 'shell', cwd: selectedFolder })}
-              >
-                <ShellIcon size={13} className="tool-svg-shell" />
-                <span>Shell</span>
-              </button>
-            </div>
-
-            {flagsOpen && (
-              <div className="launch-flags-drawer">
-                <div className="flag-row">
-                  <span>Claude Mode</span>
-                  <select
-                    value={claudePermMode}
-                    onChange={(e) => setClaudePermMode(e.target.value)}
-                  >
-                    <option value="">Default</option>
-                    <option value="plan">plan</option>
-                    <option value="acceptEdits">acceptEdits</option>
-                    <option value="auto">auto</option>
-                  </select>
-                </div>
-                <div className="flag-row">
-                  <span>Claude Effort</span>
-                  <select
-                    value={claudeEffort}
-                    onChange={(e) => setClaudeEffort(e.target.value)}
-                  >
-                    <option value="">Default</option>
-                    <option value="low">low</option>
-                    <option value="medium">medium</option>
-                    <option value="high">high</option>
-                    <option value="max">max</option>
-                  </select>
-                </div>
-                <div className="flag-row">
-                  <span>AGY Mode</span>
-                  <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
-                    <option value="">Default</option>
-                    <option value="plan">plan</option>
-                    <option value="accept-edits">accept-edits</option>
-                    <option value="auto">auto</option>
-                  </select>
-                </div>
-                <div className="flag-row">
-                  <span>Extra CLI Args</span>
-                  <input
-                    value={customArgs}
-                    onChange={(e) => setCustomArgs(e.target.value)}
-                    placeholder="e.g. --model opus"
-                    style={{ width: 145 }}
-                  />
-                </div>
-              </div>
-            )}
-          </>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 2px' }}>
-            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Select a Working Folder</div>
-            <button className="btn primary" onClick={onAddFolder}>
-              <FolderPlus size={14} /> Add Folder
+            <button
+              className={`icon-btn ${flagsOpen ? 'active' : ''}`}
+              title="Launch CLI Flags (Optional)"
+              onClick={() => setFlagsOpen((v) => !v)}
+            >
+              <SlidersHorizontal size={14} />
             </button>
+          </div>
+        </div>
+
+        {selectedFolder && selectedFolderGit?.isRepo && (
+          <div className="workspace-git-row">
+            <button
+              className={`git-pill ${selectedFolderGit.dirty ? 'dirty' : ''}`}
+              title={`Git branch: ${selectedFolderGit.branch} (Click to refresh)`}
+              onClick={onRefreshGit}
+            >
+              <GitBranch size={11} />
+              <span>{selectedFolderGit.branch}</span>
+              {gitDirtyCount > 0 && <span className="git-dirty-count">*{gitDirtyCount}</span>}
+              {(selectedFolderGit.ahead || 0) > 0 && <span>↑{selectedFolderGit.ahead}</span>}
+              {(selectedFolderGit.behind || 0) > 0 && <span>↓{selectedFolderGit.behind}</span>}
+            </button>
+          </div>
+        )}
+
+        {/* Launch Grid (sleek monochrome buttons + crisp tool icons) */}
+        <div className="launch-buttons">
+          <div className="split-launch-wrap" ref={claudeMenuRef}>
+            <button
+              className="launch-btn mono-claude"
+              style={{ flex: 1 }}
+              title={`Start Claude Code with active account (${activeProfile.name})`}
+              onClick={() =>
+                onLaunchNew({
+                  tool: 'claude',
+                  cwd: launchCwd,
+                  extraArgs: buildExtraArgs('claude'),
+                })
+              }
+            >
+              <ClaudeIcon size={13} className="tool-svg-claude" />
+              <span>Claude</span>
+            </button>
+            {profiles.length > 1 && (
+              <button
+                className="launch-btn mono-claude split-caret"
+                title="Launch with a specific Claude account"
+                onClick={() => setClaudeMenuOpen((v) => !v)}
+              >
+                <ChevronDown size={13} />
+              </button>
+            )}
+            {claudeMenuOpen && (
+              <div className="dropdown-menu" style={{ top: 'calc(100% + 5px)', minWidth: 215 }}>
+                <div className="dropdown-header">Launch with Account</div>
+                {profiles.map((p) => (
+                  <button
+                    key={p.id}
+                    className="dropdown-item"
+                    onClick={() => {
+                      setClaudeMenuOpen(false);
+                      onLaunchNew({
+                        tool: 'claude',
+                        cwd: launchCwd,
+                        profileId: p.id,
+                        extraArgs: buildExtraArgs('claude'),
+                      });
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <span className="color-dot" style={{ background: p.color }} />
+                      {p.name}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {p.hasCredentials ? 'Ready' : 'Login'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            className="launch-btn mono-agy"
+            title="Start a new AGY session"
+            onClick={() =>
+              onLaunchNew({
+                tool: 'agy',
+                cwd: launchCwd,
+                extraArgs: buildExtraArgs('agy'),
+              })
+            }
+          >
+            <AgyIcon size={13} className="tool-svg-agy" />
+            <span>AGY</span>
+          </button>
+
+          <button
+            className="launch-btn mono-dual"
+            title="Launch Claude + AGY side-by-side"
+            onClick={() => onLaunchDual(launchCwd)}
+          >
+            <Zap size={13} color="var(--text-secondary)" />
+            <span>Side-by-Side</span>
+          </button>
+
+          <button
+            className="launch-btn"
+            title="Open a plain PowerShell terminal"
+            onClick={() => onLaunchNew({ tool: 'shell', cwd: launchCwd })}
+          >
+            <ShellIcon size={13} className="tool-svg-shell" />
+            <span>Shell</span>
+          </button>
+        </div>
+
+        {flagsOpen && (
+          <div className="launch-flags-drawer">
+            <div className="flag-row">
+              <span>Claude Mode</span>
+              <select
+                value={claudePermMode}
+                onChange={(e) => setClaudePermMode(e.target.value)}
+              >
+                <option value="">Default</option>
+                <option value="plan">plan</option>
+                <option value="acceptEdits">acceptEdits</option>
+                <option value="auto">auto</option>
+              </select>
+            </div>
+            <div className="flag-row">
+              <span>Claude Effort</span>
+              <select
+                value={claudeEffort}
+                onChange={(e) => setClaudeEffort(e.target.value)}
+              >
+                <option value="">Default</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+            <div className="flag-row">
+              <span>AGY Mode</span>
+              <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
+                <option value="">Default</option>
+                <option value="plan">plan</option>
+                <option value="accept-edits">accept-edits</option>
+                <option value="auto">auto</option>
+              </select>
+            </div>
+            <div className="flag-row">
+              <span>Extra CLI Args</span>
+              <input
+                value={customArgs}
+                onChange={(e) => setCustomArgs(e.target.value)}
+                placeholder="e.g. --model opus"
+                style={{ width: 145 }}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -523,13 +549,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            <button
-              className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
-              onClick={() => setShowAllFoldersHistory((v) => !v)}
-              title="Toggle between selected folder and all folders"
-            >
-              {showAllFoldersHistory ? 'All Folders' : 'This Folder'}
-            </button>
+            {selectedFolder && (
+              <button
+                className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
+                onClick={() => setShowAllFoldersHistory((v) => !v)}
+                title="Toggle between selected folder and all folders"
+              >
+                {showAllFoldersHistory ? 'Any' : 'This Folder'}
+              </button>
+            )}
           </div>
 
           <div className="scroll-list spacious">
@@ -537,16 +565,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="sidebar-empty-state">
                 <History size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
                 <div>
-                  {selectedFolder && !showAllFoldersHistory
+                  {selectedFolder && !showingAllFolders
                     ? 'No past chats found in this folder.'
                     : 'No matching chats found.'}
                 </div>
-                {!showAllFoldersHistory && historyItems.length > 0 && (
+                {!showingAllFolders && historyItems.length > 0 && (
                   <button
                     className="btn sm"
-                    onClick={() => setShowAllFoldersHistory(true)}
+                    onClick={() => onSelectFolder(null)}
                   >
-                    Show All Folders ({historyItems.length})
+                    Switch to Any ({historyItems.length})
                   </button>
                 )}
               </div>
@@ -573,7 +601,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           {item.profileName}
                         </span>
                       )}
-                      {showAllFoldersHistory && item.cwd && (
+                      {showingAllFolders && item.cwd && (
                         <span className="history-folder-chip">{item.cwd.split('\\').pop()}</span>
                       )}
                     </div>
@@ -653,7 +681,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <div className="scroll-list spacious">
-            {filteredFolders.length === 0 ? (
+            {/* Top-most "Any" option: shows unified history across all folders */}
+            {showAnyInFolderList && (
+              <div
+                className={`folder-card ${selectedFolder === null ? 'selected' : ''}`}
+                onClick={() => {
+                  setShowAllFoldersHistory(false);
+                  onSelectFolder(null);
+                  setActiveView('history');
+                }}
+                title="Show chat history across all folders"
+              >
+                <div className="folder-card-main">
+                  <Globe
+                    size={16}
+                    color={selectedFolder === null ? 'var(--accent-primary)' : 'var(--text-muted)'}
+                    style={{ flexShrink: 0 }}
+                  />
+                  <div className="folder-info">
+                    <div className="folder-card-name">
+                      <span>Any</span>
+                    </div>
+                    <div className="folder-card-meta">
+                      <span>All folders</span>
+                      {(totalCounts.claude > 0 || totalCounts.agy > 0) && (
+                        <span className="folder-count-summary">
+                          · {[
+                            totalCounts.claude > 0 ? `${totalCounts.claude} Claude` : '',
+                            totalCounts.agy > 0 ? `${totalCounts.agy} AGY` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {filteredFolders.length === 0 && !showAnyInFolderList ? (
               <div className="sidebar-empty-state">
                 <Folder size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
                 <div>No folders found.</div>

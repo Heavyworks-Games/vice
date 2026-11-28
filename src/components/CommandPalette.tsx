@@ -37,7 +37,7 @@ interface CommandPaletteProps {
   historyItems: HistoryItem[];
   profiles: ClaudeProfile[];
   onClose: () => void;
-  onSelectFolder: (folderPath: string) => void;
+  onSelectFolder: (folderPath: string | null) => void;
   onFocusSession: (sessionId: string) => void;
   onResumeHistory: (item: HistoryItem) => void;
   onSelectProfile: (profileId: string) => void;
@@ -213,6 +213,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: () => onSelectProfile(p.id),
       });
     }
+
+    list.push({
+      id: 'folder-any',
+      group: 'Folders',
+      label: 'Any (All Folders)',
+      sublabel: 'Show unified chat history across all folders',
+      icon: <Folder size={14} color="var(--accent-primary)" />,
+      run: () => onSelectFolder(null),
+    });
 
     for (const f of folders) {
       list.push({

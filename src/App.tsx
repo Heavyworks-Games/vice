@@ -161,10 +161,12 @@ export default function App() {
       setHistoryItems(result.items);
       setFolders(result.folders);
       setSelectedFolder((prev) => {
-        if (prev && result.folders.some((f) => f.path.toLowerCase() === prev.toLowerCase())) {
+        // Keep "Any" (null) if user chose Any; keep prev folder if still present
+        if (prev === null) return null;
+        if (result.folders.some((f) => f.path.toLowerCase() === prev.toLowerCase())) {
           return prev;
         }
-        return result.folders[0]?.path || prev || null;
+        return result.folders[0]?.path || null;
       });
     } finally {
       setIsScanning(false);
@@ -900,58 +902,50 @@ export default function App() {
             </p>
 
             <div className="empty-actions">
-              {selectedFolder ? (
-                <>
-                  <button
-                    className="launch-btn mono-claude"
-                    onClick={() =>
-                      handleLaunchNew({
-                        tool: 'claude',
-                        cwd: selectedFolder,
-                        targetLeafId: leaf.id,
-                      })
-                    }
-                  >
-                    <ClaudeIcon size={13} className="tool-svg-claude" />
-                    Claude ({activeProfile.name})
-                  </button>
-                  <button
-                    className="launch-btn mono-agy"
-                    onClick={() =>
-                      handleLaunchNew({
-                        tool: 'agy',
-                        cwd: selectedFolder,
-                        targetLeafId: leaf.id,
-                      })
-                    }
-                  >
-                    <AgyIcon size={13} className="tool-svg-agy" />
-                    Start AGY
-                  </button>
-                  <button
-                    className="launch-btn mono-dual"
-                    onClick={() => handleLaunchDual(selectedFolder)}
-                  >
-                    <Zap size={13} color="var(--text-secondary)" /> Claude + AGY Side-by-Side
-                  </button>
-                  <button
-                    className="launch-btn"
-                    onClick={() =>
-                      handleLaunchNew({
-                        tool: 'shell',
-                        cwd: selectedFolder,
-                        targetLeafId: leaf.id,
-                      })
-                    }
-                  >
-                    <ShellIcon size={13} className="tool-svg-shell" /> Shell
-                  </button>
-                </>
-              ) : (
-                <button className="btn primary" onClick={handleAddFolder}>
-                  <FolderPlus size={14} /> Add Your First Folder
-                </button>
-              )}
+              <button
+                className="launch-btn mono-claude"
+                onClick={() =>
+                  handleLaunchNew({
+                    tool: 'claude',
+                    cwd: selectedFolder || '',
+                    targetLeafId: leaf.id,
+                  })
+                }
+              >
+                <ClaudeIcon size={13} className="tool-svg-claude" />
+                Claude ({activeProfile.name})
+              </button>
+              <button
+                className="launch-btn mono-agy"
+                onClick={() =>
+                  handleLaunchNew({
+                    tool: 'agy',
+                    cwd: selectedFolder || '',
+                    targetLeafId: leaf.id,
+                  })
+                }
+              >
+                <AgyIcon size={13} className="tool-svg-agy" />
+                Start AGY
+              </button>
+              <button
+                className="launch-btn mono-dual"
+                onClick={() => handleLaunchDual(selectedFolder || '')}
+              >
+                <Zap size={13} color="var(--text-secondary)" /> Claude + AGY Side-by-Side
+              </button>
+              <button
+                className="launch-btn"
+                onClick={() =>
+                  handleLaunchNew({
+                    tool: 'shell',
+                    cwd: selectedFolder || '',
+                    targetLeafId: leaf.id,
+                  })
+                }
+              >
+                <ShellIcon size={13} className="tool-svg-shell" /> Shell
+              </button>
             </div>
 
             <div
