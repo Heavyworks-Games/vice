@@ -854,14 +854,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </div>
 
                     <button
-                      className="icon-btn danger"
+                      className="btn sm danger"
+                      style={{ flexShrink: 0 }}
                       title="Terminate Session"
                       onClick={(e) => {
                         e.stopPropagation();
                         onTerminateSession(sess.id);
                       }}
                     >
-                      <X size={13} />
+                      <X size={12} /> End
                     </button>
                   </div>
                 );

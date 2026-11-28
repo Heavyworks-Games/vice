@@ -96,6 +96,7 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
 
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
+  const [hiddenTabIds, setHiddenTabIds] = useState<Set<string>>(() => new Set());
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
   const previewSeqRef = useRef(0);
@@ -162,14 +163,23 @@ export default function App() {
 
   const focusedSessionId = activeLeaf?.sessionId || null;
 
+  const openTabSessions = useMemo(
+    () => sessions.filter((s) => !hiddenTabIds.has(s.id)),
+    [sessions, hiddenTabIds]
+  );
+
   // Latest refs for clean, pure state transitions
   const sessionsRef = useRef(sessions);
+  const openTabSessionsRef = useRef(openTabSessions);
+  const hiddenTabIdsRef = useRef(hiddenTabIds);
   const previewTabsRef = useRef(previewTabs);
   const dockTreeRef = useRef(dockTree);
   const focusedLeafIdRef = useRef(activeLeaf?.id || '');
   const focusedSessionIdRef = useRef(focusedSessionId);
 
   sessionsRef.current = sessions;
+  openTabSessionsRef.current = openTabSessions;
+  hiddenTabIdsRef.current = hiddenTabIds;
   previewTabsRef.current = previewTabs;
   dockTreeRef.current = dockTree;
   focusedLeafIdRef.current = activeLeaf?.id || '';
@@ -533,9 +543,16 @@ export default function App() {
     return () => window.removeEventListener('wheel', onWheel);
   }, [handleAdjustFontSize]);
 
-  // Dock / focus a session into the split tree
+  // Dock / focus a session into the split tree (also unhides its tab if it was dismissed to background)
   const showSessionInDock = useCallback(
     (sessionId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+      if (hiddenTabIdsRef.current.has(sessionId)) {
+        setHiddenTabIds((prev) => {
+          const next = new Set(prev);
+          next.delete(sessionId);
+          return next;
+        });
+      }
       const res = placeSessionInDock(dockTreeRef.current, sessionId, {
         targetLeafId: opts?.targetLeafId,
         focusedLeafId: focusedLeafIdRef.current,
@@ -555,6 +572,13 @@ export default function App() {
   // Drag-and-drop docking onto any pane edge (left / right / top / bottom / center swap)
   const handleDockDrop = useCallback(
     (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => {
+      if (hiddenTabIdsRef.current.has(draggedSessionId)) {
+        setHiddenTabIds((prev) => {
+          const next = new Set(prev);
+          next.delete(draggedSessionId);
+          return next;
+        });
+      }
       const res = dockSessionAt(dockTreeRef.current, draggedSessionId, targetLeafId, zone);
       setDockTree(res.tree);
       setFocusedLeafId(res.focusedLeafId);
@@ -563,36 +587,59 @@ export default function App() {
     []
   );
 
-  // Tier 1: Hide / undock a panel from view WITHOUT killing the background agent process!
-  const handleHideLeafFromDock = useCallback((leafId: string) => {
-    const nextTree = undockLeaf(dockTreeRef.current, leafId);
+  // Tier 1: Dismiss tab & undock panel to background WITHOUT killing the running agent process!
+  // It stays visible & controllable (Focus / Terminate) in Sidebar -> Active.
+  const handleHideSessionFromDock = useCallback((sessionId: string) => {
+    const nextHidden = new Set(hiddenTabIdsRef.current);
+    nextHidden.add(sessionId);
+    setHiddenTabIds(nextHidden);
+
+    let nextTree = undockSession(dockTreeRef.current, sessionId);
+    const nextLeaves = collectLeaves(nextTree);
+    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
+      const nextVisibleTab = sessionsRef.current.find((s) => !nextHidden.has(s.id));
+      const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
+      if (fallbackId) {
+        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+      }
+    }
     setDockTree(nextTree);
     setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
     setZoomedLeafId(null);
   }, []);
 
-  const handleHideSessionFromDock = useCallback((sessionId: string) => {
-    const nextTree = undockSession(dockTreeRef.current, sessionId);
-    setDockTree(nextTree);
-    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-    setZoomedLeafId(null);
-  }, []);
+  const handleHideLeafFromDock = useCallback(
+    (leafId: string) => {
+      const targetLeaf = findLeafById(dockTreeRef.current, leafId);
+      if (targetLeaf?.sessionId) {
+        handleHideSessionFromDock(targetLeaf.sessionId);
+        return;
+      }
+      const nextTree = undockLeaf(dockTreeRef.current, leafId);
+      setDockTree(nextTree);
+      setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+      setZoomedLeafId(null);
+    },
+    [handleHideSessionFromDock]
+  );
 
   // Tier 2: Actually terminate / kill the PTY process & remove from open sessions list
   const handleTerminateSession = useCallback(async (sessionId: string) => {
     await window.termdesk.killSession(sessionId);
     const remaining = sessionsRef.current.filter((s) => s.id !== sessionId);
+    const nextHidden = new Set(hiddenTabIdsRef.current);
+    nextHidden.delete(sessionId);
+    setHiddenTabIds(nextHidden);
+
     let nextTree = undockSession(dockTreeRef.current, sessionId);
 
-    // If the dock became completely empty and there's still a background session, show it or keep empty cleanly
     const nextLeaves = collectLeaves(nextTree);
-    if (
-      nextLeaves.length === 1 &&
-      nextLeaves[0].sessionId === null &&
-      remaining.length > 0
-    ) {
-      const placed = placeSessionInDock(nextTree, remaining[0].id);
-      nextTree = placed.tree;
+    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
+      const nextVisibleTab = remaining.find((s) => !nextHidden.has(s.id));
+      const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
+      if (fallbackId) {
+        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+      }
     }
 
     setSessions(remaining);
@@ -949,9 +996,9 @@ export default function App() {
         jumpToNextWaiting();
         return;
       }
-      if (e.ctrlKey && key === 'tab' && sessionsRef.current.length > 1) {
+      if (e.ctrlKey && key === 'tab' && openTabSessionsRef.current.length > 1) {
         e.preventDefault();
-        const list = sessionsRef.current;
+        const list = openTabSessionsRef.current;
         const curIdx = list.findIndex((s) => s.id === focusedSessionIdRef.current);
         const delta = e.shiftKey ? -1 : 1;
         const nextIdx = (curIdx + delta + list.length) % list.length;
@@ -965,9 +1012,9 @@ export default function App() {
       }
       if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
         const idx = Number(e.key) - 1;
-        if (sessionsRef.current[idx]) {
+        if (openTabSessionsRef.current[idx]) {
           e.preventDefault();
-          showSessionInDock(sessionsRef.current[idx].id);
+          showSessionInDock(openTabSessionsRef.current[idx].id);
         }
       }
     };
@@ -1060,34 +1107,15 @@ export default function App() {
     [activeTheme]
   );
 
-  // Middle-click or X on a top tab: hides from dock if docked & alive (never kills active work!);
-  // only removes if already exited. Explicit Kill lives in Sidebar "Open" tab & Tab right-click menu.
+  // Middle-click or × on a top tab: immediately removes the tab from the bar & closes its pane
+  // while keeping the agent running safely in the background (re-open or terminate anytime in Sidebar -> Active).
   const handleTabDismiss = useCallback(
     (sess: TerminalSession) => {
       if (sess.status === 'exited') {
         handleTerminateSession(sess.id);
         return;
       }
-      if (findLeafBySession(dockTreeRef.current, sess.id)) {
-        handleHideSessionFromDock(sess.id);
-      } else {
-        // Already hidden in background -> focus/bring it back on click; X hints to use right-click or Sidebar Open
-        // Show quick toast hint so user is 100% confident their job wasn't killed
-        const toastId = `bg-hint-${Date.now()}`;
-        setToasts((prev) => [
-          ...prev.slice(-2),
-          {
-            id: toastId,
-            sessionId: sess.id,
-            kind: 'done',
-            title: `${sess.title} is running in the background`,
-            body: 'Right-click the tab or use Active → × in the sidebar to terminate it.',
-          },
-        ]);
-        setTimeout(() => {
-          setToasts((prev) => prev.filter((t) => t.id !== toastId));
-        }, 4200);
-      }
+      handleHideSessionFromDock(sess.id);
     },
     [handleHideSessionFromDock, handleTerminateSession]
   );
@@ -1158,7 +1186,7 @@ export default function App() {
             <p>
               {sessions.length === 0
                 ? 'Native ConPTY terminals with 0 extra tokens. Launch from the sidebar or drag tabs/headers onto any pane edge to dock 2, 3, 4+ panels.'
-                : `${sessions.length} session(s) running in the background. Click any tab above to bring it back or drag it onto a pane edge to split.`}
+                : `${sessions.length} session(s) running in the background. Open Active in the sidebar to bring one back or terminate it.`}
             </p>
 
             <div className="empty-actions">
@@ -1682,7 +1710,7 @@ export default function App() {
               }
             }}
           >
-            {sessions.map((sess, idx) => {
+            {openTabSessions.map((sess, idx) => {
               const isVisible = visibleSessionSet.has(sess.id);
               const isFocused = focusedSessionId === sess.id;
               const isRenaming = renamingSessionId === sess.id;
@@ -1738,11 +1766,7 @@ export default function App() {
                     setRenamingSessionId(sess.id);
                     setRenameDraft(sess.title);
                   }}
-                  title={`${sess.title}\n${sess.cwd}\n${
-                    isVisible
-                      ? 'Visible · Middle-click / ×: hide to background (keeps running)'
-                      : 'Running in background · Click: focus · Right-click / Active → ×: terminate'
-                  }\nShortcut: Ctrl+${idx + 1} · Drag: dock to any pane edge`}
+                  title={`${sess.title}\n${sess.cwd}\nMiddle-click / ×: hide tab to background (manage/terminate in Sidebar → Active)\nShortcut: Ctrl+${idx + 1} · Drag: dock to any pane edge`}
                 >
                   <span className={`status-dot ${sess.status}`} />
                   <ToolLogo tool={sess.tool} size={13} />
@@ -1769,22 +1793,20 @@ export default function App() {
                   ) : (
                     <span className="session-tab-title">{sess.title}</span>
                   )}
-                  {(isVisible || sess.status === 'exited') && (
-                    <button
-                      className="tab-close"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTabDismiss(sess);
-                      }}
-                      title={
-                        sess.status === 'exited'
-                          ? 'Dismiss exited session'
-                          : 'Hide from view (keeps running in background)'
-                      }
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
+                  <button
+                    className="tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTabDismiss(sess);
+                    }}
+                    title={
+                      sess.status === 'exited'
+                        ? 'Dismiss exited session'
+                        : 'Close tab (keeps running in Sidebar → Active)'
+                    }
+                  >
+                    <X size={12} />
+                  </button>
                 </div>
               );
             })}
