@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
-import { app } from 'electron';
+import { execFileSync } from 'node:child_process';
+import { app, shell } from 'electron';
 import type { UpdateCheckResult } from '../../src/shared/types';
 
 interface BuildInfo {
@@ -139,30 +139,28 @@ export async function applyUpdate(targetSha?: string): Promise<{ ok: boolean; er
     }
 
     const tempScript = path.join(os.tmpdir(), 'vice-self-update.ps1');
+    const tempCmd = path.join(os.tmpdir(), 'vice-self-update.cmd');
     fs.writeFileSync(tempScript, scriptText, 'utf8');
 
-    // Launch a clean detached updater console window so it can build, close Vice briefly,
-    // swap Vice.exe, and relaunch the updated Vice automatically.
-    const child = spawn(
-      'cmd.exe',
-      [
-        '/c',
-        'start',
-        '"Vice Updater"',
-        'powershell.exe',
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        tempScript,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }
-    );
-    child.unref();
+    const cmdLauncher = [
+      '@echo off',
+      'title Vice Updater',
+      `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${tempScript}"`,
+      'if errorlevel 1 (',
+      '  echo.',
+      '  echo Update failed. Press any key to close...',
+      '  pause >nul',
+      ')',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(tempCmd, cmdLauncher, 'utf8');
+
+    // shell.openPath uses Win32 ShellExecute so it always opens a real, visible, detached
+    // console window that survives when install.ps1 closes Vice.exe to swap the binary.
+    const openErr = await shell.openPath(tempCmd);
+    if (openErr) {
+      throw new Error(openErr);
+    }
 
     return { ok: true };
   } catch (err) {
