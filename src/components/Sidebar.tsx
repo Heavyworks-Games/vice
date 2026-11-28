@@ -1,0 +1,802 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Columns2,
+  Copy,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  GitBranch,
+  GitFork,
+  History,
+  Layers,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Terminal,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  ClaudeProfile,
+  GitFolderStatus,
+  HistoryItem,
+  TerminalSession,
+  ToolKind,
+  WorkspaceFolder,
+} from '../shared/types';
+
+interface SidebarProps {
+  width: number;
+  folders: WorkspaceFolder[];
+  selectedFolder: string | null;
+  selectedFolderGit: GitFolderStatus | null;
+  historyItems: HistoryItem[];
+  sessions: TerminalSession[];
+  visibleSessionIds: Set<string>;
+  profiles: ClaudeProfile[];
+  activeProfile: ClaudeProfile;
+  isScanning: boolean;
+  onSelectFolder: (folderPath: string) => void;
+  onAddFolder: () => void;
+  onTogglePin: (folderPath: string, currentlyPinned: boolean) => void;
+  onOpenExplorer: (folderPath: string) => void;
+  onRefreshHistory: () => void;
+  onRefreshGit: () => void;
+  onLaunchNew: (opts: {
+    tool: ToolKind;
+    cwd: string;
+    extraArgs?: string[];
+    continueLatest?: boolean;
+    profileId?: string;
+    inNewPane?: boolean;
+  }) => void;
+  onLaunchDual: (cwd: string) => void;
+  onResumeHistory: (item: HistoryItem, opts?: { fork?: boolean; inNewPane?: boolean }) => void;
+  onFocusSession: (sessionId: string) => void;
+  onTerminateSession: (sessionId: string) => void;
+}
+
+type SidebarView = 'history' | 'folders' | 'sessions';
+
+function parseShellArgs(input: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else if (ch === '\\' && quote === '"' && i + 1 < input.length && input[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        current += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        args.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) args.push(current);
+  return args;
+}
+
+function formatRelativeTime(ts: number, now: number): string {
+  if (!ts) return '';
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (diffSec < 60) return 'az önce';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} dk`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} sa`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days} gün`;
+  const months = Math.floor(days / 30);
+  return `${months} ay`;
+}
+
+function formatParentPath(fullPath: string): string {
+  if (!fullPath) return '';
+  const parts = fullPath.replace(/[\\/]+$/, '').split(/[\\/]/);
+  if (parts.length <= 2) return fullPath;
+  return parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join(' / ');
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  width,
+  folders,
+  selectedFolder,
+  selectedFolderGit,
+  historyItems,
+  sessions,
+  visibleSessionIds,
+  profiles,
+  activeProfile,
+  isScanning,
+  onSelectFolder,
+  onAddFolder,
+  onTogglePin,
+  onOpenExplorer,
+  onRefreshHistory,
+  onRefreshGit,
+  onLaunchNew,
+  onLaunchDual,
+  onResumeHistory,
+  onFocusSession,
+  onTerminateSession,
+}) => {
+  const [activeView, setActiveView] = useState<SidebarView>('history');
+  const [folderQuery, setFolderQuery] = useState('');
+  const [historyQuery, setHistoryQuery] = useState('');
+  const [toolFilter, setToolFilter] = useState<'all' | 'claude' | 'agy'>('all');
+  const [showAllFoldersHistory, setShowAllFoldersHistory] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [claudeMenuOpen, setClaudeMenuOpen] = useState(false);
+  const claudeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Optional launch flags drawer
+  const [flagsOpen, setFlagsOpen] = useState(false);
+  const [claudePermMode, setClaudePermMode] = useState('');
+  const [claudeEffort, setClaudeEffort] = useState('');
+  const [agyMode, setAgyMode] = useState('');
+  const [customArgs, setCustomArgs] = useState('');
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!claudeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (claudeMenuRef.current && !claudeMenuRef.current.contains(e.target as Node)) {
+        setClaudeMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [claudeMenuOpen]);
+
+  const filteredFolders = useMemo(() => {
+    const q = folderQuery.trim().toLowerCase();
+    if (!q) return folders;
+    return folders.filter(
+      (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
+    );
+  }, [folders, folderQuery]);
+
+  const activeSessionsByFolder = useMemo(() => {
+    const map = new Map<string, TerminalSession[]>();
+    for (const s of sessions) {
+      const key = s.cwd.toLowerCase();
+      const arr = map.get(key) || [];
+      arr.push(s);
+      map.set(key, arr);
+    }
+    return map;
+  }, [sessions]);
+
+  const selectedFolderObj = useMemo(
+    () => folders.find((f) => f.path.toLowerCase() === selectedFolder?.toLowerCase()) || null,
+    [folders, selectedFolder]
+  );
+
+  const filteredHistory = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    return historyItems.filter((item) => {
+      if (!showAllFoldersHistory && selectedFolder) {
+        if (item.cwd.toLowerCase() !== selectedFolder.toLowerCase()) return false;
+      }
+      if (toolFilter !== 'all' && item.tool !== toolFilter) return false;
+      if (q) {
+        const hay = `${item.title} ${item.preview || ''} ${item.cwd} ${item.profileName || ''} ${item.gitBranch || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [historyItems, selectedFolder, showAllFoldersHistory, toolFilter, historyQuery]);
+
+  const buildExtraArgs = (tool: ToolKind): string[] => {
+    const args: string[] = [];
+    if (tool === 'claude') {
+      if (claudePermMode) args.push('--permission-mode', claudePermMode);
+      if (claudeEffort) args.push('--effort', claudeEffort);
+    } else if (tool === 'agy') {
+      if (agyMode) args.push('--mode', agyMode);
+    }
+    if (customArgs.trim()) {
+      args.push(...parseShellArgs(customArgs.trim()));
+    }
+    return args;
+  };
+
+  const gitDirtyCount =
+    (selectedFolderGit?.staged || 0) +
+    (selectedFolderGit?.modified || 0) +
+    (selectedFolderGit?.untracked || 0);
+
+  const waitingCount = sessions.filter((s) => s.status === 'waiting').length;
+
+  return (
+    <aside className="sidebar" style={{ width }}>
+      {/* Pinned Active Workspace Card */}
+      <div className="workspace-hero">
+        {selectedFolder ? (
+          <>
+            <div className="workspace-hero-top">
+              <button
+                className="workspace-picker-btn"
+                onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
+                title={`${selectedFolder}\n(Klasör değiştirmek için tıkla)`}
+              >
+                <div className="workspace-icon-box">
+                  <FolderOpen size={16} color="#818cf8" />
+                </div>
+                <div className="workspace-hero-text">
+                  <div className="workspace-hero-name">
+                    <span>{selectedFolderObj?.name || selectedFolder}</span>
+                    <ChevronDown
+                      size={14}
+                      color="var(--text-muted)"
+                      style={{
+                        transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
+                        transition: 'transform 0.15s',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </div>
+                  <div className="workspace-hero-sub">
+                    {formatParentPath(selectedFolder) || selectedFolder}
+                  </div>
+                </div>
+              </button>
+
+              <div className="workspace-hero-tools">
+                <button
+                  className="icon-btn"
+                  title="Explorer'da Aç"
+                  onClick={() => onOpenExplorer(selectedFolder)}
+                >
+                  <FolderOpen size={14} />
+                </button>
+                <button
+                  className={`icon-btn ${flagsOpen ? 'active' : ''}`}
+                  title="Başlatma Parametreleri (CLI Flags)"
+                  onClick={() => setFlagsOpen((v) => !v)}
+                >
+                  <SlidersHorizontal size={14} />
+                </button>
+              </div>
+            </div>
+
+            {selectedFolderGit?.isRepo && (
+              <div className="workspace-git-row">
+                <button
+                  className={`git-pill ${selectedFolderGit.dirty ? 'dirty' : ''}`}
+                  title={`Git dalı: ${selectedFolderGit.branch} (Yenilemek için tıkla)`}
+                  onClick={onRefreshGit}
+                >
+                  <GitBranch size={11} />
+                  <span>{selectedFolderGit.branch}</span>
+                  {gitDirtyCount > 0 && <span className="git-dirty-count">*{gitDirtyCount}</span>}
+                  {(selectedFolderGit.ahead || 0) > 0 && <span>↑{selectedFolderGit.ahead}</span>}
+                  {(selectedFolderGit.behind || 0) > 0 && <span>↓{selectedFolderGit.behind}</span>}
+                </button>
+              </div>
+            )}
+
+            {/* Spacious Launch Grid */}
+            <div className="launch-buttons">
+              <div className="split-launch-wrap" ref={claudeMenuRef}>
+                <button
+                  className="launch-btn claude"
+                  style={{ flex: 1 }}
+                  title={`Aktif hesap (${activeProfile.name}) ile yeni Claude oturumu aç`}
+                  onClick={() =>
+                    onLaunchNew({
+                      tool: 'claude',
+                      cwd: selectedFolder,
+                      extraArgs: buildExtraArgs('claude'),
+                    })
+                  }
+                >
+                  <span className="color-dot" style={{ background: activeProfile.color }} />
+                  <span>Claude</span>
+                </button>
+                {profiles.length > 1 && (
+                  <button
+                    className="launch-btn claude split-caret"
+                    title="Farklı bir Claude hesabıyla başlat"
+                    onClick={() => setClaudeMenuOpen((v) => !v)}
+                  >
+                    <ChevronDown size={13} />
+                  </button>
+                )}
+                {claudeMenuOpen && (
+                  <div className="dropdown-menu" style={{ top: 'calc(100% + 5px)', minWidth: 215 }}>
+                    <div className="dropdown-header">Hesap Seçerek Başlat</div>
+                    {profiles.map((p) => (
+                      <button
+                        key={p.id}
+                        className="dropdown-item"
+                        onClick={() => {
+                          setClaudeMenuOpen(false);
+                          onLaunchNew({
+                            tool: 'claude',
+                            cwd: selectedFolder,
+                            profileId: p.id,
+                            extraArgs: buildExtraArgs('claude'),
+                          });
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                          <span className="color-dot" style={{ background: p.color }} />
+                          {p.name}
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {p.hasCredentials ? 'Hazır' : 'Login'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                className="launch-btn agy"
+                title="Bu klasörde yeni AGY oturumu aç"
+                onClick={() =>
+                  onLaunchNew({
+                    tool: 'agy',
+                    cwd: selectedFolder,
+                    extraArgs: buildExtraArgs('agy'),
+                  })
+                }
+              >
+                <span>AGY</span>
+              </button>
+
+              <button
+                className="launch-btn dual"
+                title="Claude + AGY'yi aynı klasörde yan yana aç"
+                onClick={() => onLaunchDual(selectedFolder)}
+              >
+                <Zap size={13} />
+                <span>Yan Yana</span>
+              </button>
+
+              <button
+                className="launch-btn"
+                title="Bu klasörde PowerShell terminali aç"
+                onClick={() => onLaunchNew({ tool: 'shell', cwd: selectedFolder })}
+              >
+                <Terminal size={13} />
+                <span>Shell</span>
+              </button>
+            </div>
+
+            {flagsOpen && (
+              <div className="launch-flags-drawer">
+                <div className="flag-row">
+                  <span>Claude Mode</span>
+                  <select
+                    value={claudePermMode}
+                    onChange={(e) => setClaudePermMode(e.target.value)}
+                  >
+                    <option value="">Varsayılan</option>
+                    <option value="plan">plan</option>
+                    <option value="acceptEdits">acceptEdits</option>
+                    <option value="auto">auto</option>
+                  </select>
+                </div>
+                <div className="flag-row">
+                  <span>Claude Effort</span>
+                  <select
+                    value={claudeEffort}
+                    onChange={(e) => setClaudeEffort(e.target.value)}
+                  >
+                    <option value="">Varsayılan</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div className="flag-row">
+                  <span>AGY Mode</span>
+                  <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
+                    <option value="">Varsayılan</option>
+                    <option value="plan">plan</option>
+                    <option value="accept-edits">accept-edits</option>
+                    <option value="auto">auto</option>
+                  </select>
+                </div>
+                <div className="flag-row">
+                  <span>Ek CLI Arg</span>
+                  <input
+                    value={customArgs}
+                    onChange={(e) => setCustomArgs(e.target.value)}
+                    placeholder="ör. --model opus"
+                    style={{ width: 145 }}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 2px' }}>
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Çalışma Klasörü Seç</div>
+            <button className="btn primary" onClick={onAddFolder}>
+              <FolderPlus size={14} /> Klasör Ekle
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Clean Segmented Navigation Bar */}
+      <div className="sidebar-nav-tabs">
+        <button
+          className={`sidebar-nav-tab ${activeView === 'history' ? 'active' : ''}`}
+          onClick={() => setActiveView('history')}
+        >
+          <History size={13} />
+          <span>Geçmiş</span>
+          <span className="nav-count">{filteredHistory.length}</span>
+        </button>
+        <button
+          className={`sidebar-nav-tab ${activeView === 'folders' ? 'active' : ''}`}
+          onClick={() => setActiveView('folders')}
+        >
+          <Folder size={13} />
+          <span>Klasörler</span>
+          <span className="nav-count">{folders.length}</span>
+        </button>
+        <button
+          className={`sidebar-nav-tab ${activeView === 'sessions' ? 'active' : ''}`}
+          onClick={() => setActiveView('sessions')}
+        >
+          <Layers size={13} />
+          <span>Açık</span>
+          <span className={`nav-count ${waitingCount > 0 ? 'attention' : ''}`}>
+            {sessions.length}
+          </span>
+        </button>
+      </div>
+
+      {/* VIEW 1: Unified Chat History (Full Height, Airy Cards) */}
+      {activeView === 'history' && (
+        <div className="sidebar-panel-body">
+          <div className="sidebar-toolbar">
+            <div className="search-box" style={{ flex: 1, margin: 0 }}>
+              <Search size={13} color="var(--text-muted)" />
+              <input
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder="Sohbetlerde ara..."
+              />
+              {historyQuery && (
+                <button className="inline-clear-btn" onClick={() => setHistoryQuery('')}>
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <button
+              className="icon-btn"
+              title="Geçmişi Yenile"
+              onClick={onRefreshHistory}
+              disabled={isScanning}
+            >
+              <RefreshCw size={14} className={isScanning ? 'spin' : ''} />
+            </button>
+          </div>
+
+          <div className="sidebar-filter-row">
+            <div className="filter-pills" style={{ padding: 0, flex: 1 }}>
+              <button
+                className={`pill ${toolFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setToolFilter('all')}
+              >
+                Tümü
+              </button>
+              <button
+                className={`pill ${toolFilter === 'claude' ? 'active' : ''}`}
+                onClick={() => setToolFilter('claude')}
+              >
+                Claude
+              </button>
+              <button
+                className={`pill ${toolFilter === 'agy' ? 'active' : ''}`}
+                onClick={() => setToolFilter('agy')}
+              >
+                AGY
+              </button>
+            </div>
+
+            <button
+              className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
+              onClick={() => setShowAllFoldersHistory((v) => !v)}
+              title="Sadece seçili klasör yerine tüm klasörlerdeki sohbetleri listele"
+            >
+              {showAllFoldersHistory ? 'Tümü' : 'Bu Klasör'}
+            </button>
+          </div>
+
+          <div className="scroll-list spacious">
+            {filteredHistory.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <History size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
+                <div>
+                  {selectedFolder && !showAllFoldersHistory
+                    ? 'Bu klasörde geçmiş sohbet bulunamadı.'
+                    : 'Eşleşen sohbet bulunamadı.'}
+                </div>
+                {!showAllFoldersHistory && historyItems.length > 0 && (
+                  <button
+                    className="btn sm"
+                    onClick={() => setShowAllFoldersHistory(true)}
+                  >
+                    Tüm Klasörleri Göster ({historyItems.length})
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredHistory.slice(0, 150).map((item) => (
+                <div
+                  key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
+                  className="history-card"
+                  onClick={() => onResumeHistory(item)}
+                  title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}\nID: ${item.id}`}
+                >
+                  <div className="history-card-header">
+                    <div className="history-badges">
+                      <span className={`tool-tag ${item.tool}`}>{item.tool}</span>
+                      {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
+                        <span className="profile-tag">
+                          <span
+                            className="color-dot"
+                            style={{ background: item.profileColor || '#f59e0b' }}
+                          />
+                          {item.profileName}
+                        </span>
+                      )}
+                      {showAllFoldersHistory && item.cwd && (
+                        <span className="history-folder-chip">{item.cwd.split('\\').pop()}</span>
+                      )}
+                    </div>
+                    <span className="history-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
+                  </div>
+
+                  <div className="history-card-title">{item.title}</div>
+
+                  <div className="history-card-footer">
+                    <div className="history-card-stats">
+                      {item.gitBranch && (
+                        <span className="history-stat-item">
+                          <GitBranch size={11} /> {item.gitBranch}
+                        </span>
+                      )}
+                      {item.messageCount ? (
+                        <span className="history-stat-item">{item.messageCount} mesaj</span>
+                      ) : null}
+                    </div>
+
+                    <div
+                      className="history-card-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        className="mini-action-btn"
+                        title="Yan bölmede (Split) devam ettir"
+                        onClick={() => onResumeHistory(item, { inNewPane: true })}
+                      >
+                        <Columns2 size={12} /> Split
+                      </button>
+                      {item.tool === 'claude' && (
+                        <button
+                          className="mini-action-btn"
+                          title="Çatallayarak (--fork-session) aç"
+                          onClick={() => onResumeHistory(item, { fork: true })}
+                        >
+                          <GitFork size={12} /> Fork
+                        </button>
+                      )}
+                      <button
+                        className="mini-action-btn"
+                        title="Sohbet ID'sini kopyala"
+                        onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
+                      >
+                        <Copy size={11} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW 2: Folders Directory (Full Height, Spacious Rows) */}
+      {activeView === 'folders' && (
+        <div className="sidebar-panel-body">
+          <div className="sidebar-toolbar">
+            <div className="search-box" style={{ flex: 1, margin: 0 }}>
+              <Search size={13} color="var(--text-muted)" />
+              <input
+                value={folderQuery}
+                onChange={(e) => setFolderQuery(e.target.value)}
+                placeholder="Klasör ara..."
+              />
+              {folderQuery && (
+                <button className="inline-clear-btn" onClick={() => setFolderQuery('')}>
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <button className="btn sm" title="Yeni Klasör Sabitle" onClick={onAddFolder}>
+              <FolderPlus size={13} /> Ekle
+            </button>
+          </div>
+
+          <div className="scroll-list spacious">
+            {filteredFolders.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <Folder size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
+                <div>Klasör bulunamadı.</div>
+                <button className="btn sm" onClick={onAddFolder}>
+                  <FolderPlus size={13} /> Klasör Ekle
+                </button>
+              </div>
+            ) : (
+              filteredFolders.map((folder) => {
+                const isSelected = selectedFolder?.toLowerCase() === folder.path.toLowerCase();
+                const liveInFolder = activeSessionsByFolder.get(folder.path.toLowerCase()) || [];
+                const hasWaiting = liveInFolder.some((s) => s.status === 'waiting');
+                const hasRunning = liveInFolder.some((s) => s.status === 'running');
+
+                const countParts: string[] = [];
+                if (folder.claudeCount > 0) countParts.push(`${folder.claudeCount} Claude`);
+                if (folder.agyCount > 0) countParts.push(`${folder.agyCount} AGY`);
+
+                return (
+                  <div
+                    key={folder.path}
+                    className={`folder-card ${isSelected ? 'selected' : ''}`}
+                    onClick={() => {
+                      setShowAllFoldersHistory(false);
+                      onSelectFolder(folder.path);
+                      setActiveView('history');
+                    }}
+                    title={folder.path}
+                  >
+                    <div className="folder-card-main">
+                      {isSelected ? (
+                        <FolderOpen size={16} color="#818cf8" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <Folder size={16} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                      )}
+
+                      <div className="folder-info">
+                        <div className="folder-card-name">
+                          {folder.pinned && <Pin size={11} color="#818cf8" style={{ flexShrink: 0 }} />}
+                          <span>{folder.name}</span>
+                          {liveInFolder.length > 0 && (
+                            <span
+                              className={`status-dot ${
+                                hasWaiting ? 'waiting' : hasRunning ? 'running' : 'idle'
+                              }`}
+                              title={`${liveInFolder.length} açık oturum`}
+                            />
+                          )}
+                        </div>
+                        <div className="folder-card-meta">
+                          <span>{formatParentPath(folder.path) || folder.path}</span>
+                          {countParts.length > 0 && (
+                            <span className="folder-count-summary">· {countParts.join(' · ')}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      className="folder-card-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        className="icon-btn"
+                        title={folder.pinned ? 'Sabitlemeyi Kaldır' : 'Sabitle'}
+                        onClick={() => onTogglePin(folder.path, folder.pinned)}
+                      >
+                        {folder.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="Explorer'da Aç"
+                        onClick={() => onOpenExplorer(folder.path)}
+                      >
+                        <FolderOpen size={13} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW 3: Active Open Sessions */}
+      {activeView === 'sessions' && (
+        <div className="sidebar-panel-body">
+          <div className="scroll-list spacious" style={{ paddingTop: 10 }}>
+            {sessions.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <Layers size={22} color="var(--text-muted)" style={{ opacity: 0.6 }} />
+                <div>Henüz açık terminal oturumu yok.</div>
+              </div>
+            ) : (
+              sessions.map((sess) => {
+                const isOnScreen = visibleSessionIds.has(sess.id);
+                return (
+                  <div
+                    key={sess.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    className="folder-card"
+                    onClick={() => onFocusSession(sess.id)}
+                    title={`${sess.title}\n${sess.cwd}\n(Tıkla: öne getir · Sürükle: panele yasla · ×: tamamen sonlandır)`}
+                  >
+                    <div className="folder-card-main">
+                      <span className={`status-dot ${sess.status}`} />
+                      <div className="folder-info">
+                        <div className="folder-card-name">
+                          <span className={`tool-tag ${sess.tool}`}>{sess.tool}</span>
+                          {sess.profileColor && (
+                            <span
+                              className="color-dot"
+                              style={{ background: sess.profileColor }}
+                              title={sess.profileName}
+                            />
+                          )}
+                          <span>{sess.title}</span>
+                        </div>
+                        <div className="folder-card-meta">
+                          <span>{sess.cwd.split('\\').pop()}</span>
+                          <span>· {isOnScreen ? 'Ekranda' : 'Arka planda'}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      className="icon-btn danger"
+                      title="Oturumu Tamamen Sonlandır"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTerminateSession(sess.id);
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </aside>
+  );
+};

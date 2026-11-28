@@ -1,0 +1,87 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { TermDeskAPI } from '../src/shared/types';
+
+const api: TermDeskAPI = {
+  // Settings & Profiles
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
+  addProfile: (input) => ipcRenderer.invoke('profiles:add', input),
+  updateProfile: (id, patch) => ipcRenderer.invoke('profiles:update', id, patch),
+  deleteProfile: (id, removeFiles) => ipcRenderer.invoke('profiles:delete', id, removeFiles),
+  syncProfileConfig: (id) => ipcRenderer.invoke('profiles:sync', id),
+  setActiveProfile: (id) => ipcRenderer.invoke('profiles:setActive', id),
+
+  // Workspaces, Git & History
+  pickFolder: () => ipcRenderer.invoke('workspace:pickFolder'),
+  pinFolder: (folderPath) => ipcRenderer.invoke('workspace:pinFolder', folderPath),
+  unpinFolder: (folderPath) => ipcRenderer.invoke('workspace:unpinFolder', folderPath),
+  scanHistory: () => ipcRenderer.invoke('history:scan'),
+  openInExplorer: (folderPath) => ipcRenderer.invoke('workspace:openInExplorer', folderPath),
+  openExternal: (url) => ipcRenderer.invoke('workspace:openExternal', url),
+  getGitStatus: (cwd, force) => ipcRenderer.invoke('git:status', cwd, force),
+  checkTools: () => ipcRenderer.invoke('tools:check'),
+  saveTranscript: (defaultFilename, content) =>
+    ipcRenderer.invoke('transcript:save', defaultFilename, content),
+
+  // PTY Sessions
+  createSession: (req) => ipcRenderer.invoke('pty:create', req),
+  listSessions: () => ipcRenderer.invoke('pty:list'),
+  writeSession: (sessionId, data) => ipcRenderer.send('pty:write', { sessionId, data }),
+  resizeSession: (sessionId, cols, rows) =>
+    ipcRenderer.send('pty:resize', { sessionId, cols, rows }),
+  renameSession: (sessionId, title) => ipcRenderer.invoke('pty:rename', sessionId, title),
+  killSession: (sessionId) => ipcRenderer.invoke('pty:kill', sessionId),
+  restartSession: (sessionId) => ipcRenderer.invoke('pty:restart', sessionId),
+  getSessionBuffer: (sessionId) => ipcRenderer.invoke('pty:getBuffer', sessionId),
+  getCleanTranscript: (sessionId) => ipcRenderer.invoke('pty:getCleanTranscript', sessionId),
+
+  // Window controls
+  minimizeWindow: () => ipcRenderer.send('window:minimize'),
+  maximizeWindow: () => ipcRenderer.send('window:maximize'),
+  closeWindow: () => ipcRenderer.send('window:close'),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+
+  // Events
+  onSessionData: (cb) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      payload: { sessionId: string; data: string; seq: number }
+    ) => cb(payload);
+    ipcRenderer.on('pty:data', handler);
+    return () => ipcRenderer.removeListener('pty:data', handler);
+  },
+  onSessionStatus: (cb) => {
+    const handler = (_e: Electron.IpcRendererEvent, session: Parameters<typeof cb>[0]) => cb(session);
+    ipcRenderer.on('pty:status', handler);
+    return () => ipcRenderer.removeListener('pty:status', handler);
+  },
+  onSessionExit: (cb) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      payload: { sessionId: string; exitCode: number; signal?: number }
+    ) => cb(payload);
+    ipcRenderer.on('pty:exit', handler);
+    return () => ipcRenderer.removeListener('pty:exit', handler);
+  },
+  onSessionNotification: (cb) => {
+    const handler = (
+      _e: Electron.IpcRendererEvent,
+      payload: { sessionId: string; kind: 'waiting' | 'done'; title: string; body: string }
+    ) => cb(payload);
+    ipcRenderer.on('pty:notification', handler);
+    return () => ipcRenderer.removeListener('pty:notification', handler);
+  },
+  onOpenFolder: (cb) => {
+    const handler = (_e: Electron.IpcRendererEvent, folderPath: string) => cb(folderPath);
+    ipcRenderer.on('workspace:openFolder', handler);
+    return () => ipcRenderer.removeListener('workspace:openFolder', handler);
+  },
+};
+
+contextBridge.exposeInMainWorld('termdesk', api);

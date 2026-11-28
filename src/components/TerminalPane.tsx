@@ -1,0 +1,1175 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import { SearchAddon } from '@xterm/addon-search';
+import {
+  ArrowDown,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Eraser,
+  FolderOpen,
+  GitBranch,
+  GripVertical,
+  Maximize2,
+  Minimize2,
+  Power,
+  RotateCw,
+  Search,
+  Sparkles,
+  Terminal as TerminalIcon,
+  Type,
+  X,
+} from 'lucide-react';
+import type {
+  GitFolderStatus,
+  PromptSnippet,
+  TerminalSession,
+  TerminalThemeId,
+} from '../shared/types';
+import type { DockDropZone } from '../shared/dockTree';
+import { getTerminalTheme } from '../shared/themes';
+
+interface TerminalPaneProps {
+  session: TerminalSession;
+  leafId: string;
+  focused: boolean;
+  canZoom: boolean;
+  isZoomed: boolean;
+  fontSize: number;
+  fontFamily: string;
+  themeId: TerminalThemeId;
+  smoothCursor: boolean;
+  snippets: PromptSnippet[];
+  onFocus: () => void;
+  onHideFromDock: () => void;
+  onTerminate: () => void;
+  onRestart: () => void;
+  onToggleZoom: () => void;
+  onAdjustFontSize: (delta: number | 'reset') => void;
+  onDockDrop: (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => void;
+}
+
+function quotePathForTerminal(filePath: string): string {
+  if (!filePath) return '';
+  if (/\s/.test(filePath)) {
+    return `"${filePath.replace(/"/g, '\\"')}"`;
+  }
+  return filePath;
+}
+
+function shortFolderLabel(cwd: string): string {
+  if (!cwd) return '';
+  const parts = cwd.replace(/[\\/]+$/, '').split(/[\\/]/);
+  if (parts.length <= 2) return cwd;
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+}
+
+function isAppLevelShortcut(ev: KeyboardEvent): boolean {
+  const key = ev.key.toLowerCase();
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+    if (key === 'k' || key === 'b' || key === 't') return true;
+    if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b')) return true;
+    if (key === 'tab') return true;
+    if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
+    if (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0') return true;
+  }
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && key === 'w') return true;
+  return false;
+}
+
+function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
+  const rect = el.getBoundingClientRect();
+  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+  const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+  const edge = 0.26;
+
+  // Check distance to each edge; pick the closest edge if within threshold
+  const dLeft = relX;
+  const dRight = 1 - relX;
+  const dTop = relY;
+  const dBottom = 1 - relY;
+  const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+
+  if (minEdge > edge) return 'center';
+  if (minEdge === dLeft) return 'left';
+  if (minEdge === dRight) return 'right';
+  if (minEdge === dTop) return 'top';
+  return 'bottom';
+}
+
+const ZONE_LABELS: Record<DockDropZone, string> = {
+  left: 'Sola Yasla',
+  right: 'Sağa Yasla',
+  top: 'Üste Yasla',
+  bottom: 'Alta Yasla',
+  center: 'Yer Değiştir',
+};
+
+type XtermCoreAccess = {
+  _core?: {
+    coreService?: { isCursorHidden?: boolean };
+    _renderService?: {
+      dimensions?: {
+        css?: { cell?: { width: number; height: number } };
+      };
+    };
+  };
+};
+
+export const TerminalPane: React.FC<TerminalPaneProps> = ({
+  session,
+  leafId,
+  focused,
+  canZoom,
+  isZoomed,
+  fontSize,
+  fontFamily,
+  themeId,
+  smoothCursor,
+  snippets,
+  onFocus,
+  onHideFromDock,
+  onTerminate,
+  onRestart,
+  onToggleZoom,
+  onAdjustFontSize,
+  onDockDrop,
+}) => {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const caretRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const searchRef = useRef<SearchAddon | null>(null);
+  const snippetPopoverRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const smoothCursorRef = useRef(smoothCursor);
+  const focusedRef = useRef(focused);
+  const statusRef = useRef(session.status);
+  const adjustFontRef = useRef(onAdjustFontSize);
+  const prevCaretPosRef = useRef<{ x: number; y: number; initialized: boolean }>({
+    x: 0,
+    y: 0,
+    initialized: false,
+  });
+  const typingTimerRef = useRef<number | null>(null);
+
+  smoothCursorRef.current = smoothCursor;
+  focusedRef.current = focused;
+  statusRef.current = session.status;
+  adjustFontRef.current = onAdjustFontSize;
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const [gitStatus, setGitStatus] = useState<GitFolderStatus | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    hasSelection: boolean;
+  } | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const themePreset = getTerminalTheme(themeId);
+
+  const updateSmoothCaret = useCallback((fromTyping = false) => {
+    const caret = caretRef.current;
+    const container = hostRef.current;
+    const term = termRef.current;
+    if (!caret || !container || !term) return;
+
+    if (!smoothCursorRef.current || statusRef.current === 'exited') {
+      caret.style.opacity = '0';
+      return;
+    }
+
+    const screenEl = container.querySelector('.xterm-screen') as HTMLElement | null;
+    if (!screenEl) {
+      caret.style.opacity = '0';
+      return;
+    }
+
+    const core = (term as unknown as XtermCoreAccess)._core;
+    const isHiddenByPty = Boolean(core?.coreService?.isCursorHidden);
+    const buf = term.buffer.active;
+    const visibleRow = buf.cursorY + (buf.baseY - buf.viewportY);
+
+    if (isHiddenByPty || visibleRow < 0 || visibleRow >= term.rows) {
+      caret.style.opacity = '0';
+      return;
+    }
+
+    const hostRect = container.getBoundingClientRect();
+    const screenRect = screenEl.getBoundingClientRect();
+    const cssCell = core?._renderService?.dimensions?.css?.cell;
+    const cellW = cssCell?.width || screenRect.width / Math.max(1, term.cols);
+    const cellH = cssCell?.height || screenRect.height / Math.max(1, term.rows);
+
+    if (!cellW || !cellH) return;
+
+    const offsetX = screenRect.left - hostRect.left;
+    const offsetY = screenRect.top - hostRect.top;
+    const nextX = offsetX + buf.cursorX * cellW;
+    const nextY = offsetY + visibleRow * cellH;
+
+    const prev = prevCaretPosRef.current;
+    const rowJump = Math.abs(nextY - prev.y) / Math.max(1, cellH);
+
+    if (!prev.initialized) {
+      caret.style.transition = 'opacity 100ms ease';
+      prev.initialized = true;
+    } else if (rowJump > 6) {
+      caret.style.transition = 'transform 45ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease';
+    } else {
+      caret.style.transition = 'transform 72ms cubic-bezier(0.22, 1, 0.36, 1), opacity 100ms ease';
+    }
+
+    prev.x = nextX;
+    prev.y = nextY;
+
+    const caretHeight = Math.max(12, Math.round(cellH * 0.86));
+    const verticalPad = Math.round((cellH - caretHeight) / 2);
+
+    caret.style.height = `${caretHeight}px`;
+    caret.style.transform = `translate3d(${nextX.toFixed(1)}px, ${(nextY + verticalPad).toFixed(1)}px, 0)`;
+    caret.style.opacity = focusedRef.current ? '1' : '0.32';
+
+    if (fromTyping || focusedRef.current) {
+      caret.classList.add('typing');
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = window.setTimeout(() => {
+        caretRef.current?.classList.remove('typing');
+      }, 480);
+    }
+  }, []);
+
+  const refreshGit = useCallback(
+    (force = false) => {
+      if (!session.cwd) return;
+      window.termdesk
+        .getGitStatus(session.cwd, force)
+        .then(setGitStatus)
+        .catch(() => {});
+    },
+    [session.cwd]
+  );
+
+  useEffect(() => {
+    refreshGit(false);
+  }, [refreshGit]);
+
+  useEffect(() => {
+    if (session.status === 'idle' || session.status === 'exited') {
+      refreshGit(true);
+    }
+    updateSmoothCaret(false);
+  }, [session.status, refreshGit, updateSmoothCaret]);
+
+  // Ctrl + Mouse Wheel Zoom In / Out (capture phase so xterm doesn't scroll)
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    let lastWheelAt = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastWheelAt < 55) return;
+      lastWheelAt = now;
+      if (e.deltaY < 0) adjustFontRef.current(1);
+      else if (e.deltaY > 0) adjustFontRef.current(-1);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => {
+      el.removeEventListener('wheel', onWheel, { capture: true } as EventListenerOptions);
+    };
+  }, []);
+
+  // Close context menu on outside click, Escape, or window resize
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    const onResize = () => setContextMenu(null);
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [contextMenu]);
+
+  // Close snippet popover on outside click or Escape
+  useEffect(() => {
+    if (!snippetsOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (snippetPopoverRef.current && !snippetPopoverRef.current.contains(e.target as Node)) {
+        setSnippetsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSnippetsOpen(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [snippetsOpen]);
+
+  useEffect(() => {
+    const container = hostRef.current;
+    if (!container) return;
+
+    prevCaretPosRef.current = { x: 0, y: 0, initialized: false };
+
+    const initialPreset = getTerminalTheme(themeId);
+    const term = new Terminal({
+      cursorBlink: !smoothCursorRef.current,
+      cursorStyle: 'bar',
+      fontSize,
+      fontFamily,
+      lineHeight: 1.26,
+      scrollback: 12000,
+      smoothScrollDuration: smoothCursorRef.current ? 110 : 0,
+      allowProposedApi: true,
+      // Direct 1-click OSC 8 hyperlinks with zero warnings
+      linkHandler: {
+        activate: (_event, uri) => {
+          window.termdesk.openExternal(uri).catch(() => {});
+        },
+      },
+      theme: smoothCursorRef.current
+        ? { ...initialPreset.xterm, cursor: 'rgba(0,0,0,0)', cursorAccent: 'rgba(0,0,0,0)' }
+        : initialPreset.xterm,
+      windowsPty: {
+        backend: 'conpty',
+      },
+    });
+
+    const fit = new FitAddon();
+    const search = new SearchAddon();
+    // Direct 1-click plain URLs (only skipped if user actively dragged a text selection)
+    const links = new WebLinksAddon((event, uri) => {
+      if (term.hasSelection()) return;
+      event.preventDefault();
+      window.termdesk.openExternal(uri).catch(() => {});
+    });
+
+    term.loadAddon(fit);
+    term.loadAddon(search);
+    term.loadAddon(links);
+    term.open(container);
+
+    termRef.current = term;
+    fitRef.current = fit;
+    searchRef.current = search;
+
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+
+      if (isAppLevelShortcut(ev)) {
+        return false;
+      }
+
+      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+        return false;
+      }
+
+      if (ev.ctrlKey && ev.key.toLowerCase() === 'c' && (ev.shiftKey || term.hasSelection())) {
+        const selected = term.getSelection();
+        if (selected) {
+          navigator.clipboard.writeText(selected).catch(() => {});
+          term.clearSelection();
+          return false;
+        }
+      }
+
+      if (ev.ctrlKey && ev.key.toLowerCase() === 'v') {
+        ev.preventDefault();
+        navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text) term.paste(text);
+          })
+          .catch(() => {});
+        return false;
+      }
+
+      return true;
+    });
+
+    const inputDisposable = term.onData((data) => {
+      window.termdesk.writeSession(session.id, data);
+      requestAnimationFrame(() => updateSmoothCaret(true));
+    });
+
+    let caretRaf = 0;
+    const scheduleCaret = (typing = false) => {
+      cancelAnimationFrame(caretRaf);
+      caretRaf = requestAnimationFrame(() => updateSmoothCaret(typing));
+    };
+
+    const updateScrollState = () => {
+      const buf = term.buffer.active;
+      const distanceFromBottom = buf.baseY - buf.viewportY;
+      setScrolledUp(distanceFromBottom > 4);
+      scheduleCaret(false);
+    };
+
+    const cursorDisposable = term.onCursorMove(() => scheduleCaret(true));
+    const scrollDisposable = term.onScroll(updateScrollState);
+    const writeParsedDisposable = term.onWriteParsed(() => {
+      const buf = term.buffer.active;
+      setScrolledUp(buf.baseY - buf.viewportY > 4);
+      scheduleCaret(false);
+    });
+    const resizeDisposable = term.onResize(() => scheduleCaret(false));
+
+    const syncFit = () => {
+      try {
+        fit.fit();
+        if (term.cols > 0 && term.rows > 0) {
+          window.termdesk.resizeSession(session.id, term.cols, term.rows);
+        }
+        scheduleCaret(false);
+      } catch {
+        // ignore layout race
+      }
+    };
+
+    // Lossless, zero-duplication hydration using monotonic buffer sequence numbers
+    let active = true;
+    let hydrated = false;
+    let pendingChunks: Array<{ data: string; seq: number }> = [];
+
+    const unsubData = window.termdesk.onSessionData(({ sessionId, data, seq }) => {
+      if (sessionId !== session.id) return;
+      if (!hydrated) {
+        pendingChunks.push({ data, seq });
+      } else {
+        term.write(data);
+      }
+    });
+
+    window.termdesk.getSessionBuffer(session.id).then((snap) => {
+      if (!active) return;
+      if (snap.buffer) {
+        term.write(snap.buffer);
+      }
+      for (const chunk of pendingChunks) {
+        if (chunk.seq > snap.seq) {
+          term.write(chunk.data);
+        }
+      }
+      pendingChunks = [];
+      hydrated = true;
+      requestAnimationFrame(syncFit);
+    });
+
+    let resizeScheduled = false;
+    const resizeObserver = new ResizeObserver(() => {
+      // Fit immediately so closing a split pane snaps to 100% width with zero slow step-growth
+      syncFit();
+      if (!resizeScheduled) {
+        resizeScheduled = true;
+        requestAnimationFrame(() => {
+          resizeScheduled = false;
+          syncFit();
+        });
+      }
+    });
+    resizeObserver.observe(container);
+
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuWidth = 240;
+      const menuHeight = 390;
+      const x = Math.min(e.clientX, window.innerWidth - menuWidth - 10);
+      const y = Math.min(e.clientY, window.innerHeight - menuHeight - 10);
+      setContextMenu({
+        x: Math.max(8, x),
+        y: Math.max(8, y),
+        hasSelection: term.hasSelection(),
+      });
+    };
+    container.addEventListener('contextmenu', onContextMenu);
+
+    return () => {
+      active = false;
+      cancelAnimationFrame(caretRaf);
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      container.removeEventListener('contextmenu', onContextMenu);
+      resizeObserver.disconnect();
+      unsubData();
+      cursorDisposable.dispose();
+      scrollDisposable.dispose();
+      writeParsedDisposable.dispose();
+      resizeDisposable.dispose();
+      inputDisposable.dispose();
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      searchRef.current = null;
+    };
+  }, [session.id, updateSmoothCaret]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!term || !fit) return;
+    requestAnimationFrame(() => {
+      try {
+        fit.fit();
+        if (term.cols > 0 && term.rows > 0) {
+          window.termdesk.resizeSession(session.id, term.cols, term.rows);
+        }
+        updateSmoothCaret(false);
+      } catch {
+        // ignore
+      }
+    });
+  }, [session.createdAt, session.id, updateSmoothCaret]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!term || !fit) return;
+    const preset = getTerminalTheme(themeId);
+    term.options.fontSize = fontSize;
+    term.options.fontFamily = fontFamily;
+    term.options.cursorBlink = !smoothCursor;
+    term.options.smoothScrollDuration = smoothCursor ? 110 : 0;
+    term.options.theme = smoothCursor
+      ? { ...preset.xterm, cursor: 'rgba(0,0,0,0)', cursorAccent: 'rgba(0,0,0,0)' }
+      : preset.xterm;
+    requestAnimationFrame(() => {
+      try {
+        fit.fit();
+        window.termdesk.resizeSession(session.id, term.cols, term.rows);
+        updateSmoothCaret(false);
+      } catch {
+        // ignore
+      }
+    });
+  }, [fontSize, fontFamily, themeId, smoothCursor, session.id, updateSmoothCaret]);
+
+  useEffect(() => {
+    if (focused) {
+      termRef.current?.focus();
+    }
+    requestAnimationFrame(() => updateSmoothCaret(false));
+  }, [focused, updateSmoothCaret]);
+
+  const handleSearchNext = (dir: 'next' | 'prev') => {
+    if (!searchQuery || !searchRef.current) return;
+    if (dir === 'next') searchRef.current.findNext(searchQuery);
+    else searchRef.current.findPrevious(searchQuery);
+  };
+
+  const handleInjectSnippet = (snippet: PromptSnippet) => {
+    if (termRef.current) {
+      termRef.current.paste(snippet.content);
+      termRef.current.focus();
+    } else {
+      window.termdesk.writeSession(session.id, snippet.content);
+    }
+    setSnippetsOpen(false);
+  };
+
+  const handleCopyTranscript = async () => {
+    const clean = await window.termdesk.getCleanTranscript(session.id);
+    if (!clean) return;
+    await navigator.clipboard.writeText(clean).catch(() => {});
+    setCopiedFeedback(true);
+    setTimeout(() => setCopiedFeedback(false), 1600);
+  };
+
+  const handleSaveTranscript = async () => {
+    const clean = await window.termdesk.getCleanTranscript(session.id);
+    if (!clean) return;
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    await window.termdesk.saveTranscript(`${session.title}-${stamp}.txt`, clean);
+  };
+
+  // 5-Zone Docking Drag-Over + OS File Drop
+  const handleDragOver = (e: React.DragEvent) => {
+    const types = Array.from(e.dataTransfer.types);
+    if (types.includes('application/x-termdesk-session')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const el = paneRef.current;
+      if (el) {
+        const zone = computeDropZone(e, el);
+        if (dropZone !== zone) setDropZone(zone);
+      }
+      if (fileDragOver) setFileDragOver(false);
+    } else if (types.includes('Files')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      if (!fileDragOver) setFileDragOver(true);
+      if (dropZone !== null) setDropZone(null);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setDropZone(null);
+      setFileDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const activeZone = dropZone || 'center';
+    setDropZone(null);
+    setFileDragOver(false);
+
+    const draggedSessionId = e.dataTransfer.getData('application/x-termdesk-session');
+    if (draggedSessionId) {
+      onDockDrop(draggedSessionId, leafId, activeZone);
+      return;
+    }
+
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const paths: string[] = [];
+      for (const file of Array.from(e.dataTransfer.files)) {
+        const p = window.termdesk.getPathForFile(file);
+        if (p) paths.push(quotePathForTerminal(p));
+      }
+      if (paths.length > 0) {
+        const joined = paths.join(' ') + ' ';
+        if (termRef.current) {
+          termRef.current.paste(joined);
+          termRef.current.focus();
+        } else {
+          window.termdesk.writeSession(session.id, joined);
+        }
+        onFocus();
+      }
+    }
+  };
+
+  const compatibleSnippets = snippets.filter(
+    (s) => s.tool === 'all' || s.tool === session.tool
+  );
+
+  const dirtyTotal =
+    (gitStatus?.staged || 0) + (gitStatus?.modified || 0) + (gitStatus?.untracked || 0);
+
+  const cursorColor = themePreset.xterm.cursor || '#548af7';
+
+  return (
+    <div
+      ref={paneRef}
+      className={`terminal-pane ${focused ? 'focused' : ''} ${
+        fileDragOver ? 'drag-over-file' : ''
+      }`}
+      style={{ background: themePreset.xterm.background }}
+      onMouseDown={onFocus}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Draggable Pane Header (drag onto any other pane edge to dock 2/3/4+ panels!) */}
+      <div
+        className="pane-header"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-termdesk-session', session.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        title="Başlıktan tutup başka bir panelin sağına/soluna/üstüne/altına sürükleyerek böl"
+      >
+        <div className="pane-header-left">
+          <GripVertical size={13} className="pane-drag-grip" />
+          <span className={`status-dot ${session.status}`} title={`Durum: ${session.status}`} />
+          <span className={`tool-tag ${session.tool}`}>{session.tool}</span>
+          {session.tool === 'claude' && session.profileName && (
+            <span className="profile-tag" title={`Claude Hesabı: ${session.profileName}`}>
+              <span
+                className="color-dot"
+                style={{ background: session.profileColor || '#d49a6a' }}
+              />
+              {session.profileName}
+            </span>
+          )}
+          <span className="pane-title" title={session.title}>
+            {session.title}
+          </span>
+          {gitStatus?.isRepo && (
+            <button
+              className={`git-pill ${gitStatus.dirty ? 'dirty' : ''}`}
+              title={`Git dalı: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Değişmiş: ${gitStatus.modified || 0}, Yeni: ${gitStatus.untracked || 0}\n(Yenilemek için tıkla)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                refreshGit(true);
+              }}
+            >
+              <GitBranch size={11} />
+              <span>{gitStatus.branch}</span>
+              {dirtyTotal > 0 && <span className="git-dirty-count">*{dirtyTotal}</span>}
+              {(gitStatus.ahead || 0) > 0 && <span>↑{gitStatus.ahead}</span>}
+              {(gitStatus.behind || 0) > 0 && <span>↓{gitStatus.behind}</span>}
+            </button>
+          )}
+          <span
+            className="pane-cwd"
+            title={`${session.cwd}\n(Tam yolu kopyalamak için tıkla)`}
+            onClick={(e) => {
+              e.stopPropagation();
+              navigator.clipboard.writeText(session.cwd).catch(() => {});
+            }}
+            style={{ cursor: 'pointer' }}
+          >
+            {shortFolderLabel(session.cwd)}
+          </span>
+        </div>
+
+        <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className={`icon-btn ${searchOpen ? 'active' : ''}`}
+            title="Terminalde Ara (Ctrl+F)"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSearchOpen((v) => !v);
+              setTimeout(() => searchInputRef.current?.focus(), 20);
+            }}
+          >
+            <Search size={14} />
+          </button>
+
+          <button
+            className={`icon-btn ${snippetsOpen ? 'active' : ''}`}
+            title="Hızlı Prompt / Komut Ekle (0 ekstra token)"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSnippetsOpen((v) => !v);
+            }}
+          >
+            <Sparkles size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
+            title="Temiz Terminal Çıktısını Kopyala"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleCopyTranscript();
+            }}
+          >
+            {copiedFeedback ? <Check size={14} color="#68b389" /> : <Copy size={14} />}
+          </button>
+
+          <button
+            className="icon-btn"
+            title="Terminal Çıktısını Dosyaya Kaydet (.txt)"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSaveTranscript();
+            }}
+          >
+            <Download size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
+            title="Ekranı Temizle"
+            onClick={(e) => {
+              e.stopPropagation();
+              termRef.current?.clear();
+            }}
+          >
+            <Eraser size={14} />
+          </button>
+
+          {canZoom && (
+            <button
+              className={`icon-btn ${isZoomed ? 'active' : ''}`}
+              title={
+                isZoomed
+                  ? 'Bölünmüş Düzene Dön (Ctrl+Shift+Z)'
+                  : 'Bu Paneli Tam Ekran Büyüt (Ctrl+Shift+Z)'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleZoom();
+              }}
+            >
+              {isZoomed ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
+
+          <button
+            className="icon-btn"
+            title="Oturumu Yeniden Başlat"
+            onClick={(e) => {
+              e.stopPropagation();
+              termRef.current?.reset();
+              onRestart();
+            }}
+          >
+            <RotateCw size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
+            title={
+              session.status === 'exited'
+                ? 'Bitmiş Oturumu Kaldır'
+                : 'Paneli Gizle (Oturum arka planda çalışmaya devam eder)'
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              if (session.status === 'exited') onTerminate();
+              else onHideFromDock();
+            }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+
+      {searchOpen && (
+        <div className="pane-search-bar" onMouseDown={(e) => e.stopPropagation()}>
+          <Search size={13} color="var(--text-muted)" />
+          <input
+            ref={searchInputRef}
+            value={searchQuery}
+            placeholder="Terminal çıktısında ara..."
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              if (e.target.value) searchRef.current?.findNext(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSearchNext(e.shiftKey ? 'prev' : 'next');
+              if (e.key === 'Escape') {
+                setSearchOpen(false);
+                termRef.current?.focus();
+              }
+            }}
+          />
+          <button className="icon-btn" onClick={() => handleSearchNext('prev')} title="Önceki">
+            <ChevronUp size={13} />
+          </button>
+          <button className="icon-btn" onClick={() => handleSearchNext('next')} title="Sonraki">
+            <ChevronDown size={13} />
+          </button>
+          <button
+            className="icon-btn"
+            onClick={() => {
+              setSearchOpen(false);
+              termRef.current?.focus();
+            }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {snippetsOpen && (
+        <div
+          ref={snippetPopoverRef}
+          className="snippet-popover"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="dropdown-header">Hızlı Prompt / Komut Ekle</div>
+          {compatibleSnippets.length === 0 ? (
+            <div style={{ padding: '10px', color: 'var(--text-muted)', fontSize: 12.5 }}>
+              Kayıtlı snippet yok. Ayarlardan ekleyebilirsin.
+            </div>
+          ) : (
+            compatibleSnippets.map((snip) => (
+              <button
+                key={snip.id}
+                className="dropdown-item"
+                onClick={() => handleInjectSnippet(snip)}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>{snip.title}</div>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: 'var(--text-muted)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      maxWidth: 230,
+                    }}
+                  >
+                    {snip.content}
+                  </div>
+                </div>
+                <TerminalIcon size={13} color="var(--text-muted)" />
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      <div className="pane-xterm-host" ref={hostRef}>
+        <div
+          ref={caretRef}
+          className={`smooth-caret ${focused ? 'focused' : ''}`}
+          style={{
+            backgroundColor: cursorColor,
+            boxShadow: focused ? `0 0 8px ${cursorColor}66` : 'none',
+          }}
+        />
+      </div>
+
+      {scrolledUp && (
+        <button
+          className="jump-bottom-btn"
+          title="En Alta İn"
+          onClick={(e) => {
+            e.stopPropagation();
+            termRef.current?.scrollToBottom();
+            setScrolledUp(false);
+            termRef.current?.focus();
+          }}
+        >
+          <ArrowDown size={13} /> En Alta İn
+        </button>
+      )}
+
+      {/* Rider-style 5-Zone Docking Preview Overlay */}
+      {dropZone && (
+        <div className={`dock-zone-preview zone-${dropZone}`}>
+          <span className="dock-zone-label">{ZONE_LABELS[dropZone]}</span>
+        </div>
+      )}
+
+      {fileDragOver && (
+        <div className="pane-drop-overlay">Dosya yolunu terminale yapıştır</div>
+      )}
+
+      {session.status === 'exited' && (
+        <div className="pane-exited-banner">
+          <span>Oturum sonlandı (exit code: {session.exitCode ?? 0})</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              className="btn sm"
+              onClick={() => {
+                termRef.current?.reset();
+                onRestart();
+              }}
+            >
+              <RotateCw size={12} /> Yeniden Başlat
+            </button>
+            <button className="btn sm" onClick={onTerminate}>
+              Kaldır
+            </button>
+          </div>
+        </div>
+      )}
+
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          className="term-context-menu"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="ctx-item"
+            disabled={!contextMenu.hasSelection}
+            onClick={() => {
+              const sel = termRef.current?.getSelection();
+              if (sel) {
+                navigator.clipboard.writeText(sel).catch(() => {});
+                termRef.current?.clearSelection();
+              }
+              setContextMenu(null);
+              termRef.current?.focus();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Copy size={13} /> Kopyala
+            </span>
+            <span className="ctx-kbd">Ctrl+Shift+C</span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              navigator.clipboard
+                .readText()
+                .then((text) => {
+                  if (text) termRef.current?.paste(text);
+                })
+                .catch(() => {});
+              setContextMenu(null);
+              termRef.current?.focus();
+            }}
+          >
+            <span className="ctx-item-left">
+              <ClipboardPaste size={13} /> Yapıştır
+            </span>
+            <span className="ctx-kbd">Ctrl+V</span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              termRef.current?.selectAll();
+              setContextMenu(null);
+              termRef.current?.focus();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Type size={13} /> Tümünü Seç
+            </span>
+          </button>
+
+          <div className="dropdown-sep" />
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              setSearchOpen(true);
+              setTimeout(() => searchInputRef.current?.focus(), 20);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Search size={13} /> Terminalde Ara
+            </span>
+            <span className="ctx-kbd">Ctrl+F</span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              termRef.current?.clear();
+              setContextMenu(null);
+              termRef.current?.focus();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Eraser size={13} /> Ekranı Temizle
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              handleCopyTranscript();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Copy size={13} /> Temiz Çıktıyı Kopyala
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              handleSaveTranscript();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Download size={13} /> Çıktıyı Kaydet (.txt)
+            </span>
+          </button>
+
+          <div className="dropdown-sep" />
+
+          <div className="ctx-font-row">
+            <span className="ctx-item-left" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
+              <Type size={13} /> Yazı Boyutu
+            </span>
+            <div className="ctx-font-btns">
+              <button
+                className="mini-action-btn"
+                title="Küçült (Ctrl+Scroll / Ctrl+-)"
+                onClick={() => onAdjustFontSize(-1)}
+              >
+                A−
+              </button>
+              <button
+                className="mini-action-btn"
+                title="Varsayılana Sıfırla (Ctrl+0)"
+                onClick={() => onAdjustFontSize('reset')}
+              >
+                {fontSize}px
+              </button>
+              <button
+                className="mini-action-btn"
+                title="Büyüt (Ctrl+Scroll / Ctrl++)"
+                onClick={() => onAdjustFontSize(1)}
+              >
+                A+
+              </button>
+            </div>
+          </div>
+
+          <div className="dropdown-sep" />
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              window.termdesk.openInExplorer(session.cwd);
+            }}
+          >
+            <span className="ctx-item-left">
+              <FolderOpen size={13} /> Klasörü Explorer'da Aç
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setContextMenu(null);
+              termRef.current?.reset();
+              onRestart();
+            }}
+          >
+            <span className="ctx-item-left">
+              <RotateCw size={13} /> Oturumu Yeniden Başlat
+            </span>
+          </button>
+
+          <button
+            className="ctx-item danger"
+            onClick={() => {
+              setContextMenu(null);
+              onTerminate();
+            }}
+          >
+            <span className="ctx-item-left">
+              <Power size={13} /> Oturumu Tamamen Sonlandır
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

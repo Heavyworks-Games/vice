@@ -1,0 +1,221 @@
+export type ToolKind = 'claude' | 'agy' | 'shell';
+
+export type SessionStatus = 'starting' | 'running' | 'idle' | 'waiting' | 'exited';
+
+export type LayoutMode = 'single' | 'split-h' | 'split-v' | 'grid';
+
+export type TerminalThemeId =
+  | 'obsidian'
+  | 'rose-pine'
+  | 'tokyo-night'
+  | 'catppuccin'
+  | 'github-dark'
+  | 'solarized-dark';
+
+export interface ClaudeProfile {
+  id: string;
+  name: string;
+  configDir: string;
+  color: string;
+  isDefault?: boolean;
+  shareConfigFromDefault?: boolean;
+  hasCredentials?: boolean;
+  accountHint?: string;
+  planHint?: string;
+}
+
+export interface WorkspaceFolder {
+  path: string;
+  name: string;
+  pinned: boolean;
+  discovered: boolean;
+  lastActivityAt: number;
+  claudeCount: number;
+  agyCount: number;
+}
+
+export interface GitFolderStatus {
+  isRepo: boolean;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  staged?: number;
+  modified?: number;
+  untracked?: number;
+  dirty?: boolean;
+}
+
+export interface HistoryItem {
+  id: string;
+  tool: 'claude' | 'agy';
+  cwd: string;
+  title: string;
+  preview?: string;
+  updatedAt: number;
+  messageCount?: number;
+  profileId?: string;
+  profileName?: string;
+  profileColor?: string;
+  gitBranch?: string;
+  model?: string;
+}
+
+export interface TerminalSession {
+  id: string;
+  tool: ToolKind;
+  cwd: string;
+  title: string;
+  profileId?: string;
+  profileName?: string;
+  profileColor?: string;
+  resumeId?: string;
+  status: SessionStatus;
+  exitCode?: number;
+  createdAt: number;
+  lastActivityAt: number;
+  extraArgs?: string[];
+}
+
+export interface CreateSessionRequest {
+  tool: ToolKind;
+  cwd: string;
+  title?: string;
+  profileId?: string;
+  resumeId?: string;
+  forkSession?: boolean;
+  continueLatest?: boolean;
+  extraArgs?: string[];
+  cols?: number;
+  rows?: number;
+}
+
+export interface SavedSessionSnapshot {
+  tool: ToolKind;
+  cwd: string;
+  title: string;
+  profileId?: string;
+  resumeId?: string;
+  extraArgs?: string[];
+}
+
+export interface SavedWorkspaceState {
+  layoutMode?: LayoutMode;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  selectedFolder: string | null;
+  sessions: SavedSessionSnapshot[];
+  paneIndices?: Array<number | null>;
+}
+
+export interface PromptSnippet {
+  id: string;
+  title: string;
+  content: string;
+  tool: ToolKind | 'all';
+}
+
+export interface AppSettings {
+  pinnedFolders: string[];
+  profiles: ClaudeProfile[];
+  activeProfileId: string;
+  snippets: PromptSnippet[];
+  fontSize: number;
+  fontFamily: string;
+  theme: TerminalThemeId;
+  smoothCursor: boolean;
+  notifyOnWaiting: boolean;
+  notifyOnDone: boolean;
+  autoRestoreWorkspace: boolean;
+  shellPath: string;
+  claudeCommand: string;
+  agyCommand: string;
+  savedWorkspace?: SavedWorkspaceState;
+}
+
+export interface HistoryScanResult {
+  items: HistoryItem[];
+  folders: WorkspaceFolder[];
+  scannedAt: number;
+  diagnostics: {
+    claudeCount: number;
+    agyCount: number;
+    errors: string[];
+  };
+}
+
+export interface ToolAvailability {
+  claude: { found: boolean; path?: string; version?: string };
+  agy: { found: boolean; path?: string; version?: string };
+  shell: { found: boolean; path: string };
+}
+
+export interface SessionBufferSnapshot {
+  buffer: string;
+  seq: number;
+}
+
+export interface TermDeskAPI {
+  // Settings & Profiles
+  getSettings: () => Promise<AppSettings>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  addProfile: (input: {
+    name: string;
+    color: string;
+    customDir?: string;
+    shareConfigFromDefault: boolean;
+  }) => Promise<AppSettings>;
+  updateProfile: (
+    id: string,
+    patch: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault'>>
+  ) => Promise<AppSettings>;
+  deleteProfile: (id: string, removeFiles?: boolean) => Promise<AppSettings>;
+  syncProfileConfig: (id: string) => Promise<{ ok: boolean; synced: string[]; errors: string[] }>;
+  setActiveProfile: (id: string) => Promise<AppSettings>;
+
+  // Workspaces, Git & History
+  pickFolder: () => Promise<string | null>;
+  pinFolder: (folderPath: string) => Promise<AppSettings>;
+  unpinFolder: (folderPath: string) => Promise<AppSettings>;
+  scanHistory: () => Promise<HistoryScanResult>;
+  openInExplorer: (folderPath: string) => Promise<void>;
+  openExternal: (url: string) => Promise<void>;
+  getGitStatus: (cwd: string, force?: boolean) => Promise<GitFolderStatus>;
+  checkTools: () => Promise<ToolAvailability>;
+  saveTranscript: (defaultFilename: string, content: string) => Promise<{ saved: boolean; path?: string }>;
+
+  // PTY Sessions
+  createSession: (req: CreateSessionRequest) => Promise<TerminalSession>;
+  listSessions: () => Promise<TerminalSession[]>;
+  writeSession: (sessionId: string, data: string) => void;
+  resizeSession: (sessionId: string, cols: number, rows: number) => void;
+  renameSession: (sessionId: string, title: string) => Promise<TerminalSession | null>;
+  killSession: (sessionId: string) => Promise<void>;
+  restartSession: (sessionId: string) => Promise<TerminalSession | null>;
+  getSessionBuffer: (sessionId: string) => Promise<SessionBufferSnapshot>;
+  getCleanTranscript: (sessionId: string) => Promise<string>;
+
+  // Window controls
+  minimizeWindow: () => void;
+  maximizeWindow: () => void;
+  closeWindow: () => void;
+  getPathForFile: (file: File) => string;
+
+  // Events
+  onSessionData: (
+    cb: (payload: { sessionId: string; data: string; seq: number }) => void
+  ) => () => void;
+  onSessionStatus: (cb: (session: TerminalSession) => void) => () => void;
+  onSessionExit: (
+    cb: (payload: { sessionId: string; exitCode: number; signal?: number }) => void
+  ) => () => void;
+  onSessionNotification: (
+    cb: (payload: { sessionId: string; kind: 'waiting' | 'done'; title: string; body: string }) => void
+  ) => () => void;
+  onOpenFolder: (cb: (folderPath: string) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    termdesk: TermDeskAPI;
+  }
+}

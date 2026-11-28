@@ -1,0 +1,1753 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BellRing,
+  ChevronDown,
+  Columns2,
+  EyeOff,
+  FolderPlus,
+  GitBranch,
+  History,
+  KeyRound,
+  Maximize2,
+  Minus,
+  Pencil,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Power,
+  Radio,
+  Rows2,
+  Search,
+  Send,
+  Settings,
+  Square,
+  Terminal,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  ClaudeProfile,
+  CreateSessionRequest,
+  GitFolderStatus,
+  HistoryItem,
+  SavedWorkspaceState,
+  TerminalSession,
+  ToolAvailability,
+  ToolKind,
+  WorkspaceFolder,
+} from './shared/types';
+import {
+  collectLeaves,
+  collectVisibleSessionIds,
+  createDualDock,
+  createEmptyDock,
+  dockSessionAt,
+  findLeafById,
+  findLeafBySession,
+  placeSessionInDock,
+  undockLeaf,
+  undockSession,
+  updateSplitSizes,
+  type DockDropZone,
+  type DockLeaf,
+  type DockNode,
+} from './shared/dockTree';
+import { Sidebar } from './components/Sidebar';
+import { TerminalPane } from './components/TerminalPane';
+import { DockLayout } from './components/DockLayout';
+import { AccountsModal } from './components/AccountsModal';
+import { SettingsModal } from './components/SettingsModal';
+import { CommandPalette } from './components/CommandPalette';
+import { NewTabModal } from './components/NewTabModal';
+import { ViceLogo } from './components/ViceLogo';
+import { getTerminalTheme } from './shared/themes';
+
+interface ToastItem {
+  id: string;
+  sessionId: string;
+  kind: 'waiting' | 'done';
+  title: string;
+  body: string;
+}
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [tools, setTools] = useState<ToolAvailability | null>(null);
+  const [folders, setFolders] = useState<WorkspaceFolder[]>([]);
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [selectedFolderGit, setSelectedFolderGit] = useState<GitFolderStatus | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+
+  const [sessions, setSessions] = useState<TerminalSession[]>([]);
+  const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
+  const [focusedLeafId, setFocusedLeafId] = useState<string>('');
+  const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(340);
+  const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+
+  const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
+  const [accountsModalOpen, setAccountsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [newTabModalOpen, setNewTabModalOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  // Inline tab renaming
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Tab context menu (for explicit Hide vs Terminate & Quick Split)
+  const [tabMenu, setTabMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement | null>(null);
+
+  // Tab drag-and-drop state
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [dragOverEmptyLeafId, setDragOverEmptyLeafId] = useState<string | null>(null);
+
+  // Broadcast Multi-Prompt Composer
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastText, setBroadcastText] = useState('');
+  const [broadcastScope, setBroadcastScope] = useState<'visible' | 'all'>('visible');
+  const [broadcastAutoEnter, setBroadcastAutoEnter] = useState(true);
+  const broadcastInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Workspace restore banner
+  const [pendingRestore, setPendingRestore] = useState<SavedWorkspaceState | null>(null);
+  const [restoringWorkspace, setRestoringWorkspace] = useState(false);
+  const bootstrappedRef = useRef(false);
+
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const leaves = useMemo(() => collectLeaves(dockTree), [dockTree]);
+  const visibleSessionIds = useMemo(() => collectVisibleSessionIds(dockTree), [dockTree]);
+  const visibleSessionSet = useMemo(() => new Set(visibleSessionIds), [visibleSessionIds]);
+
+  const activeLeaf = useMemo(() => {
+    if (focusedLeafId) {
+      const found = findLeafById(dockTree, focusedLeafId);
+      if (found) return found;
+    }
+    return leaves[0] || null;
+  }, [dockTree, focusedLeafId, leaves]);
+
+  const focusedSessionId = activeLeaf?.sessionId || null;
+
+  // Latest refs for clean, pure state transitions
+  const sessionsRef = useRef(sessions);
+  const dockTreeRef = useRef(dockTree);
+  const focusedLeafIdRef = useRef(activeLeaf?.id || '');
+  const focusedSessionIdRef = useRef(focusedSessionId);
+
+  sessionsRef.current = sessions;
+  dockTreeRef.current = dockTree;
+  focusedLeafIdRef.current = activeLeaf?.id || '';
+  focusedSessionIdRef.current = focusedSessionId;
+
+  const refreshSettings = useCallback(async () => {
+    const fresh = await window.termdesk.getSettings();
+    setSettings(fresh);
+    return fresh;
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    setIsScanning(true);
+    try {
+      const result = await window.termdesk.scanHistory();
+      setHistoryItems(result.items);
+      setFolders(result.folders);
+      setSelectedFolder((prev) => {
+        if (prev && result.folders.some((f) => f.path.toLowerCase() === prev.toLowerCase())) {
+          return prev;
+        }
+        return result.folders[0]?.path || prev || null;
+      });
+    } finally {
+      setIsScanning(false);
+    }
+  }, []);
+
+  const refreshSelectedGit = useCallback(
+    (force = false) => {
+      if (!selectedFolder) {
+        setSelectedFolderGit(null);
+        return;
+      }
+      window.termdesk
+        .getGitStatus(selectedFolder, force)
+        .then(setSelectedFolderGit)
+        .catch(() => setSelectedFolderGit(null));
+    },
+    [selectedFolder]
+  );
+
+  useEffect(() => {
+    refreshSelectedGit(false);
+  }, [refreshSelectedGit]);
+
+  const restoreWorkspaceState = useCallback(async (saved: SavedWorkspaceState) => {
+    if (!saved || saved.sessions.length === 0) return;
+    setRestoringWorkspace(true);
+    setPendingRestore(null);
+    try {
+      const createdList: TerminalSession[] = [];
+      for (const snap of saved.sessions) {
+        const created = await window.termdesk.createSession({
+          tool: snap.tool,
+          cwd: snap.cwd,
+          title: snap.title,
+          profileId: snap.profileId,
+          resumeId: snap.resumeId,
+          extraArgs: snap.extraArgs,
+        });
+        createdList.push(created);
+      }
+      setSessions(createdList);
+      // Restore side-by-side if 2+ sessions were docked, else single
+      let tree: DockNode = createEmptyDock();
+      const first = createdList[0];
+      let focusId = tree.id;
+      if (first) {
+        const res = placeSessionInDock(tree, first.id);
+        tree = res.tree;
+        focusId = res.focusedLeafId;
+      }
+      const restoreVisibleCount = Math.min(
+        createdList.length,
+        saved.paneIndices ? saved.paneIndices.filter((i) => i !== null).length : 1
+      );
+      for (let i = 1; i < restoreVisibleCount; i++) {
+        const res = placeSessionInDock(tree, createdList[i].id, {
+          focusedLeafId: focusId,
+          inNewPane: true,
+        });
+        tree = res.tree;
+        focusId = res.focusedLeafId;
+      }
+      setDockTree(tree);
+      setFocusedLeafId(focusId);
+      setZoomedLeafId(null);
+    } finally {
+      setRestoringWorkspace(false);
+    }
+  }, []);
+
+  // Bootstrap settings, tools, history, existing sessions & saved workspace
+  useEffect(() => {
+    Promise.all([
+      window.termdesk.getSettings(),
+      window.termdesk.checkTools(),
+      window.termdesk.listSessions(),
+    ]).then(([s, t, existing]) => {
+      setSettings(s);
+      setTools(t);
+      setSessions(existing);
+      if (s.savedWorkspace) {
+        if (typeof s.savedWorkspace.sidebarOpen === 'boolean') {
+          setSidebarOpen(s.savedWorkspace.sidebarOpen);
+        }
+        if (typeof s.savedWorkspace.sidebarWidth === 'number') {
+          setSidebarWidth(Math.max(260, Math.min(540, s.savedWorkspace.sidebarWidth)));
+        }
+        if (s.savedWorkspace.selectedFolder) {
+          setSelectedFolder(s.savedWorkspace.selectedFolder);
+        }
+      }
+
+      if (existing.length > 0) {
+        const initial = placeSessionInDock(createEmptyDock(), existing[0].id);
+        setDockTree(initial.tree);
+        setFocusedLeafId(initial.focusedLeafId);
+      } else if (s.savedWorkspace && s.savedWorkspace.sessions.length > 0) {
+        if (s.autoRestoreWorkspace) {
+          restoreWorkspaceState(s.savedWorkspace);
+        } else {
+          setPendingRestore(s.savedWorkspace);
+        }
+      }
+      bootstrappedRef.current = true;
+      refreshHistory();
+    });
+  }, [refreshHistory, restoreWorkspaceState]);
+
+  // Debounced persistence of workspace & open sessions
+  useEffect(() => {
+    if (!bootstrappedRef.current || !settings || pendingRestore || restoringWorkspace) return;
+    const timer = setTimeout(() => {
+      const idToIdx = new Map<string, number>();
+      sessions.forEach((s, idx) => idToIdx.set(s.id, idx));
+
+      const snapshot: SavedWorkspaceState = {
+        sidebarOpen,
+        sidebarWidth,
+        selectedFolder,
+        sessions: sessions.map((s) => ({
+          tool: s.tool,
+          cwd: s.cwd,
+          title: s.title,
+          profileId: s.profileId,
+          resumeId: s.resumeId,
+          extraArgs: s.extraArgs,
+        })),
+        paneIndices: visibleSessionIds.map((id) => (idToIdx.has(id) ? idToIdx.get(id)! : null)),
+      };
+      window.termdesk.updateSettings({ savedWorkspace: snapshot }).catch(() => {});
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [
+    sidebarOpen,
+    sidebarWidth,
+    selectedFolder,
+    sessions,
+    visibleSessionIds,
+    settings,
+    pendingRestore,
+    restoringWorkspace,
+  ]);
+
+  // Subscribe to live PTY events
+  useEffect(() => {
+    const unsubStatus = window.termdesk.onSessionStatus((updated) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s))
+      );
+    });
+
+    const unsubExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
+      const exited = sessionsRef.current.find((s) => s.id === sessionId);
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId ? { ...s, status: 'exited', exitCode } : s
+        )
+      );
+      setTimeout(() => {
+        refreshHistory();
+        if (exited?.tool === 'claude') {
+          refreshSettings().catch(() => {});
+        }
+      }, 700);
+    });
+
+    const unsubNotif = window.termdesk.onSessionNotification((payload) => {
+      if (payload.sessionId === focusedSessionIdRef.current && document.hasFocus()) {
+        return;
+      }
+      const toastId = `${payload.sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev.slice(-2), { id: toastId, ...payload }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== toastId));
+      }, 6500);
+    });
+
+    const unsubOpenFolder = window.termdesk.onOpenFolder((folderPath) => {
+      setSelectedFolder(folderPath);
+      refreshSettings().catch(() => {});
+      refreshHistory();
+    });
+
+    return () => {
+      unsubStatus();
+      unsubExit();
+      unsubNotif();
+      unsubOpenFolder();
+    };
+  }, [refreshHistory, refreshSettings]);
+
+  // Close dropdowns / tab context menu on outside click
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountDropdownOpen(false);
+      }
+      if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) {
+        setTabMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabMenu(null);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  // Sidebar drag resizing
+  useEffect(() => {
+    if (!isResizingSidebar) return;
+    const onMove = (e: MouseEvent) => {
+      const next = Math.max(260, Math.min(540, e.clientX));
+      setSidebarWidth(next);
+    };
+    const onUp = () => setIsResizingSidebar(false);
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+    return () => {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+  }, [isResizingSidebar]);
+
+  const handleAdjustFontSize = useCallback((delta: number | 'reset') => {
+    setSettings((prev) => {
+      if (!prev) return prev;
+      const nextSize =
+        delta === 'reset' ? 13 : Math.max(10, Math.min(24, prev.fontSize + delta));
+      if (nextSize === prev.fontSize) return prev;
+      window.termdesk.updateSettings({ fontSize: nextSize }).then(setSettings).catch(() => {});
+      return { ...prev, fontSize: nextSize };
+    });
+  }, []);
+
+  // Global Ctrl + Wheel Zoom (works anywhere in the window too)
+  useEffect(() => {
+    let lastAt = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - lastAt < 55) return;
+      lastAt = now;
+      if (e.deltaY < 0) handleAdjustFontSize(1);
+      else if (e.deltaY > 0) handleAdjustFontSize(-1);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [handleAdjustFontSize]);
+
+  // Dock / focus a session into the split tree
+  const showSessionInDock = useCallback(
+    (sessionId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+      const res = placeSessionInDock(dockTreeRef.current, sessionId, {
+        targetLeafId: opts?.targetLeafId,
+        focusedLeafId: focusedLeafIdRef.current,
+        inNewPane: opts?.inNewPane,
+      });
+      setDockTree(res.tree);
+      setFocusedLeafId(res.focusedLeafId);
+      if (opts?.inNewPane) {
+        setZoomedLeafId(null);
+      } else if (zoomedLeafId && zoomedLeafId !== res.focusedLeafId) {
+        setZoomedLeafId(res.focusedLeafId);
+      }
+    },
+    [zoomedLeafId]
+  );
+
+  // Drag-and-drop docking onto any pane edge (left / right / top / bottom / center swap)
+  const handleDockDrop = useCallback(
+    (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => {
+      const res = dockSessionAt(dockTreeRef.current, draggedSessionId, targetLeafId, zone);
+      setDockTree(res.tree);
+      setFocusedLeafId(res.focusedLeafId);
+      setZoomedLeafId(null);
+    },
+    []
+  );
+
+  // Tier 1: Hide / undock a panel from view WITHOUT killing the background agent process!
+  const handleHideLeafFromDock = useCallback((leafId: string) => {
+    const nextTree = undockLeaf(dockTreeRef.current, leafId);
+    setDockTree(nextTree);
+    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+    setZoomedLeafId(null);
+  }, []);
+
+  const handleHideSessionFromDock = useCallback((sessionId: string) => {
+    const nextTree = undockSession(dockTreeRef.current, sessionId);
+    setDockTree(nextTree);
+    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+    setZoomedLeafId(null);
+  }, []);
+
+  // Tier 2: Actually terminate / kill the PTY process & remove from open sessions list
+  const handleTerminateSession = useCallback(async (sessionId: string) => {
+    await window.termdesk.killSession(sessionId);
+    const remaining = sessionsRef.current.filter((s) => s.id !== sessionId);
+    let nextTree = undockSession(dockTreeRef.current, sessionId);
+
+    // If the dock became completely empty and there's still a background session, show it or keep empty cleanly
+    const nextLeaves = collectLeaves(nextTree);
+    if (
+      nextLeaves.length === 1 &&
+      nextLeaves[0].sessionId === null &&
+      remaining.length > 0
+    ) {
+      const placed = placeSessionInDock(nextTree, remaining[0].id);
+      nextTree = placed.tree;
+    }
+
+    setSessions(remaining);
+    setDockTree(nextTree);
+    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+    setZoomedLeafId(null);
+  }, []);
+
+  const createAndShowSession = useCallback(
+    async (
+      req: CreateSessionRequest,
+      opts?: { inNewPane?: boolean; targetLeafId?: string }
+    ) => {
+      setPendingRestore(null);
+      const created = await window.termdesk.createSession(req);
+      setSessions((prev) => [...prev, created]);
+      showSessionInDock(created.id, opts);
+      return created;
+    },
+    [showSessionInDock]
+  );
+
+  const activeProfile = useMemo<ClaudeProfile>(() => {
+    if (!settings) {
+      return { id: 'default', name: 'Default', configDir: '', color: '#d49a6a', isDefault: true };
+    }
+    return (
+      settings.profiles.find((p) => p.id === settings.activeProfileId) || settings.profiles[0]
+    );
+  }, [settings]);
+
+  const handleLaunchNew = useCallback(
+    async (opts: {
+      tool: ToolKind;
+      cwd: string;
+      extraArgs?: string[];
+      continueLatest?: boolean;
+      profileId?: string;
+      inNewPane?: boolean;
+      targetLeafId?: string;
+    }) => {
+      await createAndShowSession(
+        {
+          tool: opts.tool,
+          cwd: opts.cwd,
+          profileId: opts.tool === 'claude' ? opts.profileId || activeProfile.id : undefined,
+          extraArgs: opts.extraArgs,
+          continueLatest: opts.continueLatest,
+        },
+        { inNewPane: opts.inNewPane, targetLeafId: opts.targetLeafId }
+      );
+    },
+    [activeProfile.id, createAndShowSession]
+  );
+
+  const handleLaunchDual = useCallback(
+    async (cwd: string) => {
+      setPendingRestore(null);
+      const claudeSess = await window.termdesk.createSession({
+        tool: 'claude',
+        cwd,
+        profileId: activeProfile.id,
+      });
+      const agySess = await window.termdesk.createSession({
+        tool: 'agy',
+        cwd,
+      });
+      setSessions((prev) => [...prev, claudeSess, agySess]);
+      const dual = createDualDock(claudeSess.id, agySess.id);
+      setDockTree(dual);
+      setFocusedLeafId(dual.children[0].id);
+      setZoomedLeafId(null);
+    },
+    [activeProfile.id]
+  );
+
+  const handleResumeHistory = useCallback(
+    async (item: HistoryItem, opts?: { fork?: boolean; inNewPane?: boolean }) => {
+      if (!opts?.fork) {
+        const existing = sessionsRef.current.find(
+          (s) => s.tool === item.tool && s.resumeId === item.id && s.status !== 'exited'
+        );
+        if (existing) {
+          showSessionInDock(existing.id, { inNewPane: opts?.inNewPane });
+          return;
+        }
+      }
+
+      const cwd = item.cwd || selectedFolder || '';
+      await createAndShowSession(
+        {
+          tool: item.tool,
+          cwd,
+          title: item.title,
+          profileId: item.tool === 'claude' ? item.profileId || activeProfile.id : undefined,
+          resumeId: item.id,
+          forkSession: opts?.fork,
+        },
+        { inNewPane: opts?.inNewPane }
+      );
+    },
+    [activeProfile.id, showSessionInDock, createAndShowSession, selectedFolder]
+  );
+
+  const handleRestartSession = useCallback(async (sessionId: string) => {
+    const restarted = await window.termdesk.restartSession(sessionId);
+    if (!restarted) return;
+    setSessions((prev) => prev.map((s) => (s.id === sessionId ? restarted : s)));
+  }, []);
+
+  const handleCommitRename = useCallback(async () => {
+    if (!renamingSessionId) return;
+    const nextTitle = renameDraft.trim();
+    const targetId = renamingSessionId;
+    setRenamingSessionId(null);
+    if (!nextTitle) return;
+    const updated = await window.termdesk.renameSession(targetId, nextTitle);
+    if (updated) {
+      setSessions((prev) => prev.map((s) => (s.id === targetId ? updated : s)));
+    }
+  }, [renameDraft, renamingSessionId]);
+
+  const handleReorderTabs = useCallback((draggedId: string, targetId: string) => {
+    if (draggedId === targetId) return;
+    setSessions((prev) => {
+      const fromIdx = prev.findIndex((s) => s.id === draggedId);
+      const toIdx = prev.findIndex((s) => s.id === targetId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  }, []);
+
+  const toggleZoomFocusedPane = useCallback(() => {
+    const allLeaves = collectLeaves(dockTreeRef.current);
+    if (allLeaves.length <= 1) return;
+    setZoomedLeafId((prev) => (prev === null ? focusedLeafIdRef.current : null));
+  }, []);
+
+  const waitingSessions = useMemo(
+    () => sessions.filter((s) => s.status === 'waiting'),
+    [sessions]
+  );
+
+  const runningCount = useMemo(
+    () => sessions.filter((s) => s.status === 'running').length,
+    [sessions]
+  );
+
+  const jumpToNextWaiting = useCallback(() => {
+    if (waitingSessions.length === 0) return;
+    const curId = focusedSessionIdRef.current;
+    const idx = waitingSessions.findIndex((s) => s.id === curId);
+    const next = waitingSessions[(idx + 1) % waitingSessions.length];
+    showSessionInDock(next.id);
+  }, [waitingSessions, showSessionInDock]);
+
+  const broadcastTargets = useMemo(() => {
+    if (broadcastScope === 'visible') {
+      return sessions.filter((s) => visibleSessionSet.has(s.id) && s.status !== 'exited');
+    }
+    return sessions.filter((s) => s.status !== 'exited');
+  }, [broadcastScope, visibleSessionSet, sessions]);
+
+  const handleSendBroadcast = useCallback(() => {
+    const text = broadcastText;
+    if (!text.trim() || broadcastTargets.length === 0) return;
+    const isMultiline = text.includes('\n');
+    const body = isMultiline ? `\x1b[200~${text}\x1b[201~` : text;
+    for (const target of broadcastTargets) {
+      window.termdesk.writeSession(target.id, body);
+      if (broadcastAutoEnter) {
+        setTimeout(() => {
+          window.termdesk.writeSession(target.id, '\r');
+        }, isMultiline ? 50 : 15);
+      }
+    }
+    setBroadcastText('');
+    broadcastInputRef.current?.focus();
+  }, [broadcastAutoEnter, broadcastTargets, broadcastText]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 't') {
+        e.preventDefault();
+        setNewTabModalOpen(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'b') {
+        e.preventDefault();
+        setBroadcastOpen((v) => {
+          const next = !v;
+          if (next) setTimeout(() => broadcastInputRef.current?.focus(), 20);
+          return next;
+        });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'b') {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && key === 'z') {
+        e.preventDefault();
+        toggleZoomFocusedPane();
+        return;
+      }
+      // Ctrl+Shift+W -> Hide focused panel from dock (keeps process running safely!)
+      if (e.ctrlKey && e.shiftKey && key === 'w' && focusedSessionIdRef.current) {
+        e.preventDefault();
+        const cur = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
+        if (cur?.status === 'exited') {
+          handleTerminateSession(cur.id);
+        } else if (cur) {
+          handleHideSessionFromDock(cur.id);
+        }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && key === 'w') {
+        e.preventDefault();
+        jumpToNextWaiting();
+        return;
+      }
+      if (e.ctrlKey && key === 'tab' && sessionsRef.current.length > 1) {
+        e.preventDefault();
+        const list = sessionsRef.current;
+        const curIdx = list.findIndex((s) => s.id === focusedSessionIdRef.current);
+        const delta = e.shiftKey ? -1 : 1;
+        const nextIdx = (curIdx + delta + list.length) % list.length;
+        showSessionInDock(list[nextIdx].id);
+        return;
+      }
+      if (e.ctrlKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
+        e.preventDefault();
+        handleAdjustFontSize(e.key === '0' ? 'reset' : e.key === '-' ? -1 : 1);
+        return;
+      }
+      if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (sessionsRef.current[idx]) {
+          e.preventDefault();
+          showSessionInDock(sessionsRef.current[idx].id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleAdjustFontSize,
+    handleHideSessionFromDock,
+    handleTerminateSession,
+    jumpToNextWaiting,
+    showSessionInDock,
+    toggleZoomFocusedPane,
+  ]);
+
+  const handleAddFolder = async () => {
+    const picked = await window.termdesk.pickFolder();
+    if (!picked) return;
+    const updated = await window.termdesk.pinFolder(picked);
+    setSettings(updated);
+    await refreshHistory();
+    setSelectedFolder(picked);
+  };
+
+  const handleTogglePin = async (folderPath: string, pinned: boolean) => {
+    const updated = pinned
+      ? await window.termdesk.unpinFolder(folderPath)
+      : await window.termdesk.pinFolder(folderPath);
+    setSettings(updated);
+    await refreshHistory();
+  };
+
+  const handleSelectActiveProfile = async (id: string) => {
+    const updated = await window.termdesk.setActiveProfile(id);
+    setSettings(updated);
+    setAccountDropdownOpen(false);
+  };
+
+  const handleLaunchProfileLogin = async (profile: ClaudeProfile) => {
+    const cwd = selectedFolder || folders[0]?.path || '';
+    await createAndShowSession({
+      tool: 'claude',
+      cwd,
+      title: `Claude Login · ${profile.name}`,
+      profileId: profile.id,
+    });
+  };
+
+  const sessionMap = useMemo(() => {
+    const m = new Map<string, TerminalSession>();
+    for (const s of sessions) m.set(s.id, s);
+    return m;
+  }, [sessions]);
+
+  const gitDirtyCount =
+    (selectedFolderGit?.staged || 0) +
+    (selectedFolderGit?.modified || 0) +
+    (selectedFolderGit?.untracked || 0);
+
+  const activeTheme = useMemo(
+    () => getTerminalTheme(settings?.theme),
+    [settings?.theme]
+  );
+
+  const shellThemeVars = useMemo(
+    () =>
+      ({
+        '--bg-root': activeTheme.ui.bgRoot,
+        '--bg-titlebar': activeTheme.ui.bgTitlebar,
+        '--bg-sidebar': activeTheme.ui.bgSidebar,
+        '--bg-panel': activeTheme.ui.bgPanel,
+        '--bg-elevated': activeTheme.ui.bgElevated,
+        '--bg-hover': activeTheme.ui.bgHover,
+        '--bg-active': activeTheme.ui.bgActive,
+        '--bg-grid-gap': activeTheme.ui.bgGridGap,
+        '--accent-primary': activeTheme.ui.accentPrimary,
+        '--accent-primary-soft': activeTheme.ui.accentPrimarySoft,
+        '--accent-claude': activeTheme.ui.accentClaude,
+        '--accent-agy': activeTheme.ui.accentAgy,
+        '--accent-shell': activeTheme.ui.accentShell,
+        '--accent-danger': activeTheme.ui.accentDanger,
+      }) as React.CSSProperties,
+    [activeTheme]
+  );
+
+  // Middle-click or X on a top tab: hides from dock if docked & alive (never kills active work!);
+  // only removes if already exited. Explicit Kill lives in Sidebar "Açık" tab & Tab right-click menu.
+  const handleTabDismiss = useCallback(
+    (sess: TerminalSession) => {
+      if (sess.status === 'exited') {
+        handleTerminateSession(sess.id);
+        return;
+      }
+      if (findLeafBySession(dockTreeRef.current, sess.id)) {
+        handleHideSessionFromDock(sess.id);
+      } else {
+        // Already hidden in background -> focus/bring it back on click; X asks via right-click or Sidebar Açık
+        // Show quick toast hint so user is 100% confident their job wasn't killed
+        const toastId = `bg-hint-${Date.now()}`;
+        setToasts((prev) => [
+          ...prev.slice(-2),
+          {
+            id: toastId,
+            sessionId: sess.id,
+            kind: 'done',
+            title: `${sess.title} arka planda çalışıyor`,
+            body: 'Tamamen sonlandırmak için sekmeye sağ tıkla veya sol panelde Açık → × kullan.',
+          },
+        ]);
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== toastId));
+        }, 4200);
+      }
+    },
+    [handleHideSessionFromDock, handleTerminateSession]
+  );
+
+  const renderDockLeaf = (leaf: DockLeaf) => {
+    const session = leaf.sessionId ? sessionMap.get(leaf.sessionId) : undefined;
+    const isFocusedLeaf = leaf.id === activeLeaf?.id;
+
+    if (!session) {
+      return (
+        <div
+          key={leaf.id}
+          className={`terminal-pane ${isFocusedLeaf ? 'focused' : ''} ${
+            dragOverEmptyLeafId === leaf.id ? 'drag-over-session' : ''
+          }`}
+          onMouseDown={() => setFocusedLeafId(leaf.id)}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+              e.preventDefault();
+              setDragOverEmptyLeafId(leaf.id);
+            }
+          }}
+          onDragLeave={() => {
+            if (dragOverEmptyLeafId === leaf.id) setDragOverEmptyLeafId(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOverEmptyLeafId(null);
+            const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+            if (draggedId) {
+              handleDockDrop(draggedId, leaf.id, 'center');
+            }
+          }}
+        >
+          <div className="empty-pane">
+            <ViceLogo size={52} />
+            <h2>
+              {sessions.length === 0
+                ? 'Vice — Claude Code & AGY'
+                : 'Paneller Arka Planda Çalışıyor'}
+            </h2>
+            <p>
+              {sessions.length === 0
+                ? 'Gerçek ConPTY terminali, 0 ekstra token. Sol panelden başlat veya sekmeleri birbirinin kenarına sürükleyip istediğin kadar yan yana (2, 3, 4+) böl.'
+                : `${sessions.length} oturum arka planda canlı. Üstteki sekmeye tıklayarak geri açabilir veya kenara sürükleyip yan yana dizebilirsin.`}
+            </p>
+
+            <div className="empty-actions">
+              {selectedFolder ? (
+                <>
+                  <button
+                    className="launch-btn claude"
+                    onClick={() =>
+                      handleLaunchNew({
+                        tool: 'claude',
+                        cwd: selectedFolder,
+                        targetLeafId: leaf.id,
+                      })
+                    }
+                  >
+                    <span className="color-dot" style={{ background: activeProfile.color }} />
+                    Claude ({activeProfile.name})
+                  </button>
+                  <button
+                    className="launch-btn agy"
+                    onClick={() =>
+                      handleLaunchNew({
+                        tool: 'agy',
+                        cwd: selectedFolder,
+                        targetLeafId: leaf.id,
+                      })
+                    }
+                  >
+                    AGY Başlat
+                  </button>
+                  <button
+                    className="launch-btn dual"
+                    onClick={() => handleLaunchDual(selectedFolder)}
+                  >
+                    <Zap size={13} /> Claude + AGY Yan Yana
+                  </button>
+                  <button
+                    className="launch-btn"
+                    onClick={() =>
+                      handleLaunchNew({
+                        tool: 'shell',
+                        cwd: selectedFolder,
+                        targetLeafId: leaf.id,
+                      })
+                    }
+                  >
+                    <Terminal size={13} /> Shell
+                  </button>
+                </>
+              ) : (
+                <button className="btn primary" onClick={handleAddFolder}>
+                  <FolderPlus size={14} /> İlk Klasörünü Ekle
+                </button>
+              )}
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+                gap: 12,
+                fontSize: 11.5,
+                color: 'var(--text-muted)',
+                marginTop: 6,
+              }}
+            >
+              <span>
+                <span className="kbd">Ctrl+T</span> Yeni Sekme
+              </span>
+              <span>
+                <span className="kbd">Ctrl+K</span> Komut Paleti
+              </span>
+              <span>
+                <span className="kbd">Ctrl+Scroll</span> Yakınlaştır
+              </span>
+              <span>
+                <span className="kbd">Sürükle-Bırak</span> 2 / 3 / 4+ Panel Böl
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <TerminalPane
+        key={session.id}
+        session={session}
+        leafId={leaf.id}
+        focused={isFocusedLeaf}
+        canZoom={leaves.length > 1}
+        isZoomed={zoomedLeafId === leaf.id}
+        fontSize={settings?.fontSize || 13}
+        fontFamily={
+          settings?.fontFamily ||
+          "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
+        }
+        themeId={settings?.theme || 'obsidian'}
+        smoothCursor={settings?.smoothCursor !== false}
+        snippets={settings?.snippets || []}
+        onFocus={() => setFocusedLeafId(leaf.id)}
+        onHideFromDock={() => handleHideLeafFromDock(leaf.id)}
+        onTerminate={() => handleTerminateSession(session.id)}
+        onRestart={() => handleRestartSession(session.id)}
+        onToggleZoom={() =>
+          setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
+        }
+        onAdjustFontSize={handleAdjustFontSize}
+        onDockDrop={handleDockDrop}
+      />
+    );
+  };
+
+  const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
+  const tabMenuVisible = tabMenu ? visibleSessionSet.has(tabMenu.sessionId) : false;
+
+  return (
+    <div
+      className={`app-shell ${isResizingSidebar ? 'resizing-col' : ''}`}
+      style={shellThemeVars}
+    >
+      {/* Custom Titlebar (Clean Rider-style: no fixed layout buttons!) */}
+      <header className="titlebar">
+        <div className="titlebar-left">
+          <div className="brand">
+            <ViceLogo size={23} />
+            <span>Vice</span>
+          </div>
+
+          <button
+            className="icon-btn"
+            title="Kenar Çubuğunu Aç/Kapat (Ctrl+B)"
+            onClick={() => setSidebarOpen((v) => !v)}
+          >
+            {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+          </button>
+
+          {/* Claude Multi-Account Quick Switcher */}
+          {settings && (
+            <div className="account-switcher" ref={accountMenuRef}>
+              <button
+                className="account-pill-btn"
+                onClick={() => {
+                  setAccountDropdownOpen((v) => {
+                    const next = !v;
+                    if (next) refreshSettings().catch(() => {});
+                    return next;
+                  });
+                }}
+                title="Yeni açılacak Claude terminallerinin kullanacağı hesabı seç"
+              >
+                <span className="color-dot" style={{ background: activeProfile.color }} />
+                <span>Claude: {activeProfile.name}</span>
+                {activeProfile.accountHint && (
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11.5 }}>
+                    ({activeProfile.accountHint})
+                  </span>
+                )}
+                <ChevronDown size={13} color="var(--text-muted)" />
+              </button>
+
+              {accountDropdownOpen && (
+                <div className="dropdown-menu">
+                  <div className="dropdown-header">Claude Hesap Profilleri</div>
+                  {settings.profiles.map((p) => (
+                    <button
+                      key={p.id}
+                      className={`dropdown-item ${p.id === activeProfile.id ? 'selected' : ''}`}
+                      onClick={() => handleSelectActiveProfile(p.id)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <span className="color-dot" style={{ background: p.color }} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600 }}>{p.name}</div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              maxWidth: 170,
+                            }}
+                          >
+                            {p.accountHint || (p.hasCredentials ? 'Giriş yapılmış' : 'Giriş bekleniyor')}
+                          </div>
+                        </div>
+                      </div>
+                      {p.id === activeProfile.id && (
+                        <span style={{ fontSize: 10.5, color: 'var(--accent-primary)', fontWeight: 600 }}>
+                          Aktif
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  <div className="dropdown-sep" />
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setAccountDropdownOpen(false);
+                      refreshSettings().catch(() => {});
+                      setAccountsModalOpen(true);
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <KeyRound size={13} color="var(--accent-claude)" />
+                      Hesapları Yönet / Yeni Hesap Ekle...
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {waitingSessions.length > 0 && (
+            <button
+              className="waiting-pill-btn"
+              onClick={jumpToNextWaiting}
+              title="Onay bekleyen terminale atla (Alt+W)"
+            >
+              <BellRing size={12} />
+              <span>{waitingSessions.length} onay bekliyor</span>
+              <span className="kbd">Alt+W</span>
+            </button>
+          )}
+        </div>
+
+        <div className="titlebar-center">
+          <button
+            className="palette-trigger"
+            onClick={() => setPaletteOpen(true)}
+            title="Hızlı Arama & Komut Paleti"
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Search size={12} /> Hızlı geçiş...
+            </span>
+            <span className="kbd">Ctrl+K</span>
+          </button>
+        </div>
+
+        <div className="titlebar-right">
+          <button
+            className={`icon-btn ${broadcastOpen ? 'active' : ''}`}
+            title="Çoklu Prompt Yayın Çubuğu (Ctrl+Shift+B)"
+            onClick={() => {
+              setBroadcastOpen((v) => {
+                const next = !v;
+                if (next) setTimeout(() => broadcastInputRef.current?.focus(), 20);
+                return next;
+              });
+            }}
+          >
+            <Radio size={14} color={broadcastOpen ? 'var(--accent-primary)' : undefined} />
+          </button>
+
+          <button
+            className="icon-btn"
+            title="Claude Hesapları"
+            onClick={() => {
+              refreshSettings().catch(() => {});
+              setAccountsModalOpen(true);
+            }}
+          >
+            <KeyRound size={14} />
+          </button>
+
+          <button
+            className="icon-btn"
+            title="Ayarlar, Font & Temalar"
+            onClick={() => setSettingsModalOpen(true)}
+          >
+            <Settings size={14} />
+          </button>
+
+          <div className="window-controls">
+            <button className="win-btn" onClick={() => window.termdesk.minimizeWindow()}>
+              <Minus size={14} />
+            </button>
+            <button className="win-btn" onClick={() => window.termdesk.maximizeWindow()}>
+              <Square size={11} />
+            </button>
+            <button className="win-btn close" onClick={() => window.termdesk.closeWindow()}>
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <div className="workspace-body">
+        {sidebarOpen && (
+          <>
+            <Sidebar
+              width={sidebarWidth}
+              folders={folders}
+              selectedFolder={selectedFolder}
+              selectedFolderGit={selectedFolderGit}
+              historyItems={historyItems}
+              sessions={sessions}
+              visibleSessionIds={visibleSessionSet}
+              profiles={settings?.profiles || [activeProfile]}
+              activeProfile={activeProfile}
+              isScanning={isScanning}
+              onSelectFolder={setSelectedFolder}
+              onAddFolder={handleAddFolder}
+              onTogglePin={handleTogglePin}
+              onOpenExplorer={(p) => window.termdesk.openInExplorer(p)}
+              onRefreshHistory={refreshHistory}
+              onRefreshGit={() => refreshSelectedGit(true)}
+              onLaunchNew={(opts) => handleLaunchNew(opts)}
+              onLaunchDual={handleLaunchDual}
+              onResumeHistory={handleResumeHistory}
+              onFocusSession={(id) => showSessionInDock(id)}
+              onTerminateSession={handleTerminateSession}
+            />
+            <div
+              className="sidebar-resizer"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsResizingSidebar(true);
+              }}
+              title="Kenar çubuğu genişliğini sürükleyerek ayarla"
+            />
+          </>
+        )}
+
+        <main className="main-area">
+          {pendingRestore && sessions.length === 0 && (
+            <div className="restore-banner">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <History size={14} color="var(--accent-primary)" />
+                <span>
+                  Önceki oturumdan <b>{pendingRestore.sessions.length} sekme</b> kayıtlı.
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className="btn sm primary"
+                  disabled={restoringWorkspace}
+                  onClick={() => restoreWorkspaceState(pendingRestore)}
+                >
+                  {restoringWorkspace ? 'Geri Yükleniyor...' : 'Oturumları Geri Yükle'}
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Kapat"
+                  onClick={() => setPendingRestore(null)}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Open Session Tabs Bar (+ icon only, Middle-click hides safely, Right-click for Kill/Split) */}
+          <div
+            className="tabs-bar"
+            onWheel={(e) => {
+              if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+          >
+            {sessions.map((sess, idx) => {
+              const isVisible = visibleSessionSet.has(sess.id);
+              const isFocused = focusedSessionId === sess.id;
+              const isRenaming = renamingSessionId === sess.id;
+
+              return (
+                <div
+                  key={sess.id}
+                  draggable={!isRenaming}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onDragOver={(e) => {
+                    if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+                      e.preventDefault();
+                      setDragOverTabId(sess.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverTabId === sess.id) setDragOverTabId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverTabId(null);
+                    const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+                    if (draggedId && draggedId !== sess.id) {
+                      handleReorderTabs(draggedId, sess.id);
+                    }
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleTabDismiss(sess);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const x = Math.min(e.clientX, window.innerWidth - 230);
+                    const y = Math.min(e.clientY, window.innerHeight - 210);
+                    setTabMenu({ sessionId: sess.id, x: Math.max(8, x), y: Math.max(8, y) });
+                  }}
+                  className={`session-tab ${
+                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                  } ${dragOverTabId === sess.id ? 'drag-over' : ''}`}
+                  onClick={() => showSessionInDock(sess.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setRenamingSessionId(sess.id);
+                    setRenameDraft(sess.title);
+                  }}
+                  title={`${sess.title}\n${sess.cwd}\n${
+                    isVisible
+                      ? 'Ekranda · Orta tık / ×: arka plana gizle (iş durmaz)'
+                      : 'Arka planda canlı · Tıkla: öne getir · Sağ tık / Açık → ×: sonlandır'
+                  }\nKısayol: Ctrl+${idx + 1} · Sürükle: herhangi bir kenara yasla`}
+                >
+                  <span className={`status-dot ${sess.status}`} />
+                  <span className={`tool-tag ${sess.tool}`} style={{ padding: '1px 5px' }}>
+                    {sess.tool === 'claude' ? 'C' : sess.tool === 'agy' ? 'A' : '$'}
+                  </span>
+                  {sess.tool === 'claude' && sess.profileColor && (
+                    <span
+                      className="color-dot"
+                      style={{ width: 7, height: 7, background: sess.profileColor }}
+                      title={`Hesap: ${sess.profileName}`}
+                    />
+                  )}
+                  {isRenaming ? (
+                    <input
+                      className="tab-rename-input"
+                      value={renameDraft}
+                      autoFocus
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={handleCommitRename}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleCommitRename();
+                        if (e.key === 'Escape') setRenamingSessionId(null);
+                      }}
+                    />
+                  ) : (
+                    <span className="session-tab-title">{sess.title}</span>
+                  )}
+                  {(isVisible || sess.status === 'exited') && (
+                    <button
+                      className="tab-close"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTabDismiss(sess);
+                      }}
+                      title={
+                        sess.status === 'exited'
+                          ? 'Bitmiş oturumu kaldır'
+                          : 'Ekrandan gizle (Arka planda çalışmaya devam eder)'
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            <button
+              className="new-tab-icon-btn"
+              title="Yeni sekme aç (Ctrl+T)"
+              onClick={() => setNewTabModalOpen(true)}
+            >
+              <Plus size={15} />
+            </button>
+
+            {zoomedLeafId !== null && (
+              <button
+                className="zoom-indicator-pill"
+                onClick={() => setZoomedLeafId(null)}
+                title="Bölünmüş düzene geri dön (Ctrl+Shift+Z)"
+              >
+                <Maximize2 size={11} /> Panel Büyütüldü · Geri Dön
+              </button>
+            )}
+          </div>
+
+          {/* Recursive Drag-and-Drop Docking Workspace */}
+          <div className="dock-workspace">
+            <DockLayout
+              node={dockTree}
+              zoomedLeafId={zoomedLeafId}
+              renderLeaf={renderDockLeaf}
+              onResizeSplit={(splitId, nextSizes) =>
+                setDockTree((prev) => updateSplitSizes(prev, splitId, nextSizes))
+              }
+            />
+          </div>
+
+          {/* Broadcast Multi-Prompt Composer Bar */}
+          {broadcastOpen && (
+            <div className="broadcast-bar">
+              <div className="broadcast-top">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Radio size={13} color="var(--accent-primary)" />
+                  <span style={{ fontWeight: 600, fontSize: 12 }}>
+                    Çoklu Prompt / Komut Yayını ({broadcastTargets.length} hedef)
+                  </span>
+                  <div className="broadcast-scope-pills">
+                    <button
+                      className={`pill ${broadcastScope === 'visible' ? 'active' : ''}`}
+                      onClick={() => setBroadcastScope('visible')}
+                    >
+                      Görünür Paneller
+                    </button>
+                    <button
+                      className={`pill ${broadcastScope === 'all' ? 'active' : ''}`}
+                      onClick={() => setBroadcastScope('all')}
+                    >
+                      Tüm Oturumlar
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <label className="checkbox-row" style={{ fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={broadcastAutoEnter}
+                      onChange={(e) => setBroadcastAutoEnter(e.target.checked)}
+                    />
+                    Enter ekle
+                  </label>
+                  <button
+                    className="icon-btn"
+                    title="Kapat (Ctrl+Shift+B)"
+                    onClick={() => setBroadcastOpen(false)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="broadcast-input-row">
+                <textarea
+                  ref={broadcastInputRef}
+                  rows={2}
+                  value={broadcastText}
+                  onChange={(e) => setBroadcastText(e.target.value)}
+                  placeholder="Tek mesaj yaz, seçili tüm terminallere aynı anda gönder... (Enter: Gönder, Shift+Enter: Alt satır)"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSendBroadcast();
+                    }
+                    if (e.key === 'Escape') setBroadcastOpen(false);
+                  }}
+                />
+                <button
+                  className="btn primary"
+                  disabled={!broadcastText.trim() || broadcastTargets.length === 0}
+                  onClick={handleSendBroadcast}
+                >
+                  <Send size={13} /> Gönder ({broadcastTargets.length})
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Status Bar */}
+          <footer className="status-bar">
+            <div className="status-bar-left">
+              <span className="status-chip">
+                <span
+                  className="status-dot running"
+                  style={{
+                    animation: runningCount ? undefined : 'none',
+                    opacity: runningCount ? 1 : 0.35,
+                  }}
+                />
+                {runningCount} çalışan
+              </span>
+              {waitingSessions.length > 0 && (
+                <button className="status-chip warning" onClick={jumpToNextWaiting}>
+                  <span className="status-dot waiting" />
+                  {waitingSessions.length} onay bekliyor
+                </button>
+              )}
+              <span className="status-chip muted">
+                {visibleSessionIds.length} ekranda · {sessions.length} açık
+              </span>
+              {selectedFolderGit?.isRepo && (
+                <button
+                  className="status-chip"
+                  onClick={() => refreshSelectedGit(true)}
+                  title="Seçili klasör git durumu (yenilemek için tıkla)"
+                >
+                  <GitBranch size={11} />
+                  <span>{selectedFolderGit.branch}</span>
+                  {gitDirtyCount > 0 && (
+                    <span style={{ color: 'var(--accent-claude)' }}>*{gitDirtyCount}</span>
+                  )}
+                </button>
+              )}
+            </div>
+
+            <div className="status-bar-right">
+              <button
+                className={`status-chip ${broadcastOpen ? 'active' : ''}`}
+                onClick={() => {
+                  setBroadcastOpen((v) => {
+                    const next = !v;
+                    if (next) setTimeout(() => broadcastInputRef.current?.focus(), 20);
+                    return next;
+                  });
+                }}
+                title="Çoklu Yayın Çubuğu (Ctrl+Shift+B)"
+              >
+                <Radio size={11} /> Broadcast
+              </button>
+              <span className="status-chip muted">
+                <span
+                  className="color-dot"
+                  style={{ width: 6, height: 6, background: activeProfile.color }}
+                />
+                {activeProfile.name}
+              </span>
+              <div className="status-font-control">
+                <button
+                  className="status-chip"
+                  title="Yazı boyutunu küçült (Ctrl+Scroll / Ctrl+-)"
+                  onClick={() => handleAdjustFontSize(-1)}
+                >
+                  A−
+                </button>
+                <button
+                  className="status-chip"
+                  title="Font & Tema ayarlarını aç"
+                  onClick={() => setSettingsModalOpen(true)}
+                >
+                  {settings?.fontSize || 13}px
+                </button>
+                <button
+                  className="status-chip"
+                  title="Yazı boyutunu büyüt (Ctrl+Scroll / Ctrl++)"
+                  onClick={() => handleAdjustFontSize(1)}
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+          </footer>
+        </main>
+      </div>
+
+      {/* Tab Right-Click Context Menu */}
+      {tabMenu && tabMenuSession && (
+        <div
+          ref={tabMenuRef}
+          className="term-context-menu"
+          style={{ left: tabMenu.x, top: tabMenu.y, width: 224 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = activeLeaf?.id;
+              if (target) handleDockDrop(tabMenuSession.id, target, 'right');
+              else showSessionInDock(tabMenuSession.id, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Columns2 size={13} /> Sağa Yasla (Split)
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = activeLeaf?.id;
+              if (target) handleDockDrop(tabMenuSession.id, target, 'bottom');
+              else showSessionInDock(tabMenuSession.id, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Rows2 size={13} /> Alta Yasla (Split)
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              setRenamingSessionId(tabMenuSession.id);
+              setRenameDraft(tabMenuSession.title);
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Pencil size={13} /> Yeniden Adlandır
+            </span>
+          </button>
+
+          {tabMenuVisible && (
+            <button
+              className="ctx-item"
+              onClick={() => {
+                handleHideSessionFromDock(tabMenuSession.id);
+                setTabMenu(null);
+              }}
+            >
+              <span className="ctx-item-left">
+                <EyeOff size={13} /> Ekrandan Gizle (Arka Plan)
+              </span>
+            </button>
+          )}
+
+          <div className="dropdown-sep" />
+
+          <button
+            className="ctx-item danger"
+            onClick={() => {
+              handleTerminateSession(tabMenuSession.id);
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Power size={13} /> Oturumu Sonlandır
+            </span>
+          </button>
+        </div>
+      )}
+
+      {/* Modals */}
+      {accountsModalOpen && settings && (
+        <AccountsModal
+          profiles={settings.profiles}
+          activeProfileId={settings.activeProfileId}
+          onClose={() => setAccountsModalOpen(false)}
+          onSelectActive={handleSelectActiveProfile}
+          onAddProfile={async (input) => {
+            const updated = await window.termdesk.addProfile(input);
+            setSettings(updated);
+            await refreshHistory();
+          }}
+          onUpdateProfile={async (id, patch) => {
+            const updated = await window.termdesk.updateProfile(id, patch);
+            setSettings(updated);
+            await refreshHistory();
+          }}
+          onDeleteProfile={async (id) => {
+            const updated = await window.termdesk.deleteProfile(id, false);
+            setSettings(updated);
+            await refreshHistory();
+          }}
+          onSyncProfile={(id) => window.termdesk.syncProfileConfig(id)}
+          onRefreshProfiles={async () => {
+            await refreshSettings();
+          }}
+          onLaunchProfileLogin={handleLaunchProfileLogin}
+        />
+      )}
+
+      {settingsModalOpen && settings && (
+        <SettingsModal
+          settings={settings}
+          tools={tools}
+          onClose={() => setSettingsModalOpen(false)}
+          onSave={async (patch) => {
+            const updated = await window.termdesk.updateSettings(patch);
+            setSettings(updated);
+          }}
+        />
+      )}
+
+      {newTabModalOpen && settings && (
+        <NewTabModal
+          folders={folders}
+          defaultFolder={selectedFolder}
+          profiles={settings.profiles}
+          activeProfileId={settings.activeProfileId}
+          onClose={() => setNewTabModalOpen(false)}
+          onLaunchTool={(opts) => handleLaunchNew(opts)}
+          onLaunchDual={handleLaunchDual}
+        />
+      )}
+
+      {paletteOpen && settings && (
+        <CommandPalette
+          folders={folders}
+          selectedFolder={selectedFolder}
+          sessions={sessions}
+          historyItems={historyItems}
+          profiles={settings.profiles}
+          onClose={() => setPaletteOpen(false)}
+          onSelectFolder={setSelectedFolder}
+          onFocusSession={(id) => showSessionInDock(id)}
+          onResumeHistory={handleResumeHistory}
+          onSelectProfile={handleSelectActiveProfile}
+          onLaunchNew={(tool, cwd, profileId) => handleLaunchNew({ tool, cwd, profileId })}
+          onLaunchDual={handleLaunchDual}
+          onOpenNewTab={() => setNewTabModalOpen(true)}
+          onToggleBroadcast={() => {
+            setBroadcastOpen((v) => {
+              const next = !v;
+              if (next) setTimeout(() => broadcastInputRef.current?.focus(), 20);
+              return next;
+            });
+          }}
+          onToggleZoom={toggleZoomFocusedPane}
+          onOpenAccounts={() => {
+            refreshSettings().catch(() => {});
+            setAccountsModalOpen(true);
+          }}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onRefreshHistory={refreshHistory}
+        />
+      )}
+
+      {/* In-app Toast Notifications */}
+      {toasts.length > 0 && (
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="toast"
+              onClick={() => {
+                showSessionInDock(t.sessionId);
+                setToasts((prev) => prev.filter((x) => x.id !== t.id));
+              }}
+            >
+              <span
+                className={`status-dot ${t.kind === 'waiting' ? 'waiting' : 'running'}`}
+                style={{ marginTop: 4 }}
+              />
+              <div style={{ flex: 1 }}>
+                <div className="toast-title">{t.title}</div>
+                <div className="toast-body">{t.body}</div>
+              </div>
+              <button
+                className="icon-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                }}
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
