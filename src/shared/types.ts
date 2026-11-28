@@ -241,6 +241,16 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+export interface ClipboardImageResult {
+  hasImage: boolean;
+  path?: string;
+  name?: string;
+  width?: number;
+  height?: number;
+  previewUrl?: string;
+  error?: string;
+}
+
 export interface FileInspectResult {
   ok: boolean;
   error?: string;
@@ -332,6 +342,9 @@ export interface TermDeskAPI {
   // Self-Updater (GitHub main branch)
   checkForUpdates: () => Promise<UpdateCheckResult>;
   applyUpdate: (targetSha?: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // Clipboard image paste helper (saves clipboard screenshot to %TEMP%\vice-screenshots)
+  saveClipboardImage: () => Promise<ClipboardImageResult>;
 
   // Events
   onSessionData: (

@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -541,6 +543,62 @@ function registerIpc(): void {
   // Self-Updater (GitHub main branch)
   ipcMain.handle('updater:check', () => checkForUpdates());
   ipcMain.handle('updater:apply', (_e, targetSha?: string) => applyUpdate(targetSha));
+
+  // Clipboard screenshot saver (%TEMP%\vice-screenshots\screenshot-YYYYMMDD-HHMMSS.png)
+  ipcMain.handle('clipboard:saveImage', () => {
+    try {
+      const plainText = clipboard.readText().trim();
+      const img = clipboard.readImage();
+      if (img.isEmpty()) {
+        return { hasImage: false };
+      }
+      // If clipboard has substantial plain text alongside image (e.g. copied rich text/HTML),
+      // prefer normal text paste unless the text is empty.
+      if (plainText.length > 0) {
+        return { hasImage: false };
+      }
+
+      const dir = path.join(os.tmpdir(), 'vice-screenshots');
+      fs.mkdirSync(dir, { recursive: true });
+
+      // Best-effort cleanup of screenshots older than 7 days
+      try {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith('.png')) continue;
+          const full = path.join(dir, f);
+          if (fs.statSync(full).mtimeMs < cutoff) {
+            fs.unlinkSync(full);
+          }
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+
+      const d = new Date();
+      const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
+        d.getHours()
+      )}${pad(d.getMinutes())}${pad(d.getSeconds())}-${pad(d.getMilliseconds(), 3)}`;
+      const fileName = `screenshot-${stamp}.png`;
+      const filePath = path.join(dir, fileName);
+
+      const pngBuf = img.toPNG();
+      fs.writeFileSync(filePath, pngBuf);
+      const size = img.getSize();
+
+      return {
+        hasImage: true,
+        path: filePath,
+        name: fileName,
+        width: size.width,
+        height: size.height,
+        previewUrl: `vice-file://local/${encodeURIComponent(fileName)}?path=${encodeURIComponent(filePath)}`,
+      };
+    } catch (err) {
+      return { hasImage: false, error: (err as Error).message };
+    }
+  });
 
   // Forward PTY events to renderer
   ptyManager.on('data', (payload) => {

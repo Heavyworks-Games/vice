@@ -12,9 +12,9 @@
   --border-default: rgba(255, 255, 255, 0.105);
   --border-strong: rgba(255, 255, 255, 0.17);
 
-  --text-primary: #e4e6eb;
-  --text-secondary: #9da3b0;
-  --text-muted: #6c7280;
+  --text-primary: #eef1f7;
+  --text-secondary: #bec5d3;
+  --text-muted: #8e96a6;
 
   --accent-claude: #d49a6a;
   --accent-claude-bg: rgba(212, 154, 106, 0.14);
@@ -46,9 +46,10 @@ body,
   overflow: hidden;
   background: var(--bg-root);
   color: var(--text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
-  font-size: 13px;
-  -webkit-font-smoothing: antialiased;
+  font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, Roboto, sans-serif;
+  font-size: 13.5px;
+  font-weight: 450;
+  text-rendering: optimizeLegibility;
   user-select: none;
 }
 
@@ -4711,4 +4712,204 @@ body,
   gap: 6px;
   padding-top: 4px;
   border-top: 1px solid var(--border-subtle);
+}
+
+
+/* === Clipboard Screenshot Paste Confirmation Pill === */
+.pasted-shot-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 6px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: rgba(20, 22, 28, 0.96);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s, transform 0.12s;
+}
+
+.pasted-shot-pill:hover {
+  border-color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+
+.pasted-shot-thumb {
+  width: 44px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  flex-shrink: 0;
+}
+
+.pasted-shot-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.pasted-shot-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+/* === UI Readability, Weight & Contrast Boost (crisp on 4K & standard displays) === */
+.brand {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.account-pill-btn,
+.remote-access-btn,
+.palette-trigger,
+.update-trigger-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.session-tab {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 11px;
+}
+
+.session-tab.focused {
+  font-weight: 600;
+}
+
+.pane-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pane-cwd-chip,
+.preview-meta-chip {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.workspace-hero-name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.workspace-hero-sub {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.launch-btn {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sidebar-nav-tab {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.nav-count {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.search-box input {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.filter-pill,
+.scope-toggle-btn {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.history-card-preview {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.history-card-meta,
+.history-folder-chip,
+.tool-chip-mono {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.folder-card-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.folder-card-meta {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.status-bar {
+  height: 29px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.status-chip {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.btn {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.btn.sm {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dropdown-item,
+.ctx-item {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dropdown-header {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.field input,
+.field select,
+.field textarea {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.kbd {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }

@@ -277,6 +277,7 @@ export function installRemoteBrowserTransport(): void {
         error: 'PC only',
       }),
     applyUpdate: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    saveClipboardImage: () => Promise.resolve({ hasImage: false }),
 
     onSessionData: (cb) => {
       dataListeners.add(cb);

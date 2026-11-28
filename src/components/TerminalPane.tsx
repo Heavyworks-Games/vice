@@ -249,6 +249,45 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     y: number;
   } | null>(null);
   const pathHideTimerRef = useRef<number | null>(null);
+  const [pastedShot, setPastedShot] = useState<{
+    path: string;
+    width?: number;
+    height?: number;
+    previewUrl?: string;
+  } | null>(null);
+  const pastedShotTimerRef = useRef<number | null>(null);
+
+  const pasteFromClipboard = useCallback(async () => {
+    const term = termRef.current;
+    if (!term) return;
+    try {
+      const shot = await window.termdesk.saveClipboardImage();
+      if (shot.hasImage && shot.path) {
+        const token = `[Image: ${quotePathForTerminal(shot.path)}] `;
+        term.paste(token);
+        setPastedShot({
+          path: shot.path,
+          width: shot.width,
+          height: shot.height,
+          previewUrl: shot.previewUrl,
+        });
+        if (pastedShotTimerRef.current) window.clearTimeout(pastedShotTimerRef.current);
+        pastedShotTimerRef.current = window.setTimeout(() => setPastedShot(null), 3500);
+        return;
+      }
+    } catch {
+      // fall back to text paste
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) term.paste(text);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const pasteFromClipboardRef = useRef(pasteFromClipboard);
+  pasteFromClipboardRef.current = pasteFromClipboard;
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const themePreset = getTerminalTheme(themeId);
@@ -533,12 +572,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
       if (ev.ctrlKey && ev.key.toLowerCase() === 'v') {
         ev.preventDefault();
-        navigator.clipboard
-          .readText()
-          .then((text) => {
-            if (text) term.paste(text);
-          })
-          .catch(() => {});
+        pasteFromClipboardRef.current().catch(() => {});
         return false;
       }
 
@@ -682,6 +716,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       active = false;
       window.clearTimeout(fontSettleTimer);
       if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
+      if (pastedShotTimerRef.current) window.clearTimeout(pastedShotTimerRef.current);
       cancelAnimationFrame(caretRaf);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
       container.removeEventListener('contextmenu', onContextMenu);
@@ -1176,6 +1211,30 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         );
       })()}
 
+      {pastedShot && (
+        <button
+          className="pasted-shot-pill"
+          title={`Screenshot saved to ${pastedShot.path}\nClick to preview in a Vice tab`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenFileInTab?.(pastedShot.path, session.cwd);
+            setPastedShot(null);
+          }}
+        >
+          {pastedShot.previewUrl && (
+            <img src={pastedShot.previewUrl} alt="Pasted screenshot" className="pasted-shot-thumb" />
+          )}
+          <div className="pasted-shot-text">
+            <div className="pasted-shot-title">Screenshot attached</div>
+            <div className="pasted-shot-sub">
+              {pastedShot.width && pastedShot.height
+                ? `${pastedShot.width} × ${pastedShot.height} · Click to preview`
+                : 'Saved to temp · Click to preview'}
+            </div>
+          </div>
+        </button>
+      )}
+
       {scrolledUp && (
         <button
           className="jump-bottom-btn"
@@ -1251,18 +1310,13 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <button
             className="ctx-item"
             onClick={() => {
-              navigator.clipboard
-                .readText()
-                .then((text) => {
-                  if (text) termRef.current?.paste(text);
-                })
-                .catch(() => {});
+              pasteFromClipboard().catch(() => {});
               setContextMenu(null);
               termRef.current?.focus();
             }}
           >
             <span className="ctx-item-left">
-              <ClipboardPaste size={13} /> Paste
+              <ClipboardPaste size={13} /> Paste (Text / Image)
             </span>
             <span className="ctx-kbd">Ctrl+V</span>
           </button>
