@@ -638,7 +638,11 @@ export default function App() {
     ) => {
       setPendingRestore(null);
       const created = await window.termdesk.createSession(req);
-      setSessions((prev) => [...prev, created]);
+      setSessions((prev) =>
+        prev.some((s) => s.id === created.id)
+          ? prev.map((s) => (s.id === created.id ? { ...s, ...created } : s))
+          : [...prev, created]
+      );
       showSessionInDock(created.id, opts);
       return created;
     },
@@ -690,7 +694,15 @@ export default function App() {
         tool: 'agy',
         cwd,
       });
-      setSessions((prev) => [...prev, claudeSess, agySess]);
+      setSessions((prev) => {
+        const next = [...prev];
+        for (const item of [claudeSess, agySess]) {
+          const idx = next.findIndex((s) => s.id === item.id);
+          if (idx === -1) next.push(item);
+          else next[idx] = { ...next[idx], ...item };
+        }
+        return next;
+      });
       const dual = createDualDock(claudeSess.id, agySess.id);
       setDockTree(dual);
       setFocusedLeafId(dual.children[0].id);
