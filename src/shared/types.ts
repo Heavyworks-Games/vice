@@ -119,6 +119,46 @@ export interface PromptSnippet {
   tool: ToolKind | 'all';
 }
 
+export type RemoteTunnelMode = 'quick' | 'named' | 'lan';
+
+export interface RemoteAccessSettings {
+  port: number;
+  mode: RemoteTunnelMode;
+  namedTunnelToken: string;
+  namedPublicUrl: string;
+  authToken: string;
+  readOnly: boolean;
+  autoStart: boolean;
+}
+
+export interface RemoteDeviceInfo {
+  id: string;
+  userAgent: string;
+  ip: string;
+  connectedAt: number;
+  lastSeenAt: number;
+}
+
+export interface RemoteAccessStatus {
+  running: boolean;
+  starting: boolean;
+  mode: RemoteTunnelMode;
+  port: number;
+  localUrl: string;
+  lanUrl?: string;
+  publicUrl?: string;
+  pairingUrl?: string;
+  qrDataUrl?: string;
+  authToken?: string;
+  readOnly: boolean;
+  autoStart: boolean;
+  cloudflaredInstalled: boolean;
+  cloudflaredPath?: string;
+  devices: RemoteDeviceInfo[];
+  error?: string;
+  logs: string[];
+}
+
 export interface AppSettings {
   pinnedFolders: string[];
   profiles: ClaudeProfile[];
@@ -135,6 +175,7 @@ export interface AppSettings {
   claudeCommand: string;
   agyCommand: string;
   savedWorkspace?: SavedWorkspaceState;
+  remoteAccess?: RemoteAccessSettings;
 }
 
 export interface HistoryScanResult {
@@ -235,6 +276,16 @@ export interface TermDeskAPI {
   maximizeWindow: () => void;
   closeWindow: () => void;
   getPathForFile: (file: File) => string;
+
+  // Remote Access (Cloudflare Tunnel + Local HTTP/WS Bridge)
+  getRemoteStatus: () => Promise<RemoteAccessStatus>;
+  updateRemoteSettings: (patch: Partial<RemoteAccessSettings>) => Promise<RemoteAccessStatus>;
+  startRemoteAccess: () => Promise<RemoteAccessStatus>;
+  stopRemoteAccess: () => Promise<RemoteAccessStatus>;
+  rotateRemoteToken: () => Promise<RemoteAccessStatus>;
+  disconnectRemoteDevice: (deviceId?: string) => Promise<RemoteAccessStatus>;
+  installCloudflared: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  onRemoteStatus: (cb: (status: RemoteAccessStatus) => void) => () => void;
 
   // Events
   onSessionData: (

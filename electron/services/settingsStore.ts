@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { app } from 'electron';
-import type { AppSettings, ClaudeProfile, PromptSnippet } from '../../src/shared/types';
+import type {
+  AppSettings,
+  ClaudeProfile,
+  PromptSnippet,
+  RemoteAccessSettings,
+} from '../../src/shared/types';
 
 export const PROFILE_COLORS = [
   '#d49a6a', // warm sand
@@ -59,6 +64,18 @@ export function getManagedProfilesRoot(): string {
   return normalizeWinPath(path.join(os.homedir(), '.vice', 'claude-profiles'));
 }
 
+export function createDefaultRemoteSettings(): RemoteAccessSettings {
+  return {
+    port: 4789,
+    mode: 'quick',
+    namedTunnelToken: '',
+    namedPublicUrl: '',
+    authToken: crypto.randomBytes(32).toString('hex'),
+    readOnly: false,
+    autoStart: false,
+  };
+}
+
 function createDefaultSettings(): AppSettings {
   const defaultProfile: ClaudeProfile = {
     id: 'default',
@@ -84,6 +101,7 @@ function createDefaultSettings(): AppSettings {
     shellPath: process.env.PWSH_PATH || 'powershell.exe',
     claudeCommand: 'claude',
     agyCommand: 'agy',
+    remoteAccess: createDefaultRemoteSettings(),
   };
 }
 
@@ -195,6 +213,14 @@ export class SettingsStore {
               }))
             : defaults.profiles,
         snippets: Array.isArray(parsed.snippets) ? parsed.snippets : defaults.snippets,
+        remoteAccess: {
+          ...createDefaultRemoteSettings(),
+          ...(parsed.remoteAccess || {}),
+          authToken:
+            parsed.remoteAccess?.authToken && parsed.remoteAccess.authToken.length >= 24
+              ? parsed.remoteAccess.authToken
+              : defaults.remoteAccess!.authToken,
+        },
       };
 
       // Always guarantee default profile exists

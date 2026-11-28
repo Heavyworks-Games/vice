@@ -52,6 +52,21 @@ const api: TermDeskAPI = {
     }
   },
 
+  // Remote Access
+  getRemoteStatus: () => ipcRenderer.invoke('remote:status'),
+  updateRemoteSettings: (patch) => ipcRenderer.invoke('remote:updateSettings', patch),
+  startRemoteAccess: () => ipcRenderer.invoke('remote:start'),
+  stopRemoteAccess: () => ipcRenderer.invoke('remote:stop'),
+  rotateRemoteToken: () => ipcRenderer.invoke('remote:rotateToken'),
+  disconnectRemoteDevice: (deviceId) => ipcRenderer.invoke('remote:disconnectDevice', deviceId),
+  installCloudflared: () => ipcRenderer.invoke('remote:installCloudflared'),
+  onRemoteStatus: (cb) => {
+    const handler = (_e: Electron.IpcRendererEvent, status: Parameters<typeof cb>[0]) =>
+      cb(status);
+    ipcRenderer.on('remote:status', handler);
+    return () => ipcRenderer.removeListener('remote:status', handler);
+  },
+
   // Events
   onSessionData: (cb) => {
     const handler = (

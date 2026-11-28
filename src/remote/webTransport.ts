@@ -1,0 +1,288 @@
+import type { RemoteAccessStatus, TermDeskAPI, TerminalSession } from '../shared/types';
+
+export type RemoteConnState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+
+export interface RemoteClientState {
+  connState: RemoteConnState;
+  readOnly: boolean;
+  fitToPhone: boolean;
+  reconnectCount: number;
+}
+
+type StateListener = (state: RemoteClientState) => void;
+
+const clientState: RemoteClientState = {
+  connState: 'connecting',
+  readOnly: false,
+  fitToPhone: false,
+  reconnectCount: 0,
+};
+
+const stateListeners = new Set<StateListener>();
+let remoteFlag = false;
+
+function notifyState(): void {
+  const snap = { ...clientState };
+  for (const fn of stateListeners) fn(snap);
+}
+
+export function isRemoteBrowserMode(): boolean {
+  return remoteFlag;
+}
+
+export function getRemoteClientState(): RemoteClientState {
+  return { ...clientState };
+}
+
+export function setRemoteFitToPhone(enabled: boolean): void {
+  clientState.fitToPhone = enabled;
+  notifyState();
+}
+
+export function subscribeRemoteClientState(cb: StateListener): () => void {
+  stateListeners.add(cb);
+  cb({ ...clientState });
+  return () => {
+    stateListeners.delete(cb);
+  };
+}
+
+async function callRpc<T>(method: string, ...args: unknown[]): Promise<T> {
+  const res = await fetch('/api/rpc', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method, args }),
+  });
+  if (res.status === 401) {
+    window.location.reload();
+    throw new Error('Unauthorized');
+  }
+  const data = (await res.json()) as { ok: boolean; result?: T; error?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || `RPC ${method} failed (${res.status})`);
+  }
+  return data.result as T;
+}
+
+export function installRemoteBrowserTransport(): void {
+  if (typeof window.termdesk !== 'undefined') return;
+  remoteFlag = true;
+
+  const dataListeners = new Set<
+    (payload: { sessionId: string; data: string; seq: number }) => void
+  >();
+  const statusListeners = new Set<(session: TerminalSession) => void>();
+  const exitListeners = new Set<
+    (payload: { sessionId: string; exitCode: number; signal?: number }) => void
+  >();
+  const notifListeners = new Set<
+    (payload: { sessionId: string; kind: 'waiting' | 'done'; title: string; body: string }) => void
+  >();
+
+  let ws: WebSocket | null = null;
+  let reconnectTimer: number | null = null;
+  let pingTimer: number | null = null;
+  let backoffMs = 1000;
+  let everConnected = false;
+
+  const connectWs = () => {
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws`;
+
+    clientState.connState = everConnected ? 'reconnecting' : 'connecting';
+    notifyState();
+
+    try {
+      const socket = new WebSocket(wsUrl);
+      ws = socket;
+
+      socket.onopen = () => {
+        const wasReconnect = everConnected;
+        everConnected = true;
+        backoffMs = 1000;
+        clientState.connState = 'connected';
+        if (wasReconnect) clientState.reconnectCount += 1;
+        notifyState();
+
+        if (pingTimer) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
+      };
+
+      socket.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          if (msg.type === 'remote:meta') {
+            clientState.readOnly = Boolean(msg.readOnly);
+            notifyState();
+            return;
+          }
+          if (msg.type === 'pty:data') {
+            const payload = {
+              sessionId: String(msg.sessionId || ''),
+              data: String(msg.data || ''),
+              seq: Number(msg.seq || 0),
+            };
+            for (const fn of dataListeners) fn(payload);
+            return;
+          }
+          if (msg.type === 'pty:status' && msg.session) {
+            const sess = msg.session as TerminalSession;
+            for (const fn of statusListeners) fn(sess);
+            return;
+          }
+          if (msg.type === 'pty:exit' && msg.payload) {
+            const p = msg.payload as { sessionId: string; exitCode: number; signal?: number };
+            for (const fn of exitListeners) fn(p);
+            return;
+          }
+          if (msg.type === 'pty:notification' && msg.payload) {
+            const p = msg.payload as {
+              sessionId: string;
+              kind: 'waiting' | 'done';
+              title: string;
+              body: string;
+            };
+            for (const fn of notifListeners) fn(p);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      socket.onclose = (ev) => {
+        if (pingTimer) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (ws === socket) ws = null;
+
+        // 4001/4002 = explicitly revoked/kicked by host -> reload to login page
+        if (ev.code === 4001 || ev.code === 4002) {
+          window.location.reload();
+          return;
+        }
+
+        clientState.connState = everConnected ? 'reconnecting' : 'offline';
+        notifyState();
+        const delay = backoffMs;
+        backoffMs = Math.min(5000, Math.round(backoffMs * 1.5));
+        reconnectTimer = window.setTimeout(connectWs, delay);
+      };
+
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      clientState.connState = 'offline';
+      notifyState();
+      reconnectTimer = window.setTimeout(connectWs, 3000);
+    }
+  };
+
+  connectWs();
+
+  const emptyRemoteStatus: RemoteAccessStatus = {
+    running: false,
+    starting: false,
+    mode: 'quick',
+    port: 4789,
+    localUrl: '',
+    readOnly: false,
+    autoStart: false,
+    cloudflaredInstalled: false,
+    devices: [],
+    logs: [],
+  };
+
+  const api: TermDeskAPI = {
+    getSettings: () => callRpc('getSettings'),
+    updateSettings: (patch) => callRpc('updateSettings', patch),
+    addProfile: () => Promise.reject(new Error('Manage Claude profiles on PC')),
+    updateProfile: () => Promise.reject(new Error('Manage Claude profiles on PC')),
+    deleteProfile: () => Promise.reject(new Error('Manage Claude profiles on PC')),
+    syncProfileConfig: () => Promise.resolve({ ok: false, synced: [], errors: ['PC only'] }),
+    setActiveProfile: (id) => callRpc('setActiveProfile', id),
+
+    pickFolder: () => Promise.resolve(null),
+    pickFile: () => Promise.resolve(null),
+    pinFolder: () => callRpc('getSettings'),
+    unpinFolder: () => callRpc('getSettings'),
+    scanHistory: () => callRpc('scanHistory'),
+    openInExplorer: () => Promise.resolve(),
+    openLocalPath: () => Promise.resolve({ ok: false, error: 'Use Preview Tab on mobile' }),
+    inspectLocalFile: (targetPath, baseCwd) => callRpc('inspectLocalFile', targetPath, baseCwd),
+    openExternal: async (url) => {
+      if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
+    },
+    getGitStatus: (cwd, force) => callRpc('getGitStatus', cwd, force),
+    checkTools: () => callRpc('checkTools'),
+    saveTranscript: () => Promise.resolve({ saved: false }),
+
+    createSession: (req) => callRpc('createSession', req),
+    listSessions: () => callRpc('listSessions'),
+    writeSession: (sessionId, data) => {
+      if (clientState.readOnly) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'pty:write', sessionId, data }));
+      }
+    },
+    resizeSession: (sessionId, cols, rows) => {
+      if (clientState.readOnly || !clientState.fitToPhone) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'pty:resize', sessionId, cols, rows, force: true }));
+      }
+    },
+    renameSession: (sessionId, title) => callRpc('renameSession', sessionId, title),
+    killSession: (sessionId) => callRpc('killSession', sessionId),
+    restartSession: (sessionId) => callRpc('restartSession', sessionId),
+    getSessionBuffer: (sessionId) => callRpc('getSessionBuffer', sessionId),
+    getCleanTranscript: (sessionId) => callRpc('getCleanTranscript', sessionId),
+
+    minimizeWindow: () => {},
+    maximizeWindow: () => {},
+    closeWindow: () => {},
+    getPathForFile: () => '',
+
+    getRemoteStatus: () => Promise.resolve(emptyRemoteStatus),
+    updateRemoteSettings: () => Promise.resolve(emptyRemoteStatus),
+    startRemoteAccess: () => Promise.resolve(emptyRemoteStatus),
+    stopRemoteAccess: () => Promise.resolve(emptyRemoteStatus),
+    rotateRemoteToken: () => Promise.resolve(emptyRemoteStatus),
+    disconnectRemoteDevice: () => Promise.resolve(emptyRemoteStatus),
+    installCloudflared: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    onRemoteStatus: () => () => {},
+
+    onSessionData: (cb) => {
+      dataListeners.add(cb);
+      return () => dataListeners.delete(cb);
+    },
+    onSessionStatus: (cb) => {
+      statusListeners.add(cb);
+      return () => statusListeners.delete(cb);
+    },
+    onSessionExit: (cb) => {
+      exitListeners.add(cb);
+      return () => exitListeners.delete(cb);
+    },
+    onSessionNotification: (cb) => {
+      notifListeners.add(cb);
+      return () => notifListeners.delete(cb);
+    },
+    onOpenFolder: () => () => {},
+  };
+
+  window.termdesk = api;
+}

@@ -85,10 +85,19 @@ try {
   $pkgInfo = Get-Content (Join-Path $SourceDir 'package.json') -Raw | ConvertFrom-Json
   $AppVersion = if ($pkgInfo.version) { [string]$pkgInfo.version } else { '0.1.0' }
 
-  if (-not (Test-Path (Join-Path $SourceDir 'node_modules\electron\dist\electron.exe'))) {
+  $LockFile = Join-Path $SourceDir 'package-lock.json'
+  $HashMarker = Join-Path $SourceDir 'node_modules\.vice-deps-hash'
+  $ExpectedHash = if (Test-Path $LockFile) { (Get-FileHash $LockFile -Algorithm SHA256).Hash } else { '' }
+  $CurrentHash = if (Test-Path $HashMarker) { (Get-Content $HashMarker -Raw).Trim() } else { '' }
+  $NeedsInstall = (-not (Test-Path (Join-Path $SourceDir 'node_modules\electron\dist\electron.exe'))) -or ($ExpectedHash -and ($CurrentHash -ne $ExpectedHash))
+
+  if ($NeedsInstall) {
     Write-Step "Installing dependencies (npm install)..."
     npm install
     if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+    if ($ExpectedHash) {
+      Set-Content -Path $HashMarker -Value $ExpectedHash -Encoding ASCII
+    }
   }
 
   Write-Step "Packaging Vice (Vice.exe + custom icon)..."

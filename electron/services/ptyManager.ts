@@ -377,6 +377,7 @@ export class PtyManager extends EventEmitter {
       this.emit('exit', { sessionId: id, exitCode, signal });
     });
 
+    this.emit('status', { ...meta });
     return { ...meta };
   }
 

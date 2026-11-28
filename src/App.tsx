@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Settings,
+  Smartphone,
   Square,
   Terminal,
   X,
@@ -34,6 +35,7 @@ import type {
   GitFolderStatus,
   HistoryItem,
   PreviewTab,
+  RemoteAccessStatus,
   SavedWorkspaceState,
   TerminalSession,
   ToolAvailability,
@@ -62,11 +64,13 @@ import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { DockLayout } from './components/DockLayout';
 import { AccountsModal } from './components/AccountsModal';
 import { SettingsModal } from './components/SettingsModal';
+import { RemoteAccessModal } from './components/RemoteAccessModal';
 import { CommandPalette } from './components/CommandPalette';
 import { NewTabModal } from './components/NewTabModal';
 import { ViceLogo } from './components/ViceLogo';
 import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
 import { getTerminalTheme } from './shared/themes';
+import { isRemoteBrowserMode } from './remote/webTransport';
 
 interface ToastItem {
   id: string;
@@ -99,9 +103,12 @@ export default function App() {
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [accountsModalOpen, setAccountsModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [remoteModalOpen, setRemoteModalOpen] = useState(false);
+  const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
   const [newTabModalOpen, setNewTabModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const isRemoteBrowser = isRemoteBrowserMode();
 
   // Inline tab renaming
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
@@ -161,6 +168,16 @@ export default function App() {
     setSettings(fresh);
     return fresh;
   }, []);
+
+  const refreshRemoteStatus = useCallback(async () => {
+    if (isRemoteBrowser) return;
+    try {
+      const st = await window.termdesk.getRemoteStatus();
+      setRemoteStatus(st);
+    } catch {
+      // ignore
+    }
+  }, [isRemoteBrowser]);
 
   const refreshHistory = useCallback(async () => {
     setIsScanning(true);
@@ -286,8 +303,9 @@ export default function App() {
       }
       bootstrappedRef.current = true;
       refreshHistory();
+      refreshRemoteStatus();
     });
-  }, [refreshHistory, restoreWorkspaceState]);
+  }, [refreshHistory, refreshRemoteStatus, restoreWorkspaceState]);
 
   // Debounced persistence of workspace & open sessions
   useEffect(() => {
@@ -326,12 +344,19 @@ export default function App() {
     restoringWorkspace,
   ]);
 
-  // Subscribe to live PTY events
+  // Subscribe to live PTY & Remote Access events
   useEffect(() => {
     const unsubStatus = window.termdesk.onSessionStatus((updated) => {
-      setSessions((prev) =>
-        prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s))
-      );
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === updated.id);
+        return exists
+          ? prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s))
+          : [...prev, updated];
+      });
+    });
+
+    const unsubRemote = window.termdesk.onRemoteStatus((st) => {
+      setRemoteStatus(st);
     });
 
     const unsubExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
@@ -368,6 +393,7 @@ export default function App() {
 
     return () => {
       unsubStatus();
+      unsubRemote();
       unsubExit();
       unsubNotif();
       unsubOpenFolder();
@@ -1185,6 +1211,43 @@ export default function App() {
             {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
           </button>
 
+          {/* Prominent Remote Access Button (Mobile & Cloudflare Tunnel) */}
+          {!isRemoteBrowser && (
+            <button
+              className={`remote-access-btn ${
+                remoteStatus?.running ? 'live' : remoteStatus?.starting ? 'starting' : ''
+              }`}
+              onClick={() => {
+                refreshSettings().catch(() => {});
+                refreshRemoteStatus().catch(() => {});
+                setRemoteModalOpen(true);
+              }}
+              title={
+                remoteStatus?.running
+                  ? `Remote Access Live (${remoteStatus.devices.length} connected) — Click for QR & settings`
+                  : 'Remote Access — Control Vice from your phone via Cloudflare Tunnel'
+              }
+            >
+              <span
+                className={`remote-btn-dot ${
+                  remoteStatus?.running ? 'live' : remoteStatus?.starting ? 'starting' : ''
+                }`}
+              />
+              <Smartphone size={13} />
+              <span>
+                {remoteStatus?.running
+                  ? `Remote · ${
+                      remoteStatus.devices.length > 0
+                        ? `${remoteStatus.devices.length} online`
+                        : 'Live'
+                    }`
+                  : remoteStatus?.starting
+                    ? 'Starting...'
+                    : 'Remote Access'}
+              </span>
+            </button>
+          )}
+
           {/* Claude Multi-Account Quick Switcher */}
           {settings && (
             <div className="account-switcher" ref={accountMenuRef}>
@@ -1968,6 +2031,19 @@ export default function App() {
           onSave={async (patch) => {
             const updated = await window.termdesk.updateSettings(patch);
             setSettings(updated);
+          }}
+        />
+      )}
+
+      {remoteModalOpen && remoteStatus && (
+        <RemoteAccessModal
+          status={remoteStatus}
+          namedTunnelToken={settings?.remoteAccess?.namedTunnelToken || ''}
+          namedPublicUrl={settings?.remoteAccess?.namedPublicUrl || ''}
+          onClose={() => setRemoteModalOpen(false)}
+          onRefreshStatus={async () => {
+            await refreshRemoteStatus();
+            await refreshSettings();
           }}
         />
       )}

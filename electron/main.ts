@@ -19,13 +19,19 @@ import {
 import { SettingsStore } from './services/settingsStore';
 import { scanAllHistory } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
+import { RemoteBridge } from './services/remoteBridge';
 import { getGitStatus } from './services/gitService';
 import {
   classifyFileKind,
   getFileExtension,
   parsePathAndLine,
 } from '../src/shared/filePreview';
-import type { AppSettings, CreateSessionRequest, FileInspectResult } from '../src/shared/types';
+import type {
+  AppSettings,
+  CreateSessionRequest,
+  FileInspectResult,
+  RemoteAccessSettings,
+} from '../src/shared/types';
 
 // Register custom local-media protocol before app.ready for fast, range-capable preview tabs
 protocol.registerSchemesAsPrivileged([
@@ -52,6 +58,7 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let settingsStore: SettingsStore;
 let ptyManager: PtyManager;
+let remoteBridge: RemoteBridge;
 let pendingLaunchFolder: string | null = null;
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL || process.argv.includes('--dev'));
@@ -510,6 +517,22 @@ function registerIpc(): void {
     }
   });
 
+  // Remote Access (Cloudflare Tunnel + Local HTTP/WS Bridge)
+  ipcMain.handle('remote:status', () => remoteBridge.getStatus());
+  ipcMain.handle('remote:updateSettings', (_e, patch: Partial<RemoteAccessSettings>) =>
+    remoteBridge.updateSettings(patch)
+  );
+  ipcMain.handle('remote:start', () => remoteBridge.start());
+  ipcMain.handle('remote:stop', () => remoteBridge.stop());
+  ipcMain.handle('remote:rotateToken', () => remoteBridge.rotateToken());
+  ipcMain.handle('remote:disconnectDevice', (_e, deviceId?: string) =>
+    remoteBridge.disconnectDevice(deviceId)
+  );
+  ipcMain.handle('remote:installCloudflared', () => remoteBridge.installCloudflared());
+  remoteBridge.on('status', (status) => {
+    sendToRenderer('remote:status', status);
+  });
+
   // Forward PTY events to renderer
   ptyManager.on('data', (payload) => {
     sendToRenderer('pty:data', payload);
@@ -572,6 +595,7 @@ app.whenReady().then(() => {
 
   settingsStore = new SettingsStore();
   ptyManager = new PtyManager(settingsStore);
+  remoteBridge = new RemoteBridge(settingsStore, ptyManager);
   pendingLaunchFolder = extractFolderArg(process.argv);
   if (pendingLaunchFolder) {
     settingsStore.pinFolder(pendingLaunchFolder);
@@ -579,6 +603,10 @@ app.whenReady().then(() => {
   registerIpc();
   createTray();
   createWindow();
+
+  if (settingsStore.get().remoteAccess?.autoStart) {
+    remoteBridge.start().catch(() => {});
+  }
   if (pendingLaunchFolder) {
     mainWindow?.webContents.once('did-finish-load', () => {
       if (pendingLaunchFolder) {
@@ -598,6 +626,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  remoteBridge?.stop().catch(() => {});
   ptyManager?.killAll();
   if (tray) {
     tray.destroy();
