@@ -63,18 +63,24 @@ if (-not $SourceDir) {
   if (Test-Path (Join-Path $SrcCacheDir '.git')) {
     Push-Location $SrcCacheDir
     try {
-      git fetch origin $Branch
-      git checkout $Branch
-      git pull --ff-only origin $Branch
+      git fetch --depth 1 origin $Branch
+      if ($LASTEXITCODE -ne 0) { throw "git fetch failed." }
+      git checkout -B $Branch FETCH_HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git checkout failed." }
+      git reset --hard FETCH_HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git reset failed." }
     } finally {
       Pop-Location
     }
   } else {
     if (Test-Path $SrcCacheDir) { Remove-Item -Recurse -Force $SrcCacheDir }
     git clone --depth 1 --branch $Branch $RepoUrl $SrcCacheDir
+    if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
   }
   $SourceDir = $SrcCacheDir
-  Write-Ok "Source ready: $SourceDir"
+  $HeadSha = ''
+  try { $HeadSha = (git -C $SourceDir rev-parse --short HEAD).Trim() } catch {}
+  Write-Ok "Source ready: $SourceDir ($HeadSha)"
 } else {
   Write-Ok "Using local repository: $SourceDir"
 }
