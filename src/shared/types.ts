@@ -1,3 +1,7 @@
+import type { PreviewFileKind } from './filePreview';
+
+export type { PreviewFileKind };
+
 export type ToolKind = 'claude' | 'agy' | 'shell';
 
 export type SessionStatus = 'starting' | 'running' | 'idle' | 'waiting' | 'exited';
@@ -155,6 +159,30 @@ export interface SessionBufferSnapshot {
   seq: number;
 }
 
+export interface FileInspectResult {
+  ok: boolean;
+  error?: string;
+  path: string;
+  name: string;
+  ext: string;
+  kind: PreviewFileKind;
+  size: number;
+  mtimeMs: number;
+  line?: number;
+  mediaUrl?: string;
+  textContent?: string;
+  truncated?: boolean;
+}
+
+export interface PreviewTab {
+  id: string;
+  path: string;
+  name: string;
+  kind: PreviewFileKind;
+  line?: number;
+  reloadNonce: number;
+}
+
 export interface TermDeskAPI {
   // Settings & Profiles
   getSettings: () => Promise<AppSettings>;
@@ -175,11 +203,17 @@ export interface TermDeskAPI {
 
   // Workspaces, Git & History
   pickFolder: () => Promise<string | null>;
+  pickFile: () => Promise<string | null>;
   pinFolder: (folderPath: string) => Promise<AppSettings>;
   unpinFolder: (folderPath: string) => Promise<AppSettings>;
   scanHistory: () => Promise<HistoryScanResult>;
   openInExplorer: (folderPath: string) => Promise<void>;
-  openLocalPath: (targetPath: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  openLocalPath: (
+    targetPath: string,
+    reveal?: boolean,
+    baseCwd?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  inspectLocalFile: (targetPath: string, baseCwd?: string) => Promise<FileInspectResult>;
   openExternal: (url: string) => Promise<void>;
   getGitStatus: (cwd: string, force?: boolean) => Promise<GitFolderStatus>;
   checkTools: () => Promise<ToolAvailability>;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import {
   app,
@@ -8,7 +9,9 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   Notification,
+  protocol,
   screen,
   shell,
   Tray,
@@ -17,7 +20,26 @@ import { SettingsStore } from './services/settingsStore';
 import { scanAllHistory } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
 import { getGitStatus } from './services/gitService';
-import type { AppSettings, CreateSessionRequest } from '../src/shared/types';
+import {
+  classifyFileKind,
+  getFileExtension,
+  parsePathAndLine,
+} from '../src/shared/filePreview';
+import type { AppSettings, CreateSessionRequest, FileInspectResult } from '../src/shared/types';
+
+// Register custom local-media protocol before app.ready for fast, range-capable preview tabs
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'vice-file',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: true,
+    },
+  },
+]);
 
 // Ensure Windows taskbar, shortcuts, and notifications brand as Vice (never default Electron)
 app.setName('Vice');
@@ -261,14 +283,19 @@ function createWindow(): void {
   });
 }
 
-function cleanLocalPathTarget(raw: string): string {
-  let cleaned = (raw || '').trim().replace(/^["']|["']$/g, '').trim();
-  // Strip trailing :line or :line:col suffix (e.g., Foo.cs:42:10)
-  cleaned = cleaned.replace(/:\d+(?::\d+)?$/, '');
-  // Strip trailing punctuation like .,;)]
-  cleaned = cleaned.replace(/[.,;)\]]+$/, '');
-  return cleaned;
+function resolveLocalPathTarget(raw: string, baseCwd?: string): { cleanPath: string; line?: number } {
+  const { cleanPath, line } = parsePathAndLine(raw);
+  if (!cleanPath) return { cleanPath: '', line };
+  if (path.isAbsolute(cleanPath)) {
+    return { cleanPath: path.normalize(cleanPath), line };
+  }
+  if (baseCwd && path.isAbsolute(baseCwd)) {
+    return { cleanPath: path.resolve(baseCwd, cleanPath), line };
+  }
+  return { cleanPath, line };
 }
+
+const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB cap for snappy in-app rendering
 
 function registerIpc(): void {
   // Settings & Profiles
@@ -305,6 +332,28 @@ function registerIpc(): void {
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths[0];
   });
+  ipcMain.handle('workspace:pickFile', async () => {
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      title: 'Open File in Vice Tab',
+      filters: [
+        {
+          name: 'Visual & Media Files',
+          extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'mp4', 'webm', 'mov', 'mp3', 'wav', 'pdf'],
+        },
+        {
+          name: 'Code & Text Files',
+          extensions: ['md', 'txt', 'log', 'json', 'ts', 'tsx', 'js', 'jsx', 'cs', 'py', 'rs', 'go', 'html', 'css', 'yaml', 'yml', 'xml', 'sql'],
+        },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
   ipcMain.handle('workspace:pinFolder', (_e, folderPath: string) => settingsStore.pinFolder(folderPath));
   ipcMain.handle('workspace:unpinFolder', (_e, folderPath: string) =>
     settingsStore.unpinFolder(folderPath)
@@ -312,22 +361,93 @@ function registerIpc(): void {
   ipcMain.handle('workspace:openInExplorer', async (_e, folderPath: string) => {
     if (folderPath) await shell.openPath(folderPath);
   });
-  ipcMain.handle('workspace:openLocalPath', async (_e, targetPath: string, reveal?: boolean) => {
-    const cleaned = cleanLocalPathTarget(targetPath);
-    if (!cleaned || !fs.existsSync(cleaned)) {
-      return { ok: false, error: `Path not found: ${cleaned}` };
-    }
-    try {
-      if (reveal) {
-        shell.showItemInFolder(cleaned);
-        return { ok: true };
+  ipcMain.handle(
+    'workspace:openLocalPath',
+    async (_e, targetPath: string, reveal?: boolean, baseCwd?: string) => {
+      const { cleanPath: cleaned } = resolveLocalPathTarget(targetPath, baseCwd);
+      if (!cleaned || !fs.existsSync(cleaned)) {
+        return { ok: false, error: `Path not found: ${cleaned}` };
       }
-      const errMsg = await shell.openPath(cleaned);
-      return errMsg ? { ok: false, error: errMsg } : { ok: true };
-    } catch (err) {
-      return { ok: false, error: (err as Error).message };
+      try {
+        if (reveal) {
+          shell.showItemInFolder(cleaned);
+          return { ok: true };
+        }
+        const errMsg = await shell.openPath(cleaned);
+        return errMsg ? { ok: false, error: errMsg } : { ok: true };
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
     }
-  });
+  );
+  ipcMain.handle(
+    'workspace:inspectFile',
+    async (_e, targetPath: string, baseCwd?: string): Promise<FileInspectResult> => {
+      const { cleanPath, line } = resolveLocalPathTarget(targetPath, baseCwd);
+      if (!cleanPath || !fs.existsSync(cleanPath)) {
+        return {
+          ok: false,
+          error: `File not found: ${cleanPath || targetPath}`,
+          path: cleanPath || targetPath,
+          name: path.basename(cleanPath || targetPath),
+          ext: getFileExtension(cleanPath || targetPath),
+          kind: 'unsupported',
+          size: 0,
+          mtimeMs: 0,
+          line,
+        };
+      }
+      try {
+        const stat = fs.statSync(cleanPath);
+        const name = path.basename(cleanPath);
+        const ext = getFileExtension(cleanPath);
+        const kind = classifyFileKind(cleanPath, stat.isDirectory());
+
+        const base: FileInspectResult = {
+          ok: true,
+          path: cleanPath,
+          name,
+          ext,
+          kind,
+          size: stat.size,
+          mtimeMs: stat.mtimeMs,
+          line,
+        };
+
+        if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'pdf') {
+          base.mediaUrl = `vice-file://local/${encodeURIComponent(name)}?path=${encodeURIComponent(cleanPath)}&v=${Math.round(stat.mtimeMs)}`;
+        } else if (kind === 'markdown' || kind === 'code' || kind === 'text') {
+          if (stat.size <= MAX_TEXT_PREVIEW_BYTES) {
+            base.textContent = fs.readFileSync(cleanPath, 'utf8');
+            base.truncated = false;
+          } else {
+            const fd = fs.openSync(cleanPath, 'r');
+            try {
+              const buf = Buffer.alloc(MAX_TEXT_PREVIEW_BYTES);
+              const bytesRead = fs.readSync(fd, buf, 0, MAX_TEXT_PREVIEW_BYTES, 0);
+              base.textContent = buf.subarray(0, bytesRead).toString('utf8');
+              base.truncated = true;
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+        }
+        return base;
+      } catch (err) {
+        return {
+          ok: false,
+          error: (err as Error).message,
+          path: cleanPath,
+          name: path.basename(cleanPath),
+          ext: getFileExtension(cleanPath),
+          kind: 'unsupported',
+          size: 0,
+          mtimeMs: 0,
+          line,
+        };
+      }
+    }
+  );
   ipcMain.handle('workspace:openExternal', async (_e, url: string) => {
     if (typeof url === 'string' && /^(https?:\/\/|mailto:)/i.test(url.trim())) {
       await shell.openExternal(url.trim());
@@ -436,6 +556,20 @@ function registerIpc(): void {
 
 // Multi-instance enabled: launching `vice` again spawns an independent window!
 app.whenReady().then(() => {
+  protocol.handle('vice-file', (request) => {
+    try {
+      const u = new URL(request.url);
+      const rawPath = u.searchParams.get('path') || '';
+      if (!rawPath || !path.isAbsolute(rawPath) || !fs.existsSync(rawPath)) {
+        return new Response('File not found', { status: 404 });
+      }
+      const fileUrl = pathToFileURL(rawPath).toString();
+      return net.fetch(fileUrl, { headers: request.headers });
+    } catch {
+      return new Response('Invalid file request', { status: 400 });
+    }
+  });
+
   settingsStore = new SettingsStore();
   ptyManager = new PtyManager(settingsStore);
   pendingLaunchFolder = extractFolderArg(process.argv);

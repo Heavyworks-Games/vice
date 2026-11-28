@@ -13,6 +13,7 @@ import {
   Download,
   Eraser,
   ExternalLink,
+  Eye,
   FolderOpen,
   GitBranch,
   GripVertical,
@@ -33,6 +34,7 @@ import type {
   TerminalThemeId,
 } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
+import { isPathPreviewableByName } from '../shared/filePreview';
 import { getTerminalTheme } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
 
@@ -54,6 +56,7 @@ interface TerminalPaneProps {
   onToggleZoom: () => void;
   onAdjustFontSize: (delta: number | 'reset') => void;
   onDockDrop: (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => void;
+  onOpenFileInTab?: (rawPath: string, baseCwd?: string) => void;
 }
 
 function quotePathForTerminal(filePath: string): string {
@@ -74,7 +77,7 @@ function shortFolderLabel(cwd: string): string {
 function isAppLevelShortcut(ev: KeyboardEvent): boolean {
   const key = ev.key.toLowerCase();
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
-    if (key === 'k' || key === 'b' || key === 't') return true;
+    if (key === 'k' || key === 'b' || key === 't' || key === 'o') return true;
     if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b')) return true;
     if (key === 'tab') return true;
     if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
@@ -137,8 +140,8 @@ function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
     results.push({ startIndex: s, endIndex: end, text: trimmed });
   };
 
-  // 1) Quoted paths (preserves spaces inside quotes cleanly)
-  const quotedRe = /["']([A-Za-z]:\\[^"'\r\n<>|*?\t]{2,})["']/g;
+  // 1) Quoted paths (preserves spaces inside quotes cleanly, supports both \ and /)
+  const quotedRe = /["']([A-Za-z]:[\\/][^"'\r\n<>|*?\t]{2,})["']/g;
   let m: RegExpExecArray | null;
   while ((m = quotedRe.exec(lineText)) !== null) {
     const inner = m[1].trim();
@@ -146,17 +149,17 @@ function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
     addMatch(m.index + innerOffset, m.index + innerOffset + inner.length, inner);
   }
 
-  // 2) Unquoted paths ending in a file extension (supports spaces inside folder names like E:\Unity Projects\...\App.exe)
+  // 2) Unquoted paths ending in a file extension (supports spaces inside folder names & \ or /)
   const extPathRe =
-    /(?:^|[\s([{'"])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?)/g;
+    /(?:^|[\s([{'"])([A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?)/g;
   while ((m = extPathRe.exec(lineText)) !== null) {
     const candidate = m[1].trim();
     const offset = m.index + m[0].indexOf(candidate);
     addMatch(offset, offset + candidate.length, candidate);
   }
 
-  // 3) Unquoted spaceless folder/file paths (e.g. C:\Users\name\project)
-  const plainRe = /([A-Za-z]:\\[^\s"'`<>|*?()[\]{}]+)/g;
+  // 3) Unquoted spaceless folder/file paths (e.g. C:\Users\name\project or E:/Projects/foo.png)
+  const plainRe = /([A-Za-z]:[\\/][^\s"'`<>|*?()[\]{}]+)/g;
   while ((m = plainRe.exec(lineText)) !== null) {
     addMatch(m.index, m.index + m[1].length, m[1]);
   }
@@ -193,6 +196,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onToggleZoom,
   onAdjustFontSize,
   onDockDrop,
+  onOpenFileInTab,
 }) => {
   const paneRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -207,6 +211,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const focusedRef = useRef(focused);
   const statusRef = useRef(session.status);
   const adjustFontRef = useRef(onAdjustFontSize);
+  const openFileInTabRef = useRef(onOpenFileInTab);
+  const sessionCwdRef = useRef(session.cwd);
   const prevCaretPosRef = useRef<{ x: number; y: number; initialized: boolean }>({
     x: 0,
     y: 0,
@@ -218,6 +224,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   focusedRef.current = focused;
   statusRef.current = session.status;
   adjustFontRef.current = onAdjustFontSize;
+  openFileInTabRef.current = onOpenFileInTab;
+  sessionCwdRef.current = session.cwd;
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -465,14 +473,18 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             activate: (event, uri) => {
               if (term.hasSelection()) return;
               event.preventDefault();
-              window.termdesk.openLocalPath(uri, false).catch(() => {});
+              if (isPathPreviewableByName(uri) && openFileInTabRef.current) {
+                openFileInTabRef.current(uri, sessionCwdRef.current);
+              } else {
+                window.termdesk.openLocalPath(uri, false, sessionCwdRef.current).catch(() => {});
+              }
             },
             hover: (event, uri) => {
               if (pathHideTimerRef.current) {
                 window.clearTimeout(pathHideTimerRef.current);
                 pathHideTimerRef.current = null;
               }
-              const pillW = 220;
+              const pillW = isPathPreviewableByName(uri) ? 292 : 224;
               const x = Math.max(10, Math.min(event.clientX - 40, window.innerWidth - pillW - 12));
               const y = Math.max(46, event.clientY - 40);
               setHoveredPath({ path: uri, x, y });
@@ -1062,55 +1074,70 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       </div>
 
-      {/* Floating 1-click Open / Reveal / Copy pill for hovered Windows file paths */}
-      {hoveredPath && (
-        <div
-          className="path-hover-pill"
-          style={{ left: hoveredPath.x, top: hoveredPath.y }}
-          onMouseEnter={() => {
-            if (pathHideTimerRef.current) {
-              window.clearTimeout(pathHideTimerRef.current);
-              pathHideTimerRef.current = null;
-            }
-          }}
-          onMouseLeave={() => {
-            if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
-            pathHideTimerRef.current = window.setTimeout(() => setHoveredPath(null), 160);
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <button
-            className="path-pill-btn primary"
-            title={`Open ${hoveredPath.path}`}
-            onClick={() => {
-              window.termdesk.openLocalPath(hoveredPath.path, false).catch(() => {});
-              setHoveredPath(null);
+      {/* Floating 1-click Tab / Open / Reveal / Copy pill for hovered local file paths */}
+      {hoveredPath && (() => {
+        const canPreview = isPathPreviewableByName(hoveredPath.path) && Boolean(onOpenFileInTab);
+        return (
+          <div
+            className="path-hover-pill"
+            style={{ left: hoveredPath.x, top: hoveredPath.y }}
+            onMouseEnter={() => {
+              if (pathHideTimerRef.current) {
+                window.clearTimeout(pathHideTimerRef.current);
+                pathHideTimerRef.current = null;
+              }
             }}
-          >
-            <ExternalLink size={12} /> Open
-          </button>
-          <button
-            className="path-pill-btn"
-            title="Show in Explorer"
-            onClick={() => {
-              window.termdesk.openLocalPath(hoveredPath.path, true).catch(() => {});
-              setHoveredPath(null);
+            onMouseLeave={() => {
+              if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
+              pathHideTimerRef.current = window.setTimeout(() => setHoveredPath(null), 160);
             }}
+            onMouseDown={(e) => e.stopPropagation()}
           >
-            <FolderOpen size={12} /> Reveal
-          </button>
-          <button
-            className="path-pill-btn"
-            title="Copy path"
-            onClick={() => {
-              navigator.clipboard.writeText(hoveredPath.path).catch(() => {});
-              setHoveredPath(null);
-            }}
-          >
-            <Copy size={11} />
-          </button>
-        </div>
-      )}
+            {canPreview && (
+              <button
+                className="path-pill-btn primary"
+                title={`Preview inside a Vice tab: ${hoveredPath.path}`}
+                onClick={() => {
+                  onOpenFileInTab?.(hoveredPath.path, session.cwd);
+                  setHoveredPath(null);
+                }}
+              >
+                <Eye size={12} /> Tab
+              </button>
+            )}
+            <button
+              className={`path-pill-btn ${!canPreview ? 'primary' : ''}`}
+              title={`Open directly with default OS app: ${hoveredPath.path}`}
+              onClick={() => {
+                window.termdesk.openLocalPath(hoveredPath.path, false, session.cwd).catch(() => {});
+                setHoveredPath(null);
+              }}
+            >
+              <ExternalLink size={12} /> Open
+            </button>
+            <button
+              className="path-pill-btn"
+              title="Show in Explorer"
+              onClick={() => {
+                window.termdesk.openLocalPath(hoveredPath.path, true, session.cwd).catch(() => {});
+                setHoveredPath(null);
+              }}
+            >
+              <FolderOpen size={12} /> Reveal
+            </button>
+            <button
+              className="path-pill-btn"
+              title="Copy path"
+              onClick={() => {
+                navigator.clipboard.writeText(hoveredPath.path).catch(() => {});
+                setHoveredPath(null);
+              }}
+            >
+              <Copy size={11} />
+            </button>
+          </div>
+        );
+      })()}
 
       {scrolledUp && (
         <button

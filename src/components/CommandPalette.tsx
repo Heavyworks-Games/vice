@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  Eye,
   Folder,
   History,
   KeyRound,
@@ -44,6 +45,7 @@ interface CommandPaletteProps {
   onLaunchNew: (tool: 'claude' | 'agy' | 'shell', cwd: string, profileId?: string) => void;
   onLaunchDual: (cwd: string) => void;
   onOpenNewTab: () => void;
+  onOpenFileInTab: () => void;
   onToggleBroadcast: () => void;
   onToggleZoom: () => void;
   onOpenAccounts: () => void;
@@ -65,6 +67,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onLaunchNew,
   onLaunchDual,
   onOpenNewTab,
+  onOpenFileInTab,
   onToggleBroadcast,
   onToggleZoom,
   onOpenAccounts,
@@ -152,6 +155,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         sublabel: 'Ctrl+T',
         icon: <Plus size={14} color="var(--accent-primary)" />,
         run: onOpenNewTab,
+      },
+      {
+        id: 'open-file-preview',
+        group: 'Actions',
+        label: 'Open File in Preview Tab...',
+        sublabel: 'Ctrl+O — Preview images, PDFs, code, markdown, video inside Vice',
+        icon: <Eye size={14} color="var(--accent-primary)" />,
+        run: onOpenFileInTab,
       },
       {
         id: 'toggle-broadcast',

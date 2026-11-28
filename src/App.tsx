@@ -3,7 +3,9 @@ import {
   BellRing,
   ChevronDown,
   Columns2,
+  ExternalLink,
   EyeOff,
+  FolderOpen,
   FolderPlus,
   GitBranch,
   History,
@@ -31,6 +33,7 @@ import type {
   CreateSessionRequest,
   GitFolderStatus,
   HistoryItem,
+  PreviewTab,
   SavedWorkspaceState,
   TerminalSession,
   ToolAvailability,
@@ -55,6 +58,7 @@ import {
 } from './shared/dockTree';
 import { Sidebar } from './components/Sidebar';
 import { TerminalPane } from './components/TerminalPane';
+import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { DockLayout } from './components/DockLayout';
 import { AccountsModal } from './components/AccountsModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -82,7 +86,9 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
 
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
+  const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
+  const previewSeqRef = useRef(0);
   const [focusedLeafId, setFocusedLeafId] = useState<string>('');
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
@@ -139,11 +145,13 @@ export default function App() {
 
   // Latest refs for clean, pure state transitions
   const sessionsRef = useRef(sessions);
+  const previewTabsRef = useRef(previewTabs);
   const dockTreeRef = useRef(dockTree);
   const focusedLeafIdRef = useRef(activeLeaf?.id || '');
   const focusedSessionIdRef = useRef(focusedSessionId);
 
   sessionsRef.current = sessions;
+  previewTabsRef.current = previewTabs;
   dockTreeRef.current = dockTree;
   focusedLeafIdRef.current = activeLeaf?.id || '';
   focusedSessionIdRef.current = focusedSessionId;
@@ -498,6 +506,105 @@ export default function App() {
     setZoomedLeafId(null);
   }, []);
 
+  // Open a local file (image, video, audio, PDF, markdown, code, text) inside a Vice dockable Preview Tab
+  const handleOpenFileInTab = useCallback(
+    async (rawPath: string, baseCwd?: string) => {
+      const inspected = await window.termdesk.inspectLocalFile(rawPath, baseCwd);
+      if (!inspected.ok) {
+        const toastId = `preview-err-${Date.now()}`;
+        setToasts((prev) => [
+          ...prev.slice(-2),
+          {
+            id: toastId,
+            sessionId: '',
+            kind: 'waiting',
+            title: 'Could not open file',
+            body: inspected.error || rawPath,
+          },
+        ]);
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => t.id !== toastId));
+        }, 4200);
+        return;
+      }
+
+      if (inspected.kind === 'folder' || inspected.kind === 'unsupported') {
+        await window.termdesk.openLocalPath(inspected.path, false);
+        return;
+      }
+
+      const normLower = inspected.path.toLowerCase();
+      const existing = previewTabsRef.current.find((t) => t.path.toLowerCase() === normLower);
+      if (existing) {
+        setPreviewTabs((prev) =>
+          prev.map((t) =>
+            t.id === existing.id
+              ? {
+                  ...t,
+                  name: inspected.name,
+                  kind: inspected.kind,
+                  line: inspected.line,
+                  reloadNonce: t.reloadNonce + 1,
+                }
+              : t
+          )
+        );
+        showSessionInDock(existing.id);
+        return;
+      }
+
+      previewSeqRef.current += 1;
+      const newTab: PreviewTab = {
+        id: `preview-${previewSeqRef.current}`,
+        path: inspected.path,
+        name: inspected.name,
+        kind: inspected.kind,
+        line: inspected.line,
+        reloadNonce: 1,
+      };
+      setPreviewTabs((prev) => [...prev, newTab]);
+
+      // Smart dock placement:
+      // 1) Reuse an already visible preview leaf if one is docked (keeps workspace tidy)
+      // 2) Otherwise open side-by-side next to the active terminal pane!
+      const currentLeaves = collectLeaves(dockTreeRef.current);
+      const previewIdSet = new Set(previewTabsRef.current.map((t) => t.id));
+      const visiblePreviewLeaf = currentLeaves.find(
+        (l) => l.sessionId && previewIdSet.has(l.sessionId)
+      );
+      if (visiblePreviewLeaf) {
+        showSessionInDock(newTab.id, { targetLeafId: visiblePreviewLeaf.id });
+      } else {
+        const hasVisibleContent = currentLeaves.some((l) => l.sessionId !== null);
+        showSessionInDock(newTab.id, { inNewPane: hasVisibleContent });
+      }
+    },
+    [showSessionInDock]
+  );
+
+  const handleClosePreviewTab = useCallback((tabId: string) => {
+    const remainingPreviews = previewTabsRef.current.filter((t) => t.id !== tabId);
+    let nextTree = undockSession(dockTreeRef.current, tabId);
+    const nextLeaves = collectLeaves(nextTree);
+    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
+      const fallbackId = remainingPreviews[0]?.id || sessionsRef.current[0]?.id;
+      if (fallbackId) {
+        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+      }
+    }
+    setPreviewTabs(remainingPreviews);
+    setDockTree(nextTree);
+    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+    setZoomedLeafId(null);
+  }, []);
+
+  const handlePickAndOpenFile = useCallback(async () => {
+    const picked = await window.termdesk.pickFile();
+    if (picked) {
+      await handleOpenFileInTab(picked);
+    }
+  }, [handleOpenFileInTab]);
+
   const createAndShowSession = useCallback(
     async (
       req: CreateSessionRequest,
@@ -688,6 +795,11 @@ export default function App() {
         setNewTabModalOpen(true);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'o') {
+        e.preventDefault();
+        handlePickAndOpenFile().catch(() => {});
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'b') {
         e.preventDefault();
         setBroadcastOpen((v) => {
@@ -707,9 +819,16 @@ export default function App() {
         toggleZoomFocusedPane();
         return;
       }
-      // Ctrl+Shift+W -> Hide focused panel from dock (keeps process running safely!)
+      // Ctrl+Shift+W -> Close preview tab OR hide focused terminal from dock (keeps process running safely!)
       if (e.ctrlKey && e.shiftKey && key === 'w' && focusedSessionIdRef.current) {
         e.preventDefault();
+        const curPreview = previewTabsRef.current.find(
+          (t) => t.id === focusedSessionIdRef.current
+        );
+        if (curPreview) {
+          handleClosePreviewTab(curPreview.id);
+          return;
+        }
         const cur = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
         if (cur?.status === 'exited') {
           handleTerminateSession(cur.id);
@@ -749,7 +868,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     handleAdjustFontSize,
+    handleClosePreviewTab,
     handleHideSessionFromDock,
+    handlePickAndOpenFile,
     handleTerminateSession,
     jumpToNextWaiting,
     showSessionInDock,
@@ -794,6 +915,12 @@ export default function App() {
     for (const s of sessions) m.set(s.id, s);
     return m;
   }, [sessions]);
+
+  const previewTabMap = useMemo(() => {
+    const m = new Map<string, PreviewTab>();
+    for (const t of previewTabs) m.set(t.id, t);
+    return m;
+  }, [previewTabs]);
 
   const gitDirtyCount =
     (selectedFolderGit?.staged || 0) +
@@ -860,7 +987,33 @@ export default function App() {
 
   const renderDockLeaf = (leaf: DockLeaf) => {
     const session = leaf.sessionId ? sessionMap.get(leaf.sessionId) : undefined;
+    const previewTab =
+      !session && leaf.sessionId ? previewTabMap.get(leaf.sessionId) : undefined;
     const isFocusedLeaf = leaf.id === activeLeaf?.id;
+
+    if (previewTab) {
+      return (
+        <PreviewPane
+          key={previewTab.id}
+          tab={previewTab}
+          leafId={leaf.id}
+          focused={isFocusedLeaf}
+          canZoom={leaves.length > 1}
+          isZoomed={zoomedLeafId === leaf.id}
+          fontSize={settings?.fontSize || 13}
+          fontFamily={
+            settings?.fontFamily ||
+            "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
+          }
+          onFocus={() => setFocusedLeafId(leaf.id)}
+          onClose={() => handleClosePreviewTab(previewTab.id)}
+          onToggleZoom={() =>
+            setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
+          }
+          onDockDrop={handleDockDrop}
+        />
+      );
+    }
 
     if (!session) {
       return (
@@ -1002,11 +1155,13 @@ export default function App() {
         }
         onAdjustFontSize={handleAdjustFontSize}
         onDockDrop={handleDockDrop}
+        onOpenFileInTab={handleOpenFileInTab}
       />
     );
   };
 
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
+  const tabMenuPreview = tabMenu ? previewTabMap.get(tabMenu.sessionId) : undefined;
   const tabMenuVisible = tabMenu ? visibleSessionSet.has(tabMenu.sessionId) : false;
 
   return (
@@ -1247,12 +1402,29 @@ export default function App() {
             </div>
           )}
 
-          {/* Open Session Tabs Bar (+ icon only, Middle-click hides safely, Right-click for Kill/Split) */}
+          {/* Open Session & File Preview Tabs Bar (drop OS files here to preview inside a tab!) */}
           <div
             className="tabs-bar"
             onWheel={(e) => {
               if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
                 e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes('Files')) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                e.preventDefault();
+                for (const file of Array.from(e.dataTransfer.files)) {
+                  const filePath = window.termdesk.getPathForFile(file);
+                  if (filePath) {
+                    handleOpenFileInTab(filePath).catch(() => {});
+                  }
+                }
               }
             }}
           >
@@ -1359,6 +1531,57 @@ export default function App() {
                       <X size={12} />
                     </button>
                   )}
+                </div>
+              );
+            })}
+
+            {previewTabs.map((ptab) => {
+              const isVisible = visibleSessionSet.has(ptab.id);
+              const isFocused = focusedSessionId === ptab.id;
+
+              return (
+                <div
+                  key={ptab.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-termdesk-session', ptab.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleClosePreviewTab(ptab.id);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const x = Math.min(e.clientX, window.innerWidth - 230);
+                    const y = Math.min(e.clientY, window.innerHeight - 210);
+                    setTabMenu({ sessionId: ptab.id, x: Math.max(8, x), y: Math.max(8, y) });
+                  }}
+                  className={`session-tab preview-tab ${
+                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                  }`}
+                  onClick={() => showSessionInDock(ptab.id)}
+                  title={`${ptab.path}\nFile Preview Tab · Middle-click / ×: close · Drag: dock to any pane edge`}
+                >
+                  <PreviewFileIcon kind={ptab.kind} size={13} />
+                  <span className="session-tab-title">{ptab.name}</span>
+                  <button
+                    className="tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleClosePreviewTab(ptab.id);
+                    }}
+                    title="Close preview tab"
+                  >
+                    <X size={12} />
+                  </button>
                 </div>
               );
             })}
@@ -1629,6 +1852,84 @@ export default function App() {
         </div>
       )}
 
+      {/* Preview Tab Right-Click Context Menu */}
+      {tabMenu && tabMenuPreview && (
+        <div
+          ref={tabMenuRef}
+          className="term-context-menu"
+          style={{ left: tabMenu.x, top: tabMenu.y, width: 224 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = activeLeaf?.id;
+              if (target) handleDockDrop(tabMenuPreview.id, target, 'right');
+              else showSessionInDock(tabMenuPreview.id, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Columns2 size={13} /> Split Right
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = activeLeaf?.id;
+              if (target) handleDockDrop(tabMenuPreview.id, target, 'bottom');
+              else showSessionInDock(tabMenuPreview.id, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Rows2 size={13} /> Split Down
+            </span>
+          </button>
+
+          <div className="dropdown-sep" />
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              window.termdesk.openLocalPath(tabMenuPreview.path, true).catch(() => {});
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <FolderOpen size={13} /> Reveal in Explorer
+            </span>
+          </button>
+
+          <button
+            className="ctx-item"
+            onClick={() => {
+              window.termdesk.openLocalPath(tabMenuPreview.path, false).catch(() => {});
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <ExternalLink size={13} /> Open Externally
+            </span>
+          </button>
+
+          <div className="dropdown-sep" />
+
+          <button
+            className="ctx-item danger"
+            onClick={() => {
+              handleClosePreviewTab(tabMenuPreview.id);
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <X size={13} /> Close Preview Tab
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Modals */}
       {accountsModalOpen && settings && (
         <AccountsModal
@@ -1698,6 +1999,9 @@ export default function App() {
           onLaunchNew={(tool, cwd, profileId) => handleLaunchNew({ tool, cwd, profileId })}
           onLaunchDual={handleLaunchDual}
           onOpenNewTab={() => setNewTabModalOpen(true)}
+          onOpenFileInTab={() => {
+            handlePickAndOpenFile().catch(() => {});
+          }}
           onToggleBroadcast={() => {
             setBroadcastOpen((v) => {
               const next = !v;
@@ -1723,7 +2027,7 @@ export default function App() {
               key={t.id}
               className="toast"
               onClick={() => {
-                showSessionInDock(t.sessionId);
+                if (t.sessionId) showSessionInDock(t.sessionId);
                 setToasts((prev) => prev.filter((x) => x.id !== t.id));
               }}
             >

@@ -1,0 +1,721 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Eye,
+  FileCode2,
+  FileText,
+  Film,
+  FolderOpen,
+  Grid,
+  GripVertical,
+  Image as ImageIcon,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Music,
+  RotateCw,
+  Sun,
+  WrapText,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { FileInspectResult, PreviewFileKind, PreviewTab } from '../shared/types';
+import type { DockDropZone } from '../shared/dockTree';
+import { formatFileSize } from '../shared/filePreview';
+
+interface PreviewPaneProps {
+  tab: PreviewTab;
+  leafId: string;
+  focused: boolean;
+  canZoom: boolean;
+  isZoomed: boolean;
+  fontSize: number;
+  fontFamily: string;
+  onFocus: () => void;
+  onClose: () => void;
+  onToggleZoom: () => void;
+  onDockDrop: (draggedId: string, targetLeafId: string, zone: DockDropZone) => void;
+}
+
+const ZONE_LABELS: Record<DockDropZone, string> = {
+  left: 'Dock Left',
+  right: 'Dock Right',
+  top: 'Dock Top',
+  bottom: 'Dock Bottom',
+  center: 'Swap Pane',
+};
+
+function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
+  const rect = el.getBoundingClientRect();
+  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+  const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+  const edge = 0.26;
+  const dLeft = relX;
+  const dRight = 1 - relX;
+  const dTop = relY;
+  const dBottom = 1 - relY;
+  const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+  if (minEdge > edge) return 'center';
+  if (minEdge === dLeft) return 'left';
+  if (minEdge === dRight) return 'right';
+  if (minEdge === dTop) return 'top';
+  return 'bottom';
+}
+
+function shortParentLabel(filePath: string): string {
+  const normalized = filePath.replace(/[\\/]+$/, '');
+  const parts = normalized.split(/[\\/]/);
+  if (parts.length <= 2) return normalized;
+  return `${parts[parts.length - 3] ? '…\\' : ''}${parts[parts.length - 2]}`;
+}
+
+export const PreviewFileIcon: React.FC<{ kind: PreviewFileKind; size?: number }> = ({
+  kind,
+  size = 13,
+}) => {
+  switch (kind) {
+    case 'image':
+      return <ImageIcon size={size} className="preview-kind-icon image" />;
+    case 'video':
+      return <Film size={size} className="preview-kind-icon video" />;
+    case 'audio':
+      return <Music size={size} className="preview-kind-icon audio" />;
+    case 'pdf':
+      return <FileText size={size} className="preview-kind-icon pdf" />;
+    case 'markdown':
+      return <FileText size={size} className="preview-kind-icon markdown" />;
+    case 'code':
+      return <FileCode2 size={size} className="preview-kind-icon code" />;
+    default:
+      return <FileText size={size} className="preview-kind-icon text" />;
+  }
+};
+
+/** Lightweight, zero-dependency, XSS-safe Markdown block renderer */
+const SimpleMarkdownView: React.FC<{ content: string; fontFamily: string }> = ({
+  content,
+  fontFamily,
+}) => {
+  const blocks = useMemo(() => {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const out: React.ReactNode[] = [];
+    let i = 0;
+
+    const renderInline = (text: string, keyPrefix: string): React.ReactNode[] => {
+      const parts: React.ReactNode[] = [];
+      const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
+      let lastIdx = 0;
+      let m: RegExpExecArray | null;
+      let idx = 0;
+      while ((m = re.exec(text)) !== null) {
+        if (m.index > lastIdx) parts.push(text.slice(lastIdx, m.index));
+        const token = m[0];
+        if (token.startsWith('`')) {
+          parts.push(
+            <code key={`${keyPrefix}-c-${idx}`} className="md-inline-code" style={{ fontFamily }}>
+              {token.slice(1, -1)}
+            </code>
+          );
+        } else if (token.startsWith('**')) {
+          parts.push(<strong key={`${keyPrefix}-b-${idx}`}>{token.slice(2, -2)}</strong>);
+        } else if (token.startsWith('[')) {
+          const lm = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+          if (lm) {
+            const href = lm[2];
+            const isWeb = /^https?:\/\//i.test(href);
+            parts.push(
+              <a
+                key={`${keyPrefix}-a-${idx}`}
+                href={href}
+                className="md-link"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (isWeb) window.termdesk.openExternal(href).catch(() => {});
+                }}
+              >
+                {lm[1]}
+              </a>
+            );
+          } else {
+            parts.push(token);
+          }
+        }
+        lastIdx = m.index + token.length;
+        idx++;
+      }
+      if (lastIdx < text.length) parts.push(text.slice(lastIdx));
+      return parts;
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      if (line.trim().startsWith('```')) {
+        const lang = line.trim().slice(3).trim();
+        const codeLines: string[] = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++;
+        out.push(
+          <pre key={`pre-${i}`} className="md-code-block" style={{ fontFamily }}>
+            {lang && <div className="md-code-lang">{lang}</div>}
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        );
+        continue;
+      }
+
+      const hMatch = line.match(/^(#{1,4})\s+(.*)$/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const Tag = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4';
+        out.push(
+          <Tag key={`h-${i}`} className={`md-h md-h${level}`}>
+            {renderInline(hMatch[2], `h-${i}`)}
+          </Tag>
+        );
+        i++;
+        continue;
+      }
+
+      if (/^---+$|^\*\*\*+$/.test(line.trim())) {
+        out.push(<hr key={`hr-${i}`} className="md-hr" />);
+        i++;
+        continue;
+      }
+
+      if (line.trim().startsWith('> ')) {
+        const quoteLines: string[] = [];
+        while (i < lines.length && lines[i].trim().startsWith('> ')) {
+          quoteLines.push(lines[i].trim().slice(2));
+          i++;
+        }
+        out.push(
+          <blockquote key={`bq-${i}`} className="md-quote">
+            {renderInline(quoteLines.join(' '), `bq-${i}`)}
+          </blockquote>
+        );
+        continue;
+      }
+
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const listItems: string[] = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          listItems.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
+          i++;
+        }
+        out.push(
+          <ul key={`ul-${i}`} className="md-list">
+            {listItems.map((it, liIdx) => (
+              <li key={`li-${i}-${liIdx}`}>{renderInline(it, `li-${i}-${liIdx}`)}</li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
+
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+
+      const paraLines: string[] = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !lines[i].trim().startsWith('```') &&
+        !/^(#{1,4})\s+/.test(lines[i]) &&
+        !/^\s*[-*+]\s+/.test(lines[i]) &&
+        !lines[i].trim().startsWith('> ')
+      ) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      out.push(
+        <p key={`p-${i}`} className="md-p">
+          {renderInline(paraLines.join(' '), `p-${i}`)}
+        </p>
+      );
+    }
+
+    return out;
+  }, [content, fontFamily]);
+
+  return <div className="md-rendered">{blocks}</div>;
+};
+
+export const PreviewPane: React.FC<PreviewPaneProps> = ({
+  tab,
+  leafId,
+  focused,
+  canZoom,
+  isZoomed,
+  fontSize,
+  fontFamily,
+  onFocus,
+  onClose,
+  onToggleZoom,
+  onDockDrop,
+}) => {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const highlightedLineRef = useRef<HTMLDivElement | null>(null);
+
+  const [info, setInfo] = useState<FileInspectResult | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [localReloadNonce, setLocalReloadNonce] = useState(0);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedText, setCopiedText] = useState(false);
+  const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
+
+  // Image viewer state
+  const [fitMode, setFitMode] = useState(true);
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [imgBg, setImgBg] = useState<'checker' | 'dark' | 'light'>('checker');
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
+    null
+  );
+
+  // Code / text / markdown state
+  const [wordWrap, setWordWrap] = useState(true);
+  const [mdRendered, setMdRendered] = useState(true);
+
+  const loadFile = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await window.termdesk.inspectLocalFile(tab.path);
+      setInfo(res);
+    } catch (err) {
+      setInfo({
+        ok: false,
+        error: (err as Error).message,
+        path: tab.path,
+        name: tab.name,
+        ext: '',
+        kind: 'unsupported',
+        size: 0,
+        mtimeMs: 0,
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [tab.path]);
+
+  useEffect(() => {
+    setNaturalSize(null);
+    setFitMode(true);
+    setZoom(1);
+    setRotation(0);
+    setPan({ x: 0, y: 0 });
+    loadFile();
+  }, [loadFile, tab.reloadNonce, localReloadNonce]);
+
+  const textLines = useMemo(() => {
+    if (!info?.textContent) return [];
+    return info.textContent.replace(/\r\n/g, '\n').split('\n');
+  }, [info?.textContent]);
+
+  useEffect(() => {
+    if (tab.line && highlightedLineRef.current) {
+      highlightedLineRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [tab.line, info?.textContent, mdRendered]);
+
+  const activeKind = info?.ok ? info.kind : tab.kind;
+  const mediaSrc = info?.mediaUrl
+    ? `${info.mediaUrl}&r=${tab.reloadNonce}-${localReloadNonce}`
+    : '';
+
+  const adjustImageZoom = (factor: number) => {
+    setFitMode(false);
+    setZoom((prev) => Math.max(0.1, Math.min(8, Number((prev * factor).toFixed(3)))));
+  };
+
+  const resetImageView = (toFit: boolean) => {
+    setFitMode(toFit);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const handleImageWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    adjustImageZoom(factor);
+  };
+
+  const handleImageMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || fitMode) return;
+    e.preventDefault();
+    panDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: pan.x,
+      origY: pan.y,
+    };
+    const onMove = (ev: MouseEvent) => {
+      const st = panDragRef.current;
+      if (!st) return;
+      setPan({ x: st.origX + (ev.clientX - st.startX), y: st.origY + (ev.clientY - st.startY) });
+    };
+    const onUp = () => {
+      panDragRef.current = null;
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (paneRef.current) {
+        setDropZone(computeDropZone(e, paneRef.current));
+      }
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+      setDropZone(null);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+    if (draggedId) {
+      e.preventDefault();
+      const zone = paneRef.current ? computeDropZone(e, paneRef.current) : 'center';
+      setDropZone(null);
+      if (draggedId !== tab.id) {
+        onDockDrop(draggedId, leafId, zone);
+      }
+    }
+  };
+
+  return (
+    <div
+      ref={paneRef}
+      className={`terminal-pane preview-pane ${focused ? 'focused' : ''}`}
+      onMouseDown={onFocus}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Draggable Pane Header (dockable onto any terminal or preview pane edge) */}
+      <div
+        className="pane-header"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-termdesk-session', tab.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        title="Drag header onto any pane edge to dock/split"
+      >
+        <div className="pane-header-left">
+          <GripVertical size={12} className="pane-drag-grip" />
+          <PreviewFileIcon kind={activeKind} size={13} />
+          <span className="pane-title">{info?.name || tab.name}</span>
+          <span className="pane-cwd-chip" title={tab.path}>
+            {shortParentLabel(tab.path)}
+          </span>
+          {info?.ok && (
+            <span className="preview-meta-chip">
+              {naturalSize ? `${naturalSize.w} × ${naturalSize.h} · ` : ''}
+              {formatFileSize(info.size)}
+              {tab.line ? ` · L${tab.line}` : ''}
+            </span>
+          )}
+        </div>
+
+        <div className="pane-header-actions" onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="mini-action-btn"
+            title="Reload from disk"
+            onClick={() => setLocalReloadNonce((n) => n + 1)}
+          >
+            <RotateCw size={12} />
+          </button>
+          <button
+            className="mini-action-btn"
+            title="Reveal in Explorer"
+            onClick={() => window.termdesk.openLocalPath(tab.path, true).catch(() => {})}
+          >
+            <FolderOpen size={12} />
+          </button>
+          <button
+            className="mini-action-btn"
+            title="Open in default OS app"
+            onClick={() => window.termdesk.openLocalPath(tab.path, false).catch(() => {})}
+          >
+            <ExternalLink size={12} />
+          </button>
+          <button
+            className="mini-action-btn"
+            title="Copy file path"
+            onClick={() => {
+              navigator.clipboard.writeText(tab.path).catch(() => {});
+              setCopiedPath(true);
+              setTimeout(() => setCopiedPath(false), 1400);
+            }}
+          >
+            {copiedPath ? <Check size={12} color="var(--accent-shell)" /> : <Copy size={12} />}
+          </button>
+          {canZoom && (
+            <button
+              className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
+              title={isZoomed ? 'Restore split layout' : 'Maximize pane'}
+              onClick={onToggleZoom}
+            >
+              {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+          )}
+          <button className="mini-action-btn" title="Close preview tab" onClick={onClose}>
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Preview Body */}
+      <div className="preview-body">
+        {loading && !info ? (
+          <div className="preview-center-state">Loading preview...</div>
+        ) : !info || !info.ok ? (
+          <div className="preview-center-state">
+            <FileText size={32} color="var(--text-muted)" />
+            <div className="preview-error-title">Could not preview file</div>
+            <div className="preview-error-sub">{info?.error || tab.path}</div>
+            <div className="preview-fallback-actions">
+              <button
+                className="btn sm primary"
+                onClick={() => window.termdesk.openLocalPath(tab.path, false).catch(() => {})}
+              >
+                <ExternalLink size={12} /> Open Externally
+              </button>
+              <button
+                className="btn sm"
+                onClick={() => window.termdesk.openLocalPath(tab.path, true).catch(() => {})}
+              >
+                <FolderOpen size={12} /> Reveal in Explorer
+              </button>
+            </div>
+          </div>
+        ) : activeKind === 'image' ? (
+          <div className="preview-image-wrap">
+            <div
+              className={`preview-image-stage bg-${imgBg} ${!fitMode ? 'pannable' : ''}`}
+              onWheel={handleImageWheel}
+              onMouseDown={handleImageMouseDown}
+              onDoubleClick={() => resetImageView(!fitMode)}
+              title="Scroll to zoom · Double-click to toggle Fit / 100% · Drag to pan when zoomed"
+            >
+              <img
+                src={mediaSrc}
+                alt={info.name}
+                draggable={false}
+                className={fitMode ? 'preview-img-fit' : 'preview-img-free'}
+                style={
+                  fitMode
+                    ? { transform: rotation ? `rotate(${rotation}deg)` : undefined }
+                    : {
+                        transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
+                      }
+                }
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  setNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
+                }}
+              />
+            </div>
+
+            {/* Floating Image Toolbar */}
+            <div className="preview-floating-bar" onMouseDown={(e) => e.stopPropagation()}>
+              <button
+                className="preview-tool-btn"
+                title="Zoom Out"
+                onClick={() => adjustImageZoom(1 / 1.25)}
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                className={`preview-tool-btn ${!fitMode && Math.abs(zoom - 1) < 0.02 ? 'active' : ''}`}
+                title="Actual size (100%)"
+                onClick={() => resetImageView(false)}
+              >
+                {fitMode ? 'Fit' : `${Math.round(zoom * 100)}%`}
+              </button>
+              <button
+                className="preview-tool-btn"
+                title="Zoom In"
+                onClick={() => adjustImageZoom(1.25)}
+              >
+                <ZoomIn size={13} />
+              </button>
+              <button
+                className={`preview-tool-btn ${fitMode ? 'active' : ''}`}
+                title="Fit to pane"
+                onClick={() => resetImageView(true)}
+              >
+                Fit
+              </button>
+
+              <span className="preview-tool-sep" />
+
+              <button
+                className="preview-tool-btn"
+                title="Rotate 90°"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+              >
+                <RotateCw size={12} />
+              </button>
+
+              <span className="preview-tool-sep" />
+
+              <button
+                className={`preview-tool-btn ${imgBg === 'checker' ? 'active' : ''}`}
+                title="Transparency checkerboard"
+                onClick={() => setImgBg('checker')}
+              >
+                <Grid size={12} />
+              </button>
+              <button
+                className={`preview-tool-btn ${imgBg === 'dark' ? 'active' : ''}`}
+                title="Dark background"
+                onClick={() => setImgBg('dark')}
+              >
+                <Moon size={12} />
+              </button>
+              <button
+                className={`preview-tool-btn ${imgBg === 'light' ? 'active' : ''}`}
+                title="Light background"
+                onClick={() => setImgBg('light')}
+              >
+                <Sun size={12} />
+              </button>
+            </div>
+          </div>
+        ) : activeKind === 'video' ? (
+          <div className="preview-media-stage">
+            <video src={mediaSrc} controls playsInline className="preview-video" />
+          </div>
+        ) : activeKind === 'audio' ? (
+          <div className="preview-center-state">
+            <div className="preview-audio-card">
+              <Music size={28} color="var(--accent-primary)" />
+              <div className="preview-audio-name">{info.name}</div>
+              <div className="preview-audio-meta">{formatFileSize(info.size)}</div>
+              <audio src={mediaSrc} controls className="preview-audio-player" />
+            </div>
+          </div>
+        ) : activeKind === 'pdf' ? (
+          <iframe src={mediaSrc} title={info.name} className="preview-pdf-frame" />
+        ) : activeKind === 'markdown' || activeKind === 'code' || activeKind === 'text' ? (
+          <div className="preview-code-wrap">
+            <div className="preview-subtoolbar">
+              <div className="preview-subtoolbar-left">
+                <span>{textLines.length} lines</span>
+                {info.truncated && (
+                  <span className="preview-truncated-badge">Truncated at 2 MB</span>
+                )}
+              </div>
+              <div className="preview-subtoolbar-right">
+                {activeKind === 'markdown' && (
+                  <button
+                    className={`preview-sub-btn ${mdRendered ? 'active' : ''}`}
+                    onClick={() => setMdRendered((v) => !v)}
+                  >
+                    <Eye size={12} /> {mdRendered ? 'Preview' : 'Source'}
+                  </button>
+                )}
+                {(!mdRendered || activeKind !== 'markdown') && (
+                  <button
+                    className={`preview-sub-btn ${wordWrap ? 'active' : ''}`}
+                    onClick={() => setWordWrap((v) => !v)}
+                    title="Toggle word wrap"
+                  >
+                    <WrapText size={12} /> Wrap
+                  </button>
+                )}
+                <button
+                  className="preview-sub-btn"
+                  onClick={() => {
+                    navigator.clipboard.writeText(info.textContent || '').catch(() => {});
+                    setCopiedText(true);
+                    setTimeout(() => setCopiedText(false), 1400);
+                  }}
+                >
+                  {copiedText ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedText ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+
+            {activeKind === 'markdown' && mdRendered ? (
+              <div className="preview-md-scroll">
+                <SimpleMarkdownView content={info.textContent || ''} fontFamily={fontFamily} />
+              </div>
+            ) : (
+              <div
+                className={`preview-code-scroll ${wordWrap ? 'wrap' : 'nowrap'}`}
+                style={{ fontFamily, fontSize }}
+              >
+                {textLines.map((lineText, idx) => {
+                  const lineNo = idx + 1;
+                  const isTarget = tab.line === lineNo;
+                  return (
+                    <div
+                      key={lineNo}
+                      ref={isTarget ? highlightedLineRef : undefined}
+                      className={`preview-code-line ${isTarget ? 'highlighted' : ''}`}
+                    >
+                      <span className="preview-line-no">{lineNo}</span>
+                      <span className="preview-line-text">{lineText || ' '}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="preview-center-state">
+            <FileText size={32} color="var(--text-muted)" />
+            <div className="preview-error-title">{info.name}</div>
+            <div className="preview-error-sub">
+              Inline preview is not supported for this file type ({info.ext || 'binary'}).
+            </div>
+            <div className="preview-fallback-actions">
+              <button
+                className="btn sm primary"
+                onClick={() => window.termdesk.openLocalPath(info.path, false).catch(() => {})}
+              >
+                <ExternalLink size={12} /> Open Directly
+              </button>
+              <button
+                className="btn sm"
+                onClick={() => window.termdesk.openLocalPath(info.path, true).catch(() => {})}
+              >
+                <FolderOpen size={12} /> Reveal in Explorer
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 5-Zone Docking Preview Overlay */}
+      {dropZone && (
+        <div className={`dock-zone-preview zone-${dropZone}`}>
+          <span className="dock-zone-label">{ZONE_LABELS[dropZone]}</span>
+        </div>
+      )}
+    </div>
+  );
+};

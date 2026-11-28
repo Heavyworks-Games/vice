@@ -13,12 +13,15 @@ const api: TermDeskAPI = {
 
   // Workspaces, Git & History
   pickFolder: () => ipcRenderer.invoke('workspace:pickFolder'),
+  pickFile: () => ipcRenderer.invoke('workspace:pickFile'),
   pinFolder: (folderPath) => ipcRenderer.invoke('workspace:pinFolder', folderPath),
   unpinFolder: (folderPath) => ipcRenderer.invoke('workspace:unpinFolder', folderPath),
   scanHistory: () => ipcRenderer.invoke('history:scan'),
   openInExplorer: (folderPath) => ipcRenderer.invoke('workspace:openInExplorer', folderPath),
-  openLocalPath: (targetPath, reveal) =>
-    ipcRenderer.invoke('workspace:openLocalPath', targetPath, Boolean(reveal)),
+  openLocalPath: (targetPath, reveal, baseCwd) =>
+    ipcRenderer.invoke('workspace:openLocalPath', targetPath, Boolean(reveal), baseCwd),
+  inspectLocalFile: (targetPath, baseCwd) =>
+    ipcRenderer.invoke('workspace:inspectFile', targetPath, baseCwd),
   openExternal: (url) => ipcRenderer.invoke('workspace:openExternal', url),
   getGitStatus: (cwd, force) => ipcRenderer.invoke('git:status', cwd, force),
   checkTools: () => ipcRenderer.invoke('tools:check'),
