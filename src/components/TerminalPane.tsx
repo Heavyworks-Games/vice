@@ -12,6 +12,7 @@ import {
   Copy,
   Download,
   Eraser,
+  ExternalLink,
   FolderOpen,
   GitBranch,
   GripVertical,
@@ -33,6 +34,7 @@ import type {
 } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
 import { getTerminalTheme } from '../shared/themes';
+import { ToolLogo } from './ToolIcons';
 
 interface TerminalPaneProps {
   session: TerminalSession;
@@ -110,6 +112,58 @@ const ZONE_LABELS: Record<DockDropZone, string> = {
   center: 'Swap Pane',
 };
 
+interface DetectedWinPath {
+  startIndex: number; // 0-based inclusive
+  endIndex: number;   // 0-based exclusive
+  text: string;
+}
+
+/**
+ * Finds Windows file/folder paths on a terminal line, including paths with spaces
+ * (e.g. "E:\Unity Projects\Quorum\unity\Builds\Mono\Crosshaven.exe").
+ */
+function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
+  const results: DetectedWinPath[] = [];
+  const used: Array<[number, number]> = [];
+
+  const overlaps = (s: number, e: number) =>
+    used.some(([us, ue]) => s < ue && e > us);
+
+  const addMatch = (s: number, e: number, raw: string) => {
+    const trimmed = raw.replace(/[.,;)\]]+$/, '');
+    const end = s + trimmed.length;
+    if (trimmed.length < 4 || overlaps(s, end)) return;
+    used.push([s, end]);
+    results.push({ startIndex: s, endIndex: end, text: trimmed });
+  };
+
+  // 1) Quoted paths (preserves spaces inside quotes cleanly)
+  const quotedRe = /["']([A-Za-z]:\\[^"'\r\n<>|*?\t]{2,})["']/g;
+  let m: RegExpExecArray | null;
+  while ((m = quotedRe.exec(lineText)) !== null) {
+    const inner = m[1].trim();
+    const innerOffset = m[0].indexOf(inner);
+    addMatch(m.index + innerOffset, m.index + innerOffset + inner.length, inner);
+  }
+
+  // 2) Unquoted paths ending in a file extension (supports spaces inside folder names like E:\Unity Projects\...\App.exe)
+  const extPathRe =
+    /(?:^|[\s([{'"])([A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?)/g;
+  while ((m = extPathRe.exec(lineText)) !== null) {
+    const candidate = m[1].trim();
+    const offset = m.index + m[0].indexOf(candidate);
+    addMatch(offset, offset + candidate.length, candidate);
+  }
+
+  // 3) Unquoted spaceless folder/file paths (e.g. C:\Users\name\project)
+  const plainRe = /([A-Za-z]:\\[^\s"'`<>|*?()[\]{}]+)/g;
+  while ((m = plainRe.exec(lineText)) !== null) {
+    addMatch(m.index, m.index + m[1].length, m[1]);
+  }
+
+  return results;
+}
+
 type XtermCoreAccess = {
   _core?: {
     coreService?: { isCursorHidden?: boolean };
@@ -178,6 +232,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     y: number;
     hasSelection: boolean;
   } | null>(null);
+  const [hoveredPath, setHoveredPath] = useState<{
+    path: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const pathHideTimerRef = useRef<number | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const themePreset = getTerminalTheme(themeId);
@@ -381,6 +441,53 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.loadAddon(links);
     term.open(container);
 
+    // Custom link provider for Windows file/folder paths (with 1-click Open + Reveal/Copy hover pill)
+    const pathLinkDisposable = term.registerLinkProvider({
+      provideLinks: (bufferLineNumber, callback) => {
+        const line = term.buffer.active.getLine(bufferLineNumber - 1);
+        if (!line) {
+          callback(undefined);
+          return;
+        }
+        const text = line.translateToString(true);
+        const matches = findWindowsPathsInLine(text);
+        if (matches.length === 0) {
+          callback(undefined);
+          return;
+        }
+        callback(
+          matches.map((hit) => ({
+            text: hit.text,
+            range: {
+              start: { x: hit.startIndex + 1, y: bufferLineNumber },
+              end: { x: hit.endIndex, y: bufferLineNumber },
+            },
+            activate: (event, uri) => {
+              if (term.hasSelection()) return;
+              event.preventDefault();
+              window.termdesk.openLocalPath(uri, false).catch(() => {});
+            },
+            hover: (event, uri) => {
+              if (pathHideTimerRef.current) {
+                window.clearTimeout(pathHideTimerRef.current);
+                pathHideTimerRef.current = null;
+              }
+              const pillW = 220;
+              const x = Math.max(10, Math.min(event.clientX - 40, window.innerWidth - pillW - 12));
+              const y = Math.max(46, event.clientY - 40);
+              setHoveredPath({ path: uri, x, y });
+            },
+            leave: () => {
+              if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
+              pathHideTimerRef.current = window.setTimeout(() => {
+                setHoveredPath(null);
+              }, 320);
+            },
+          }))
+        );
+      },
+    });
+
     termRef.current = term;
     fitRef.current = fit;
     searchRef.current = search;
@@ -490,6 +597,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       requestAnimationFrame(syncFit);
     });
 
+    // Re-fit once web/system fonts finish loading so cell metrics match 100% accurately
+    let fontSettleTimer = window.setTimeout(syncFit, 180);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (active) requestAnimationFrame(syncFit);
+      });
+    }
+
     let resizeScheduled = false;
     const resizeObserver = new ResizeObserver(() => {
       // Fit immediately so closing a split pane snaps to 100% width with zero slow step-growth
@@ -521,11 +636,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     return () => {
       active = false;
+      window.clearTimeout(fontSettleTimer);
+      if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
       cancelAnimationFrame(caretRaf);
       if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
       container.removeEventListener('contextmenu', onContextMenu);
       resizeObserver.disconnect();
       unsubData();
+      pathLinkDisposable.dispose();
       cursorDisposable.dispose();
       scrollDisposable.dispose();
       writeParsedDisposable.dispose();
@@ -708,7 +826,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         <div className="pane-header-left">
           <GripVertical size={13} className="pane-drag-grip" />
           <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
-          <span className={`tool-tag ${session.tool}`}>{session.tool}</span>
+          <ToolLogo tool={session.tool} size={13} />
           {session.tool === 'claude' && session.profileName && (
             <span className="profile-tag" title={`Claude Account: ${session.profileName}`}>
               <span
@@ -931,16 +1049,68 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       )}
 
-      <div className="pane-xterm-host" ref={hostRef}>
-        <div
-          ref={caretRef}
-          className={`smooth-caret ${focused ? 'focused' : ''}`}
-          style={{
-            backgroundColor: cursorColor,
-            boxShadow: focused ? `0 0 8px ${cursorColor}66` : 'none',
-          }}
-        />
+      <div className="pane-xterm-frame">
+        <div className="pane-xterm-host" ref={hostRef}>
+          <div
+            ref={caretRef}
+            className={`smooth-caret ${focused ? 'focused' : ''}`}
+            style={{
+              backgroundColor: cursorColor,
+              boxShadow: focused ? `0 0 8px ${cursorColor}66` : 'none',
+            }}
+          />
+        </div>
       </div>
+
+      {/* Floating 1-click Open / Reveal / Copy pill for hovered Windows file paths */}
+      {hoveredPath && (
+        <div
+          className="path-hover-pill"
+          style={{ left: hoveredPath.x, top: hoveredPath.y }}
+          onMouseEnter={() => {
+            if (pathHideTimerRef.current) {
+              window.clearTimeout(pathHideTimerRef.current);
+              pathHideTimerRef.current = null;
+            }
+          }}
+          onMouseLeave={() => {
+            if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
+            pathHideTimerRef.current = window.setTimeout(() => setHoveredPath(null), 160);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="path-pill-btn primary"
+            title={`Open ${hoveredPath.path}`}
+            onClick={() => {
+              window.termdesk.openLocalPath(hoveredPath.path, false).catch(() => {});
+              setHoveredPath(null);
+            }}
+          >
+            <ExternalLink size={12} /> Open
+          </button>
+          <button
+            className="path-pill-btn"
+            title="Show in Explorer"
+            onClick={() => {
+              window.termdesk.openLocalPath(hoveredPath.path, true).catch(() => {});
+              setHoveredPath(null);
+            }}
+          >
+            <FolderOpen size={12} /> Reveal
+          </button>
+          <button
+            className="path-pill-btn"
+            title="Copy path"
+            onClick={() => {
+              navigator.clipboard.writeText(hoveredPath.path).catch(() => {});
+              setHoveredPath(null);
+            }}
+          >
+            <Copy size={11} />
+          </button>
+        </div>
+      )}
 
       {scrolledUp && (
         <button

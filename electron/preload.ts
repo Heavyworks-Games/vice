@@ -17,6 +17,8 @@ const api: TermDeskAPI = {
   unpinFolder: (folderPath) => ipcRenderer.invoke('workspace:unpinFolder', folderPath),
   scanHistory: () => ipcRenderer.invoke('history:scan'),
   openInExplorer: (folderPath) => ipcRenderer.invoke('workspace:openInExplorer', folderPath),
+  openLocalPath: (targetPath, reveal) =>
+    ipcRenderer.invoke('workspace:openLocalPath', targetPath, Boolean(reveal)),
   openExternal: (url) => ipcRenderer.invoke('workspace:openExternal', url),
   getGitStatus: (cwd, force) => ipcRenderer.invoke('git:status', cwd, force),
   checkTools: () => ipcRenderer.invoke('tools:check'),

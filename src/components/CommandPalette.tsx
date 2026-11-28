@@ -19,6 +19,7 @@ import type {
   TerminalSession,
   WorkspaceFolder,
 } from '../shared/types';
+import { ToolLogo } from './ToolIcons';
 
 interface PaletteAction {
   id: string;
@@ -100,7 +101,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           group: 'Quick Launch',
           label: 'New Claude Code Session',
           sublabel: selectedFolder,
-          icon: <Terminal size={14} color="var(--accent-claude)" />,
+          icon: <ToolLogo tool="claude" size={14} />,
           run: () => onLaunchNew('claude', selectedFolder),
         },
         {
@@ -108,7 +109,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           group: 'Quick Launch',
           label: 'New AGY Session',
           sublabel: selectedFolder,
-          icon: <Terminal size={14} color="var(--accent-agy)" />,
+          icon: <ToolLogo tool="agy" size={14} />,
           run: () => onLaunchNew('agy', selectedFolder),
         },
         {
@@ -124,7 +125,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           group: 'Quick Launch',
           label: 'New PowerShell Terminal',
           sublabel: selectedFolder,
-          icon: <Terminal size={14} color="var(--accent-shell)" />,
+          icon: <ToolLogo tool="shell" size={14} />,
           run: () => onLaunchNew('shell', selectedFolder),
         }
       );

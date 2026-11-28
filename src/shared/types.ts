@@ -99,6 +99,7 @@ export interface SavedSessionSnapshot {
 }
 
 export interface SavedWorkspaceState {
+  layoutVersion?: number;
   layoutMode?: LayoutMode;
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -178,6 +179,7 @@ export interface TermDeskAPI {
   unpinFolder: (folderPath: string) => Promise<AppSettings>;
   scanHistory: () => Promise<HistoryScanResult>;
   openInExplorer: (folderPath: string) => Promise<void>;
+  openLocalPath: (targetPath: string, reveal?: boolean) => Promise<{ ok: boolean; error?: string }>;
   openExternal: (url: string) => Promise<void>;
   getGitStatus: (cwd: string, force?: boolean) => Promise<GitFolderStatus>;
   checkTools: () => Promise<ToolAvailability>;

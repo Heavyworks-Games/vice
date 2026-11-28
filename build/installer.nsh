@@ -4,7 +4,8 @@
   FileOpen $0 "$INSTDIR\bin\vice.cmd" w
   FileWrite $0 "@echo off$\r$\n"
   FileWrite $0 "set ELECTRON_RUN_AS_NODE=$\r$\n"
-  FileWrite $0 "start $\"$\" $\"$INSTDIR\Vice.exe$\" %*$\r$\n"
+  FileWrite $0 "start $\"$\" /D $\"%CD%$\" $\"$INSTDIR\Vice.exe$\" %*$\r$\n"
+  FileWrite $0 "exit /b 0$\r$\n"
   FileClose $0
 
   ; Append $INSTDIR\bin to current user PATH (safe PowerShell deduplicated update)

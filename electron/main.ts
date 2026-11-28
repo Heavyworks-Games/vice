@@ -1,6 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, screen, shell } from 'electron';
+import { spawn } from 'node:child_process';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  screen,
+  shell,
+  Tray,
+} from 'electron';
 import { SettingsStore } from './services/settingsStore';
 import { scanAllHistory } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
@@ -14,12 +26,23 @@ if (process.platform === 'win32') {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
 let settingsStore: SettingsStore;
 let ptyManager: PtyManager;
 let pendingLaunchFolder: string | null = null;
 
+const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL || process.argv.includes('--dev'));
+
+interface WindowBoundsState {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  maximized?: boolean;
+}
+
 function extractFolderArg(argv: string[], workingDir?: string): string | null {
-  // Skip exe path (and app path in dev mode)
   const startIdx = app.isPackaged ? 1 : 2;
   for (let i = startIdx; i < argv.length; i++) {
     const arg = argv[i];
@@ -52,16 +75,6 @@ function resolveAppIcon(): Electron.NativeImage | undefined {
     }
   }
   return undefined;
-}
-
-const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL || process.argv.includes('--dev'));
-
-interface WindowBoundsState {
-  width: number;
-  height: number;
-  x?: number;
-  y?: number;
-  maximized?: boolean;
 }
 
 function getBoundsPath(): string {
@@ -119,6 +132,54 @@ function isPositionVisible(x: number, y: number, width: number, height: number):
   }
 }
 
+function spawnNewViceInstance(): void {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.unref();
+}
+
+function createTray(): void {
+  if (tray) return;
+  const icon = resolveAppIcon();
+  if (!icon) return;
+
+  tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  tray.setToolTip('Vice');
+
+  const showWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+      return;
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+
+  const contextMenu = Menu.buildFromTemplate([
+    { label: 'Open Vice', click: showWindow },
+    { label: 'New Window', click: () => spawnNewViceInstance() },
+    { type: 'separator' },
+    {
+      label: 'Quit Vice',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(contextMenu);
+  tray.on('click', showWindow);
+  tray.on('double-click', showWindow);
+}
+
 function createWindow(): void {
   const bounds = loadWindowBounds();
   const useSavedPos =
@@ -134,7 +195,7 @@ function createWindow(): void {
     ...(useSavedPos ? { x: bounds.x, y: bounds.y } : {}),
     minWidth: 960,
     minHeight: 620,
-    backgroundColor: '#131417',
+    backgroundColor: '#0d0e11',
     ...(appIcon ? { icon: appIcon } : {}),
     frame: false,
     titleBarStyle: 'hidden',
@@ -170,13 +231,19 @@ function createWindow(): void {
   };
   mainWindow.on('resize', scheduleBoundsSave);
   mainWindow.on('move', scheduleBoundsSave);
-  mainWindow.on('close', () => {
+
+  // Minimize to System Tray on close unless explicitly quitting from Tray
+  mainWindow.on('close', (e) => {
     if (saveTimer) clearTimeout(saveTimer);
     if (mainWindow) saveWindowBounds(mainWindow);
+    if (!isQuitting && tray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
+    if (/^(https?:\/\/|mailto:)/i.test(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
@@ -192,6 +259,15 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function cleanLocalPathTarget(raw: string): string {
+  let cleaned = (raw || '').trim().replace(/^["']|["']$/g, '').trim();
+  // Strip trailing :line or :line:col suffix (e.g., Foo.cs:42:10)
+  cleaned = cleaned.replace(/:\d+(?::\d+)?$/, '');
+  // Strip trailing punctuation like .,;)]
+  cleaned = cleaned.replace(/[.,;)\]]+$/, '');
+  return cleaned;
 }
 
 function registerIpc(): void {
@@ -235,6 +311,22 @@ function registerIpc(): void {
   );
   ipcMain.handle('workspace:openInExplorer', async (_e, folderPath: string) => {
     if (folderPath) await shell.openPath(folderPath);
+  });
+  ipcMain.handle('workspace:openLocalPath', async (_e, targetPath: string, reveal?: boolean) => {
+    const cleaned = cleanLocalPathTarget(targetPath);
+    if (!cleaned || !fs.existsSync(cleaned)) {
+      return { ok: false, error: `Path not found: ${cleaned}` };
+    }
+    try {
+      if (reveal) {
+        shell.showItemInFolder(cleaned);
+        return { ok: true };
+      }
+      const errMsg = await shell.openPath(cleaned);
+      return errMsg ? { ok: false, error: errMsg } : { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
   });
   ipcMain.handle('workspace:openExternal', async (_e, url: string) => {
     if (typeof url === 'string' && /^(https?:\/\/|mailto:)/i.test(url.trim())) {
@@ -283,14 +375,20 @@ function registerIpc(): void {
     ptyManager.getCleanTranscript(sessionId)
   );
 
-  // Window controls
+  // Window controls (Close hides to System Tray; Quit from Tray exits fully)
   ipcMain.on('window:minimize', () => mainWindow?.minimize());
   ipcMain.on('window:maximize', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
   });
-  ipcMain.on('window:close', () => mainWindow?.close());
+  ipcMain.on('window:close', () => {
+    if (tray && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    } else {
+      mainWindow?.close();
+    }
+  });
 
   // Forward PTY events to renderer
   ptyManager.on('data', (payload) => {
@@ -336,52 +434,45 @@ function registerIpc(): void {
   );
 }
 
-const gotSingleLock = app.requestSingleInstanceLock();
-if (!gotSingleLock) {
-  app.quit();
-} else {
-  app.on('second-instance', (_event, argv, workingDirectory) => {
-    const folder = extractFolderArg(argv, workingDirectory);
-    if (folder && settingsStore) {
-      settingsStore.pinFolder(folder);
-      sendToRenderer('workspace:openFolder', folder);
-    }
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
+// Multi-instance enabled: launching `vice` again spawns an independent window!
+app.whenReady().then(() => {
+  settingsStore = new SettingsStore();
+  ptyManager = new PtyManager(settingsStore);
+  pendingLaunchFolder = extractFolderArg(process.argv);
+  if (pendingLaunchFolder) {
+    settingsStore.pinFolder(pendingLaunchFolder);
+  }
+  registerIpc();
+  createTray();
+  createWindow();
+  if (pendingLaunchFolder) {
+    mainWindow?.webContents.once('did-finish-load', () => {
+      if (pendingLaunchFolder) {
+        sendToRenderer('workspace:openFolder', pendingLaunchFolder);
+      }
+    });
+  }
+
+  app.on('activate', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    else {
       mainWindow.show();
       mainWindow.focus();
     }
   });
-
-  app.whenReady().then(() => {
-    settingsStore = new SettingsStore();
-    ptyManager = new PtyManager(settingsStore);
-    pendingLaunchFolder = extractFolderArg(process.argv);
-    if (pendingLaunchFolder) {
-      settingsStore.pinFolder(pendingLaunchFolder);
-    }
-    registerIpc();
-    createWindow();
-    if (pendingLaunchFolder) {
-      mainWindow?.webContents.once('did-finish-load', () => {
-        if (pendingLaunchFolder) {
-          sendToRenderer('workspace:openFolder', pendingLaunchFolder);
-        }
-      });
-    }
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
-  });
-}
+});
 
 app.on('before-quit', () => {
+  isQuitting = true;
   ptyManager?.killAll();
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (isQuitting && process.platform !== 'darwin') {
     app.quit();
   }
 });

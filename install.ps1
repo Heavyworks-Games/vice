@@ -118,23 +118,28 @@ try {
   $InstalledExe = Join-Path $AppDir 'Vice.exe'
   Write-Ok "Vice.exe installed."
 
-  # 6) Create CLI launcher shims (`vice` / `vice .`)
+  # 6) Create detached CLI launcher shims (`vice` / `vice .`)
   Write-Step "Registering 'vice' terminal command..."
   $ViceCmd = Join-Path $BinDir 'vice.cmd'
   @"
 @echo off
 set ELECTRON_RUN_AS_NODE=
-start "" "$InstalledExe" %*
+start "" /D "%CD%" "$InstalledExe" %*
+exit /b 0
 "@ | Set-Content -Path $ViceCmd -Encoding ASCII
 
   $VicePs1 = Join-Path $BinDir 'vice.ps1'
   @"
 `$env:ELECTRON_RUN_AS_NODE = `$null
+`$psi = New-Object System.Diagnostics.ProcessStartInfo
+`$psi.FileName = "$InstalledExe"
+`$psi.WorkingDirectory = (Get-Location).Path
+`$psi.UseShellExecute = `$true
 if (`$args.Count -gt 0) {
-  Start-Process -FilePath "$InstalledExe" -ArgumentList `$args -WorkingDirectory (Get-Location).Path
-} else {
-  Start-Process -FilePath "$InstalledExe" -WorkingDirectory (Get-Location).Path
+  `$escaped = `$args | ForEach-Object { if (`$_ -match '\s') { '"' + (`$_ -replace '"','\"') + '"' } else { `$_ } }
+  `$psi.Arguments = (`$escaped -join ' ')
 }
+[System.Diagnostics.Process]::Start(`$psi) | Out-Null
 "@ | Set-Content -Path $VicePs1 -Encoding ASCII
 
   # Add $BinDir to User PATH (deduplicated) + refresh current session PATH

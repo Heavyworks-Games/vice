@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Columns2, FolderOpen, Plus, Sparkles, Terminal, X, Zap } from 'lucide-react';
+import { Columns2, FolderOpen, Plus, X, Zap } from 'lucide-react';
 import type { ClaudeProfile, ToolKind, WorkspaceFolder } from '../shared/types';
+import { AgyIcon, ClaudeIcon, ShellIcon } from './ToolIcons';
 
 interface NewTabModalProps {
   folders: WorkspaceFolder[];
@@ -141,7 +142,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               onClick={() => launch('claude')}
             >
               <div className="newtab-card-icon claude">
-                <Sparkles size={18} />
+                <ClaudeIcon size={18} />
               </div>
               <div className="newtab-card-body">
                 <div className="newtab-card-title">Claude Code</div>
@@ -157,7 +158,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               onClick={() => launch('agy')}
             >
               <div className="newtab-card-icon agy">
-                <Terminal size={18} />
+                <AgyIcon size={18} />
               </div>
               <div className="newtab-card-body">
                 <div className="newtab-card-title">AGY (Antigravity)</div>
@@ -185,7 +186,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
               onClick={() => launch('shell')}
             >
               <div className="newtab-card-icon shell">
-                <Terminal size={18} />
+                <ShellIcon size={18} />
               </div>
               <div className="newtab-card-body">
                 <div className="newtab-card-title">PowerShell / Shell</div>

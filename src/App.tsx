@@ -61,6 +61,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { NewTabModal } from './components/NewTabModal';
 import { ViceLogo } from './components/ViceLogo';
+import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
 import { getTerminalTheme } from './shared/themes';
 
 interface ToastItem {
@@ -86,7 +87,7 @@ export default function App() {
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(340);
+  const [sidebarWidth, setSidebarWidth] = useState(460);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
@@ -249,8 +250,13 @@ export default function App() {
         if (typeof s.savedWorkspace.sidebarOpen === 'boolean') {
           setSidebarOpen(s.savedWorkspace.sidebarOpen);
         }
-        if (typeof s.savedWorkspace.sidebarWidth === 'number') {
-          setSidebarWidth(Math.max(260, Math.min(540, s.savedWorkspace.sidebarWidth)));
+        if (
+          typeof s.savedWorkspace.sidebarWidth === 'number' &&
+          (s.savedWorkspace.layoutVersion || 0) >= 2
+        ) {
+          setSidebarWidth(Math.max(260, Math.min(460, s.savedWorkspace.sidebarWidth)));
+        } else {
+          setSidebarWidth(460);
         }
         if (s.savedWorkspace.selectedFolder) {
           setSelectedFolder(s.savedWorkspace.selectedFolder);
@@ -281,6 +287,7 @@ export default function App() {
       sessions.forEach((s, idx) => idToIdx.set(s.id, idx));
 
       const snapshot: SavedWorkspaceState = {
+        layoutVersion: 2,
         sidebarOpen,
         sidebarWidth,
         selectedFolder,
@@ -382,7 +389,7 @@ export default function App() {
   useEffect(() => {
     if (!isResizingSidebar) return;
     const onMove = (e: MouseEvent) => {
-      const next = Math.max(260, Math.min(540, e.clientX));
+      const next = Math.max(260, Math.min(460, e.clientX));
       setSidebarWidth(next);
     };
     const onUp = () => setIsResizingSidebar(false);
@@ -838,7 +845,7 @@ export default function App() {
             sessionId: sess.id,
             kind: 'done',
             title: `${sess.title} is running in the background`,
-            body: 'Right-click the tab or use Open → × in the sidebar to terminate it.',
+            body: 'Right-click the tab or use Active → × in the sidebar to terminate it.',
           },
         ]);
         setTimeout(() => {
@@ -896,7 +903,7 @@ export default function App() {
               {selectedFolder ? (
                 <>
                   <button
-                    className="launch-btn claude"
+                    className="launch-btn mono-claude"
                     onClick={() =>
                       handleLaunchNew({
                         tool: 'claude',
@@ -905,11 +912,11 @@ export default function App() {
                       })
                     }
                   >
-                    <span className="color-dot" style={{ background: activeProfile.color }} />
+                    <ClaudeIcon size={13} className="tool-svg-claude" />
                     Claude ({activeProfile.name})
                   </button>
                   <button
-                    className="launch-btn agy"
+                    className="launch-btn mono-agy"
                     onClick={() =>
                       handleLaunchNew({
                         tool: 'agy',
@@ -918,13 +925,14 @@ export default function App() {
                       })
                     }
                   >
+                    <AgyIcon size={13} className="tool-svg-agy" />
                     Start AGY
                   </button>
                   <button
-                    className="launch-btn dual"
+                    className="launch-btn mono-dual"
                     onClick={() => handleLaunchDual(selectedFolder)}
                   >
-                    <Zap size={13} /> Claude + AGY Side-by-Side
+                    <Zap size={13} color="var(--text-secondary)" /> Claude + AGY Side-by-Side
                   </button>
                   <button
                     className="launch-btn"
@@ -936,7 +944,7 @@ export default function App() {
                       })
                     }
                   >
-                    <Terminal size={13} /> Shell
+                    <ShellIcon size={13} className="tool-svg-shell" /> Shell
                   </button>
                 </>
               ) : (
@@ -1313,13 +1321,11 @@ export default function App() {
                   title={`${sess.title}\n${sess.cwd}\n${
                     isVisible
                       ? 'Visible · Middle-click / ×: hide to background (keeps running)'
-                      : 'Running in background · Click: focus · Right-click / Open → ×: terminate'
+                      : 'Running in background · Click: focus · Right-click / Active → ×: terminate'
                   }\nShortcut: Ctrl+${idx + 1} · Drag: dock to any pane edge`}
                 >
                   <span className={`status-dot ${sess.status}`} />
-                  <span className={`tool-tag ${sess.tool}`} style={{ padding: '1px 5px' }}>
-                    {sess.tool === 'claude' ? 'C' : sess.tool === 'agy' ? 'A' : '$'}
-                  </span>
+                  <ToolLogo tool={sess.tool} size={13} />
                   {sess.tool === 'claude' && sess.profileColor && (
                     <span
                       className="color-dot"

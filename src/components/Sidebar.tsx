@@ -27,6 +27,7 @@ import type {
   ToolKind,
   WorkspaceFolder,
 } from '../shared/types';
+import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './ToolIcons';
 
 interface SidebarProps {
   width: number;
@@ -239,7 +240,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title={`${selectedFolder}\n(Click to switch folder)`}
               >
                 <div className="workspace-icon-box">
-                  <FolderOpen size={16} color="var(--accent-primary)" />
+                  <FolderOpen size={16} color="var(--text-secondary)" />
                 </div>
                 <div className="workspace-hero-text">
                   <div className="workspace-hero-name">
@@ -294,11 +295,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             )}
 
-            {/* Launch Grid */}
+            {/* Launch Grid (sleek monochrome buttons + crisp tool icons) */}
             <div className="launch-buttons">
               <div className="split-launch-wrap" ref={claudeMenuRef}>
                 <button
-                  className="launch-btn claude"
+                  className="launch-btn mono-claude"
                   style={{ flex: 1 }}
                   title={`Start Claude Code with active account (${activeProfile.name})`}
                   onClick={() =>
@@ -309,12 +310,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     })
                   }
                 >
-                  <span className="color-dot" style={{ background: activeProfile.color }} />
+                  <ClaudeIcon size={13} className="tool-svg-claude" />
                   <span>Claude</span>
                 </button>
                 {profiles.length > 1 && (
                   <button
-                    className="launch-btn claude split-caret"
+                    className="launch-btn mono-claude split-caret"
                     title="Launch with a specific Claude account"
                     onClick={() => setClaudeMenuOpen((v) => !v)}
                   >
@@ -352,7 +353,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
 
               <button
-                className="launch-btn agy"
+                className="launch-btn mono-agy"
                 title="Start a new AGY session in this folder"
                 onClick={() =>
                   onLaunchNew({
@@ -362,15 +363,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   })
                 }
               >
+                <AgyIcon size={13} className="tool-svg-agy" />
                 <span>AGY</span>
               </button>
 
               <button
-                className="launch-btn dual"
+                className="launch-btn mono-dual"
                 title="Launch Claude + AGY side-by-side in this folder"
                 onClick={() => onLaunchDual(selectedFolder)}
               >
-                <Zap size={13} />
+                <Zap size={13} color="var(--text-secondary)" />
                 <span>Side-by-Side</span>
               </button>
 
@@ -379,7 +381,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title="Open a plain PowerShell terminal in this folder"
                 onClick={() => onLaunchNew({ tool: 'shell', cwd: selectedFolder })}
               >
-                <Terminal size={13} />
+                <ShellIcon size={13} className="tool-svg-shell" />
                 <span>Shell</span>
               </button>
             </div>
@@ -465,7 +467,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => setActiveView('sessions')}
         >
           <Layers size={13} />
-          <span>Open</span>
+          <span>Active</span>
           <span className={`nav-count ${waitingCount > 0 ? 'attention' : ''}`}>
             {sessions.length}
           </span>
@@ -558,7 +560,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 >
                   <div className="history-card-header">
                     <div className="history-badges">
-                      <span className={`tool-tag ${item.tool}`}>{item.tool}</span>
+                      <span className="tool-chip-mono">
+                        <ToolLogo tool={item.tool} size={12} />
+                        <span>{item.tool === 'claude' ? 'Claude' : 'AGY'}</span>
+                      </span>
                       {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
                         <span className="profile-tag">
                           <span
@@ -764,7 +769,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className={`status-dot ${sess.status}`} />
                       <div className="folder-info">
                         <div className="folder-card-name">
-                          <span className={`tool-tag ${sess.tool}`}>{sess.tool}</span>
+                          <ToolLogo tool={sess.tool} size={13} />
                           {sess.profileColor && (
                             <span
                               className="color-dot"
