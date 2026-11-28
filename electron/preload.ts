@@ -39,6 +39,7 @@ const api: TermDeskAPI = {
   restartSession: (sessionId) => ipcRenderer.invoke('pty:restart', sessionId),
   getSessionBuffer: (sessionId) => ipcRenderer.invoke('pty:getBuffer', sessionId),
   getCleanTranscript: (sessionId) => ipcRenderer.invoke('pty:getCleanTranscript', sessionId),
+  getSessionFeed: (sessionId) => ipcRenderer.invoke('pty:getFeed', sessionId),
 
   // Window controls
   minimizeWindow: () => ipcRenderer.send('window:minimize'),

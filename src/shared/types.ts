@@ -200,6 +200,35 @@ export interface SessionBufferSnapshot {
   seq: number;
 }
 
+export interface FeedToolCall {
+  name: string;
+  summary: string;
+  detail?: string;
+}
+
+export interface FeedFileRef {
+  path: string;
+  name: string;
+  kind: PreviewFileKind;
+  line?: number;
+  mediaUrl?: string;
+}
+
+export interface FeedMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'terminal';
+  text: string;
+  timestamp?: number;
+  tools?: FeedToolCall[];
+  files?: FeedFileRef[];
+}
+
+export interface SessionFeedSnapshot {
+  source: 'claude-jsonl' | 'terminal-reader';
+  messages: FeedMessage[];
+  updatedAt: number;
+}
+
 export interface FileInspectResult {
   ok: boolean;
   error?: string;
@@ -270,6 +299,7 @@ export interface TermDeskAPI {
   restartSession: (sessionId: string) => Promise<TerminalSession | null>;
   getSessionBuffer: (sessionId: string) => Promise<SessionBufferSnapshot>;
   getCleanTranscript: (sessionId: string) => Promise<string>;
+  getSessionFeed: (sessionId: string) => Promise<SessionFeedSnapshot>;
 
   // Window controls
   minimizeWindow: () => void;

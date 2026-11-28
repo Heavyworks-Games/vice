@@ -4,18 +4,22 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import {
   ArrowDown,
+  BellRing,
+  Check,
   CornerDownLeft,
   Folder,
   Globe,
   History,
   Layers,
   Menu,
+  MessageSquareText,
   Monitor,
   Plus,
   Power,
   RefreshCw,
   Send,
   Smartphone,
+  Terminal as TerminalIcon,
   Wifi,
   WifiOff,
   X,
@@ -37,6 +41,7 @@ import {
 } from '../remote/webTransport';
 import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './ToolIcons';
 import { PreviewFileIcon, PreviewPane } from './PreviewPane';
+import { MobileChatView } from './MobileChatView';
 import { ViceLogo } from './ViceLogo';
 
 interface MobileRemoteAppProps {
@@ -85,6 +90,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
 
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'chat' | 'terminal'>('chat');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'history' | 'folders' | 'active'>('history');
   const [promptDraft, setPromptDraft] = useState('');
@@ -180,9 +186,9 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
 
   openFileRef.current = handleOpenFileInTab;
 
-  // Mount / hydrate xterm for the currently selected session
+  // Mount / hydrate xterm for the currently selected session (only when in raw Terminal view)
   useEffect(() => {
-    if (!activeSession || !hostRef.current) return;
+    if (viewMode !== 'terminal' || !activeSession || !hostRef.current) return;
     const container = hostRef.current;
     const preset = getTerminalTheme(settings?.theme || 'obsidian');
 
@@ -286,7 +292,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [activeSession?.id, settings?.theme, conn.reconnectCount]);
+  }, [viewMode, activeSession?.id, settings?.theme, conn.reconnectCount]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -402,31 +408,54 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
         </div>
 
         <div className="mobile-header-right">
-          <button
-            className="mini-action-btn"
-            onClick={() => setFontSize((f) => Math.max(8, f - 1))}
-            title="Smaller font"
-          >
-            A−
-          </button>
-          <button
-            className="mini-action-btn"
-            onClick={() => setFontSize((f) => Math.min(20, f + 1))}
-            title="Larger font"
-          >
-            A+
-          </button>
-          <button
-            className={`mini-action-btn ${conn.fitToPhone ? 'active' : ''}`}
-            onClick={() => setRemoteFitToPhone(!conn.fitToPhone)}
-            title={
-              conn.fitToPhone
-                ? 'Fit to Phone ON (resizes PC PTY to phone width)'
-                : 'PC Width Master (keeps PC layout untouched)'
-            }
-          >
-            <Smartphone size={13} />
-          </button>
+          {activeSession && !activePreview && (
+            <div className="mobile-mode-switch" role="group" aria-label="View mode">
+              <button
+                className={viewMode === 'chat' ? 'active' : ''}
+                onClick={() => setViewMode('chat')}
+                title="Readable Chat / Reader View"
+              >
+                <MessageSquareText size={12} /> Chat
+              </button>
+              <button
+                className={viewMode === 'terminal' ? 'active' : ''}
+                onClick={() => setViewMode('terminal')}
+                title="Raw xterm Terminal"
+              >
+                <TerminalIcon size={12} /> Term
+              </button>
+            </div>
+          )}
+
+          {viewMode === 'terminal' && (
+            <>
+              <button
+                className="mini-action-btn"
+                onClick={() => setFontSize((f) => Math.max(8, f - 1))}
+                title="Smaller font"
+              >
+                A−
+              </button>
+              <button
+                className="mini-action-btn"
+                onClick={() => setFontSize((f) => Math.min(20, f + 1))}
+                title="Larger font"
+              >
+                A+
+              </button>
+              <button
+                className={`mini-action-btn ${conn.fitToPhone ? 'active' : ''}`}
+                onClick={() => setRemoteFitToPhone(!conn.fitToPhone)}
+                title={
+                  conn.fitToPhone
+                    ? 'Fit to Phone ON (resizes PC PTY to phone width)'
+                    : 'PC Width Master (keeps PC layout untouched)'
+                }
+              >
+                <Smartphone size={13} />
+              </button>
+            </>
+          )}
           <button
             className="mini-action-btn"
             onClick={onSwitchToDesktop}
@@ -518,6 +547,16 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
             onToggleZoom={() => {}}
             onDockDrop={() => {}}
           />
+        ) : activeSession && viewMode === 'chat' ? (
+          <MobileChatView
+            session={activeSession}
+            fontFamily={
+              settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
+            }
+            reconnectCount={conn.reconnectCount}
+            onOpenFile={handleOpenFileInTab}
+            onSwitchToTerminal={() => setViewMode('terminal')}
+          />
         ) : activeSession ? (
           <div className="mobile-term-wrap">
             <div className="mobile-term-host" ref={hostRef} />
@@ -557,9 +596,28 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
         )}
       </main>
 
-      {/* Mobile Touch Quick-Keys & Prompt Composer */}
+      {/* Mobile Smart Approval Bar + Touch Quick-Keys & Prompt Composer */}
       {activeSession && !conn.readOnly && (
         <div className="mobile-input-dock">
+          {activeSession.status === 'waiting' && (
+            <div className="mobile-approval-bar">
+              <span className="mobile-approval-label">
+                <BellRing size={13} /> Approval needed
+              </span>
+              <div className="mobile-approval-btns">
+                <button className="approve-btn allow" onClick={() => sendKey('y\r')}>
+                  <Check size={13} /> Allow
+                </button>
+                <button className="approve-btn confirm" onClick={() => sendKey('\r')}>
+                  <CornerDownLeft size={12} /> Enter
+                </button>
+                <button className="approve-btn deny" onClick={() => sendKey('n\r')}>
+                  <X size={13} /> Deny
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="mobile-quick-keys">
             <button onClick={() => sendKey('\x1b')}>Esc</button>
             <button onClick={() => sendKey('\t')}>Tab</button>

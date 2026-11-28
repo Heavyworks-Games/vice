@@ -20,6 +20,7 @@ import { SettingsStore } from './services/settingsStore';
 import { scanAllHistory } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
+import { buildSessionFeed } from './services/sessionFeed';
 import { getGitStatus } from './services/gitService';
 import {
   classifyFileKind,
@@ -500,6 +501,9 @@ function registerIpc(): void {
   ipcMain.handle('pty:getBuffer', (_e, sessionId: string) => ptyManager.getBuffer(sessionId));
   ipcMain.handle('pty:getCleanTranscript', (_e, sessionId: string) =>
     ptyManager.getCleanTranscript(sessionId)
+  );
+  ipcMain.handle('pty:getFeed', (_e, sessionId: string) =>
+    buildSessionFeed(sessionId, ptyManager, settingsStore, false)
   );
 
   // Window controls (Close hides to System Tray; Quit from Tray exits fully)

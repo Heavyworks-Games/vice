@@ -10,6 +10,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
 import { createDefaultRemoteSettings, type SettingsStore } from './settingsStore';
 import type { PtyManager } from './ptyManager';
+import { buildSessionFeed } from './sessionFeed';
 import { scanAllHistory } from './historyScanner';
 import { getGitStatus } from './gitService';
 import {
@@ -1323,6 +1324,8 @@ export class RemoteBridge extends EventEmitter {
         return this.ptyManager.getBuffer(String(args[0] || ''));
       case 'getCleanTranscript':
         return this.ptyManager.getCleanTranscript(String(args[0] || ''));
+      case 'getSessionFeed':
+        return buildSessionFeed(String(args[0] || ''), this.ptyManager, this.settingsStore, true);
       case 'inspectLocalFile':
         return this.inspectFileForRemote(
           String(args[0] || ''),

@@ -250,6 +250,7 @@ export function installRemoteBrowserTransport(): void {
     restartSession: (sessionId) => callRpc('restartSession', sessionId),
     getSessionBuffer: (sessionId) => callRpc('getSessionBuffer', sessionId),
     getCleanTranscript: (sessionId) => callRpc('getCleanTranscript', sessionId),
+    getSessionFeed: (sessionId) => callRpc('getSessionFeed', sessionId),
 
     minimizeWindow: () => {},
     maximizeWindow: () => {},
