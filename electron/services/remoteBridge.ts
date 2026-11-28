@@ -809,15 +809,24 @@ export class RemoteBridge extends EventEmitter {
     const cfBin = findCloudflaredBinary();
     if (!cfBin) throw new Error('cloudflared binary not found.');
 
+    // Use HTTP/2 over TCP 443 instead of UDP QUIC (port 7844) which many ISPs/firewalls block,
+    // causing Cloudflare Error 1033.
     const args =
       cfg.mode === 'named'
-        ? ['tunnel', '--no-autoupdate', 'run', '--token', cfg.namedTunnelToken]
-        : ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${cfg.port}`];
+        ? ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run', '--token', cfg.namedTunnelToken]
+        : [
+            'tunnel',
+            '--no-autoupdate',
+            '--protocol',
+            'http2',
+            '--url',
+            `http://127.0.0.1:${cfg.port}`,
+          ];
 
     this.pushLog(
       cfg.mode === 'named'
-        ? 'Starting Cloudflare Named Tunnel...'
-        : 'Starting Cloudflare Quick Tunnel...'
+        ? 'Starting Cloudflare Named Tunnel (HTTP/2)...'
+        : 'Starting Cloudflare Quick Tunnel (HTTP/2)...'
     );
 
     const proc = spawn(cfBin, args, {
@@ -828,11 +837,23 @@ export class RemoteBridge extends EventEmitter {
 
     await new Promise<void>((resolve, reject) => {
       let settled = false;
+      let foundUrl: string | undefined;
+      let registered = false;
+
+      const tryFinishQuick = () => {
+        if (settled || !foundUrl || !registered) return;
+        settled = true;
+        clearTimeout(timer);
+        this.publicUrl = foundUrl;
+        this.pushLog(`Quick Tunnel registered & ready: ${this.publicUrl}`);
+        // Short grace so Cloudflare edge DNS/routing propagates before user scans QR
+        setTimeout(resolve, 900);
+      };
+
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
           if (cfg.mode === 'named') {
-            // Named tunnel may still be connecting; resolve with configured URL
             const url = cfg.namedPublicUrl
               ? /^https?:\/\//i.test(cfg.namedPublicUrl)
                 ? cfg.namedPublicUrl
@@ -840,11 +861,17 @@ export class RemoteBridge extends EventEmitter {
               : undefined;
             this.publicUrl = url;
             resolve();
+          } else if (foundUrl && !registered) {
+            reject(
+              new Error(
+                'Cloudflare assigned a URL but tunnel registration did not complete (35s). Check firewall/internet and retry.'
+              )
+            );
           } else {
-            reject(new Error('Timed out waiting for Cloudflare Quick Tunnel URL (25s).'));
+            reject(new Error('Timed out waiting for Cloudflare Quick Tunnel (35s).'));
           }
         }
-      }, 25000);
+      }, 35000);
 
       const onOutput = (chunk: Buffer) => {
         const text = chunk.toString('utf8');
@@ -852,20 +879,23 @@ export class RemoteBridge extends EventEmitter {
           const clean = line.trim();
           if (!clean) continue;
           if (
-            /trycloudflare\.com|Registered tunnel connection|ERR|error|failed|connected/i.test(
+            /trycloudflare\.com|Registered tunnel connection|ERR|error|failed|connected|protocol/i.test(
               clean
             )
           ) {
-            this.pushLog(clean.slice(0, 180));
+            this.pushLog(clean.slice(0, 200));
+            this.emitStatus();
           }
           if (cfg.mode === 'quick') {
             const match = clean.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-            if (match && !settled) {
-              settled = true;
-              clearTimeout(timer);
-              this.publicUrl = match[0];
-              this.pushLog(`Quick Tunnel live: ${this.publicUrl}`);
-              resolve();
+            if (match && !foundUrl) {
+              foundUrl = match[0];
+              this.pushLog(`Assigned URL ${foundUrl} — waiting for edge registration...`);
+              tryFinishQuick();
+            }
+            if (/Registered tunnel connection/i.test(clean) && !registered) {
+              registered = true;
+              tryFinishQuick();
             }
           } else if (cfg.mode === 'named') {
             if (/Registered tunnel connection/i.test(clean) && !settled) {
@@ -877,7 +907,7 @@ export class RemoteBridge extends EventEmitter {
                   : `https://${cfg.namedPublicUrl}`
                 : undefined;
               this.pushLog('Cloudflare Named Tunnel registered and connected.');
-              resolve();
+              setTimeout(resolve, 500);
             }
           }
         }
