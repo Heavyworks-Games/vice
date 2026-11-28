@@ -1,7 +1,7 @@
 {
   "name": "vice",
   "version": "0.1.0",
-  "description": "Unified Windows ConPTY desktop terminal for Claude Code (multi-account) and Antigravity (agy) with drag-and-drop docking and unified chat history",
+  "description": "Vice",
   "author": "Vice",
   "main": "dist-electron/main.js",
   "scripts": {
