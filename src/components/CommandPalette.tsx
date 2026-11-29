@@ -6,6 +6,7 @@ import {
   History,
   KeyRound,
   Maximize2,
+  Palette,
   Plus,
   Radio,
   RefreshCw,
@@ -18,8 +19,10 @@ import type {
   ClaudeProfile,
   HistoryItem,
   TerminalSession,
+  TerminalThemeId,
   WorkspaceFolder,
 } from '../shared/types';
+import { TERMINAL_THEMES } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
 
 interface PaletteAction {
@@ -51,6 +54,7 @@ interface CommandPaletteProps {
   onOpenAccounts: () => void;
   onOpenSettings: () => void;
   onRefreshHistory: () => void;
+  onSelectTheme?: (themeId: TerminalThemeId) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -73,6 +77,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenAccounts,
   onOpenSettings,
   onRefreshHistory,
+  onSelectTheme,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -245,6 +250,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    if (onSelectTheme) {
+      for (const preset of Object.values(TERMINAL_THEMES)) {
+        list.push({
+          id: `theme-${preset.id}`,
+          group: 'Themes',
+          label: `Theme: ${preset.name}`,
+          sublabel: preset.id,
+          icon: <Palette size={14} color={preset.swatch[1]} />,
+          run: () => onSelectTheme(preset.id),
+        });
+      }
+    }
+
     for (const h of historyItems.slice(0, 60)) {
       list.push({
         id: `hist-${h.tool}-${h.id}`,
@@ -280,6 +298,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenAccounts,
     onOpenSettings,
     onRefreshHistory,
+    onOpenFileInTab,
+    onSelectTheme,
   ]);
 
   const filtered = useMemo(() => {

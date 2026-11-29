@@ -10,11 +10,21 @@ export type LayoutMode = 'single' | 'split-h' | 'split-v' | 'grid';
 
 export type TerminalThemeId =
   | 'obsidian'
-  | 'rose-pine'
+  | 'oled-black'
+  | 'github-dark'
   | 'tokyo-night'
   | 'catppuccin'
-  | 'github-dark'
-  | 'solarized-dark';
+  | 'rose-pine'
+  | 'solarized-dark'
+  | 'dracula'
+  | 'gruvbox-dark'
+  | 'kanagawa'
+  | 'monokai-pro'
+  | 'one-dark'
+  | 'ayu-dark'
+  | 'everforest'
+  | 'crimson-noir'
+  | 'emerald-matrix';
 
 export interface ClaudeProfile {
   id: string;

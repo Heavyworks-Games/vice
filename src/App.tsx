@@ -2305,6 +2305,12 @@ export default function App() {
           }}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onRefreshHistory={refreshHistory}
+          onSelectTheme={(themeId) => {
+            window.termdesk
+              .updateSettings({ theme: themeId })
+              .then(setSettings)
+              .catch(() => {});
+          }}
         />
       )}
 
