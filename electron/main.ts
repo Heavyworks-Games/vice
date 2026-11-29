@@ -597,6 +597,18 @@ function registerIpc(): void {
       mainWindow?.close();
     }
   });
+  ipcMain.on('window:newInstance', () => {
+    const args = app.isPackaged ? ['--new-window'] : [app.getAppPath(), '--new-window'];
+    const child = spawn(process.execPath, args, {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+  });
+  ipcMain.on('window:quitApp', () => {
+    isQuitting = true;
+    app.quit();
+  });
 
   // Remote Access (Cloudflare Tunnel + Local HTTP/WS Bridge)
   ipcMain.handle('remote:status', () => remoteBridge.getStatus());

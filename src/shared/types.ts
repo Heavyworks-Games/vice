@@ -441,6 +441,8 @@ export interface TermDeskAPI {
   minimizeWindow: () => void;
   maximizeWindow: () => void;
   closeWindow: () => void;
+  openNewWindow: () => void;
+  quitApp: () => void;
   getPathForFile: (file: File) => string;
 
   // Remote Access (Cloudflare Tunnel + Local HTTP/WS Bridge)

@@ -178,16 +178,34 @@ button {
   -webkit-app-region: no-drag;
 }
 
+.brand-menu-wrap {
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+
 .brand {
+  height: 26px;
+  padding: 0 7px 0 5px;
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text-primary);
-  margin-right: 4px;
+  margin-right: 2px;
   white-space: nowrap;
+  transition: background 100ms ease;
+}
+.brand:hover,
+.brand.active {
+  background: var(--bg-hover);
+}
+.brand-menu-wrap .dropdown-menu {
+  left: 0;
+  right: auto;
+  min-width: 224px;
 }
 
 .palette-trigger {

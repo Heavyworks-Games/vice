@@ -151,6 +151,8 @@ export default function App() {
   const [usagePopoverOpen, setUsagePopoverOpen] = useState(false);
   const usageMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const [brandMenuOpen, setBrandMenuOpen] = useState(false);
+  const brandMenuRef = useRef<HTMLDivElement | null>(null);
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [themePopoverOpen, setThemePopoverOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -553,6 +555,9 @@ export default function App() {
   // Close dropdowns / tab context menu on outside click
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
+      if (brandMenuRef.current && !brandMenuRef.current.contains(e.target as Node)) {
+        setBrandMenuOpen(false);
+      }
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
         setAccountDropdownOpen(false);
       }
@@ -568,6 +573,7 @@ export default function App() {
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        setBrandMenuOpen(false);
         setTabMenu(null);
         setThemePopoverOpen(false);
         setUsagePopoverOpen(false);
@@ -1676,9 +1682,132 @@ export default function App() {
       {/* Ultra-Calm Minimal Titlebar (Ghostty / Warp style) */}
       <header className="titlebar">
         <div className="titlebar-left">
-          <div className="brand">
-            <ViceLogo size={20} />
-            <span>Vice Terminal</span>
+          <div className="brand-menu-wrap" ref={brandMenuRef}>
+            <button
+              className={`brand ${brandMenuOpen ? 'active' : ''}`}
+              onClick={() => setBrandMenuOpen((v) => !v)}
+              title="Vice Terminal Menu (New Terminal / New Window / Quit)"
+            >
+              <ViceLogo size={20} />
+              <span>Vice Terminal</span>
+              <ChevronDown size={11} color="var(--text-muted)" />
+            </button>
+
+            {brandMenuOpen && (
+              <div className="dropdown-menu">
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    setNewTabModalOpen(true);
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <Plus size={13} /> New Terminal Tab...
+                  </span>
+                  <span className="ctx-kbd">Ctrl+Shift+T</span>
+                </button>
+                {!isRemoteBrowser && (
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setBrandMenuOpen(false);
+                      window.termdesk.openNewWindow();
+                    }}
+                  >
+                    <span className="ctx-item-left">
+                      <ExternalLink size={13} /> New Window
+                    </span>
+                  </button>
+                )}
+                <div className="dropdown-sep" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    handleLaunchNew({ tool: 'claude', cwd: selectedFolder || '' });
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <ClaudeIcon size={13} className="tool-svg-claude" /> New Claude ({activeProfile.name})
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    handleLaunchNew({ tool: 'agy', cwd: selectedFolder || '' });
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <AgyIcon size={13} className="tool-svg-agy" /> New AGY
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    handleLaunchNew({ tool: 'shell', cwd: selectedFolder || '' });
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <ShellIcon size={13} className="tool-svg-shell" /> New PowerShell
+                  </span>
+                </button>
+                <div className="dropdown-sep" />
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    handlePickAndOpenFile().catch(() => {});
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <FolderOpen size={13} /> Open File Preview...
+                  </span>
+                  <span className="ctx-kbd">Ctrl+Shift+O</span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    setSettingsModalOpen(true);
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <Settings size={13} /> Settings
+                  </span>
+                </button>
+                {!isRemoteBrowser && (
+                  <>
+                    <div className="dropdown-sep" />
+                    <button
+                      className="dropdown-item"
+                      onClick={() => {
+                        setBrandMenuOpen(false);
+                        window.termdesk.closeWindow();
+                      }}
+                    >
+                      <span className="ctx-item-left">
+                        <EyeOff size={13} /> Hide to Tray
+                      </span>
+                    </button>
+                    <button
+                      className="dropdown-item danger"
+                      style={{ color: 'var(--accent-danger)' }}
+                      onClick={() => {
+                        setBrandMenuOpen(false);
+                        window.termdesk.quitApp();
+                      }}
+                    >
+                      <span className="ctx-item-left">
+                        <Power size={13} /> Quit Vice Terminal
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <button

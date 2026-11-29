@@ -45,6 +45,8 @@ const api: TermDeskAPI = {
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
+  openNewWindow: () => ipcRenderer.send('window:newInstance'),
+  quitApp: () => ipcRenderer.send('window:quitApp'),
   getPathForFile: (file: File) => {
     try {
       return webUtils.getPathForFile(file);

@@ -255,6 +255,8 @@ export function installRemoteBrowserTransport(): void {
     minimizeWindow: () => {},
     maximizeWindow: () => {},
     closeWindow: () => {},
+    openNewWindow: () => {},
+    quitApp: () => {},
     getPathForFile: () => '',
 
     getRemoteStatus: () => Promise.resolve(emptyRemoteStatus),
