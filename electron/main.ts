@@ -777,8 +777,32 @@ function registerIpc(): void {
   );
 }
 
-// Multi-instance enabled: launching `vice` again spawns an independent window!
-app.whenReady().then(() => {
+// Single-instance by default so launching from Start Menu / shortcut restores the existing tray window
+// instead of spawning duplicate instances. Pass `--new-window` if an explicit extra instance is ever wanted.
+const forceNewWindow = process.argv.includes('--new-window');
+const gotSingleInstanceLock = forceNewWindow ? true : app.requestSingleInstanceLock();
+
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, commandLine, workingDirectory) => {
+    const folderArg = extractFolderArg(commandLine, workingDirectory);
+    if (folderArg && settingsStore) {
+      settingsStore.pinFolder(folderArg);
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+    } else {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    if (folderArg) {
+      sendToRenderer('workspace:openFolder', folderArg);
+    }
+  });
+
+  app.whenReady().then(() => {
   protocol.handle('vice-file', (request) => {
     try {
       const u = new URL(request.url);
@@ -825,19 +849,20 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  globalShortcut.unregisterAll();
-  remoteBridge?.stop().catch(() => {});
-  ptyManager?.killAll();
-  if (tray) {
-    tray.destroy();
-    tray = null;
-  }
-});
+  app.on('before-quit', () => {
+    isQuitting = true;
+    globalShortcut.unregisterAll();
+    remoteBridge?.stop().catch(() => {});
+    ptyManager?.killAll();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
+  });
 
-app.on('window-all-closed', () => {
-  if (isQuitting && process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+  app.on('window-all-closed', () => {
+    if (isQuitting && process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}
