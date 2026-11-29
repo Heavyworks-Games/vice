@@ -13,10 +13,93 @@ function encodeClaudeProjectDir(cwd: string): string {
   return cwd.replace(/[:\\/ ]/g, '-');
 }
 
-function guessMaxContext(model?: string): number {
-  if (!model) return 200_000;
-  if (/\[1m\]|1m/i.test(model)) return 1_000_000;
-  return 200_000;
+function parseContextLimitFromText(value?: string): number | undefined {
+  if (!value) return undefined;
+  const m = value.match(/\[(\d+(?:\.\d+)?)\s*([km])\]/i);
+  if (m) {
+    const num = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    if (Number.isFinite(num) && num > 0) {
+      return Math.round(num * (unit === 'm' ? 1_000_000 : 1_000));
+    }
+  }
+  if (/\b1m\b/i.test(value)) return 1_000_000;
+  return undefined;
+}
+
+function readJsonSafe(filePath: string): Record<string, unknown> | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detects an explicit context window limit ONLY when declared by the session model,
+ * CLI args, local Claude settings.json, or when live usage already exceeded 200k.
+ * Never hardcodes an assumed 200k cap when the real limit is unknown.
+ */
+function detectMaxContext(opts: {
+  model?: string;
+  extraArgs?: string[];
+  profileConfigDir: string;
+  cwd?: string;
+  lastContext: number;
+}): number | undefined {
+  // 1) Explicit model string from .jsonl (e.g. claude-opus-4-6[1m])
+  const fromModel = parseContextLimitFromText(opts.model);
+  if (fromModel) return fromModel;
+
+  // 2) Explicit --model CLI arg passed when launching session
+  if (opts.extraArgs && opts.extraArgs.length > 0) {
+    for (const arg of opts.extraArgs) {
+      const fromArg = parseContextLimitFromText(arg);
+      if (fromArg) return fromArg;
+    }
+  }
+
+  // 3) Local Claude Code config files (project-level overrides profile-level)
+  const configCandidates: string[] = [];
+  if (opts.cwd) {
+    configCandidates.push(
+      path.join(opts.cwd, '.claude', 'settings.local.json'),
+      path.join(opts.cwd, '.claude', 'settings.json')
+    );
+  }
+  configCandidates.push(
+    path.join(opts.profileConfigDir, 'settings.local.json'),
+    path.join(opts.profileConfigDir, 'settings.json')
+  );
+
+  for (const cfgPath of configCandidates) {
+    const cfg = readJsonSafe(cfgPath);
+    if (!cfg) continue;
+    const env = (cfg.env && typeof cfg.env === 'object' ? cfg.env : {}) as Record<string, unknown>;
+    const explicitNum =
+      Number(cfg.contextWindow) ||
+      Number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ||
+      Number(env.MAX_CONTEXT_TOKENS) ||
+      0;
+    if (explicitNum >= 32_000) return explicitNum;
+
+    const cfgModel =
+      (typeof cfg.model === 'string' && cfg.model) ||
+      (typeof env.ANTHROPIC_MODEL === 'string' && env.ANTHROPIC_MODEL) ||
+      '';
+    const fromCfgModel = parseContextLimitFromText(cfgModel);
+    if (fromCfgModel) return fromCfgModel;
+  }
+
+  // 4) If live context already exceeded 200k, the session is clearly using a 1M context window
+  if (opts.lastContext > 200_000) {
+    return 1_000_000;
+  }
+
+  return undefined;
 }
 
 function locateClaudeSessionJsonl(
@@ -101,8 +184,6 @@ export function getSessionContextUsage(
   const empty: SessionContextUsage = {
     available: false,
     contextTokens: 0,
-    maxContextTokens: 200_000,
-    pct: 0,
     outputTokens: 0,
     turns: 0,
   };
@@ -110,6 +191,7 @@ export function getSessionContextUsage(
   const session = ptyManager.listSessions().find((s) => s.id === sessionId);
   if (!session || session.tool !== 'claude') return empty;
 
+  const profile = settingsStore.getProfileById(session.profileId);
   const jsonlPath = locateClaudeSessionJsonl(session, settingsStore);
   if (!jsonlPath) return empty;
 
@@ -150,8 +232,17 @@ export function getSessionContextUsage(
     }
 
     if (lastContext <= 0) return empty;
-    const maxContextTokens = guessMaxContext(model);
-    const pct = Math.min(100, Math.round((lastContext / maxContextTokens) * 100));
+    const maxContextTokens = detectMaxContext({
+      model,
+      extraArgs: session.extraArgs,
+      profileConfigDir: profile.configDir,
+      cwd: session.cwd,
+      lastContext,
+    });
+    const pct =
+      maxContextTokens && maxContextTokens > 0
+        ? Math.min(100, Math.round((lastContext / maxContextTokens) * 100))
+        : undefined;
     return {
       available: true,
       contextTokens: lastContext,

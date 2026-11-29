@@ -990,30 +990,47 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               {(gitStatus.behind || 0) > 0 && <span>↓{gitStatus.behind}</span>}
             </button>
           )}
-          {ctxUsage?.available && (
-            <span
-              className={`ctx-usage-pill ${
-                ctxUsage.pct >= 85
-                  ? 'critical'
-                  : ctxUsage.pct >= 65
-                    ? 'warn'
-                    : ''
-              }`}
-              title={`Context: ${Math.round(ctxUsage.contextTokens / 1000)}k / ${Math.round(
-                ctxUsage.maxContextTokens / 1000
-              )}k tokens (${ctxUsage.pct}%)\nModel: ${
-                ctxUsage.model || 'Claude'
-              }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${ctxUsage.turns} turns · 0 extra tokens`}
-            >
-              <span className="ctx-usage-bar">
-                <span
-                  className="ctx-usage-fill"
-                  style={{ width: `${Math.min(100, ctxUsage.pct)}%` }}
-                />
+          {ctxUsage?.available && (() => {
+            const ctxLabel =
+              ctxUsage.contextTokens >= 1_000_000
+                ? `${(ctxUsage.contextTokens / 1_000_000).toFixed(2)}M`
+                : ctxUsage.contextTokens >= 1_000
+                  ? `${Math.round(ctxUsage.contextTokens / 1_000)}k`
+                  : String(ctxUsage.contextTokens);
+            const hasLimit = typeof ctxUsage.pct === 'number' && Boolean(ctxUsage.maxContextTokens);
+            const limitLabel = ctxUsage.maxContextTokens
+              ? ctxUsage.maxContextTokens >= 1_000_000
+                ? `${ctxUsage.maxContextTokens / 1_000_000}M`
+                : `${Math.round(ctxUsage.maxContextTokens / 1_000)}k`
+              : '';
+            const levelClass = hasLimit
+              ? ctxUsage.pct! >= 85
+                ? 'critical'
+                : ctxUsage.pct! >= 65
+                  ? 'warn'
+                  : ''
+              : '';
+            return (
+              <span
+                className={`ctx-usage-pill ${levelClass}`}
+                title={`Context: ${ctxUsage.contextTokens.toLocaleString()} tokens${
+                  hasLimit ? ` / ${limitLabel} (${ctxUsage.pct}%)` : ''
+                }\nModel: ${ctxUsage.model || 'Claude'}\nOutput: ${Math.round(
+                  ctxUsage.outputTokens / 1000
+                )}k · ${ctxUsage.turns} turns · 0 extra tokens`}
+              >
+                {hasLimit && (
+                  <span className="ctx-usage-bar">
+                    <span
+                      className="ctx-usage-fill"
+                      style={{ width: `${Math.min(100, ctxUsage.pct!)}%` }}
+                    />
+                  </span>
+                )}
+                <span>{hasLimit ? `${ctxLabel} · ${ctxUsage.pct}%` : `${ctxLabel} ctx`}</span>
               </span>
-              <span>{ctxUsage.pct}%</span>
-            </span>
-          )}
+            );
+          })()}
           <span
             className="pane-cwd"
             title={`${session.cwd}\n(Click to copy full path)`}

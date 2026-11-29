@@ -178,8 +178,8 @@ export interface GitWorktreeInfo {
 export interface SessionContextUsage {
   available: boolean;
   contextTokens: number;
-  maxContextTokens: number;
-  pct: number;
+  maxContextTokens?: number;
+  pct?: number;
   outputTokens: number;
   turns: number;
   model?: string;
