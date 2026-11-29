@@ -11,6 +11,9 @@ export type LayoutMode = 'single' | 'split-h' | 'split-v' | 'grid';
 export type TerminalThemeId =
   | 'obsidian'
   | 'oled-black'
+  | 'arc-midnight'
+  | 'zinc-studio'
+  | 'carbon-copper'
   | 'github-dark'
   | 'tokyo-night'
   | 'catppuccin'
@@ -24,7 +27,11 @@ export type TerminalThemeId =
   | 'ayu-dark'
   | 'everforest'
   | 'crimson-noir'
-  | 'emerald-matrix';
+  | 'emerald-matrix'
+  | 'alabaster-light'
+  | 'warm-paper'
+  | 'github-light'
+  | 'catppuccin-latte';
 
 export interface ClaudeProfile {
   id: string;
@@ -95,6 +102,7 @@ export interface CreateSessionRequest {
   cwd: string;
   title?: string;
   profileId?: string;
+  sourceProfileId?: string;
   resumeId?: string;
   forkSession?: boolean;
   continueLatest?: boolean;

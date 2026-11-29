@@ -4913,3 +4913,188 @@ body,
   font-weight: 600;
   color: var(--text-secondary);
 }
+
+
+/* === Live Full-UI Theme Switcher Popover & Light/Dark Theme Harmonization === */
+.theme-menu-wrap {
+  position: relative;
+}
+
+.theme-popover {
+  right: 0;
+  left: auto;
+  top: calc(100% + 6px);
+  width: 396px;
+  max-width: 92vw;
+  padding: 6px;
+}
+
+.theme-popover-scroll {
+  max-height: 440px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 4px 6px;
+}
+
+.theme-popover-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.theme-popover-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.theme-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.theme-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.theme-pop-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.theme-pop-item.selected {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.theme-pop-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.theme-pop-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.theme-pop-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Cross-Account Claude History Picker */
+.profile-tag.clickable {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.profile-tag.clickable:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent-primary);
+}
+
+.history-acct-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Full-UI Theme Consistency (Modern Dark + Clean Light Modes) */
+.app-shell {
+  color: var(--text-primary);
+}
+
+.btn.primary {
+  color: var(--btn-primary-text, #0d0e11);
+}
+
+.pasted-shot-pill {
+  background: var(--bg-panel);
+}
+
+.app-shell[data-theme-mode='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+.app-shell[data-theme-mode='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.32);
+}
+
+.app-shell[data-theme-mode='light'] .tool-chip-mono,
+.app-shell[data-theme-mode='light'] .git-pill,
+.app-shell[data-theme-mode='light'] .git-pill.dirty,
+.app-shell[data-theme-mode='light'] .history-folder-chip,
+.app-shell[data-theme-mode='light'] .status-font-control {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: var(--border-default);
+  color: var(--text-secondary);
+}
+
+.app-shell[data-theme-mode='light'] .history-card,
+.app-shell[data-theme-mode='light'] .folder-card {
+  background: var(--bg-panel);
+  border-color: var(--border-subtle);
+}
+
+.app-shell[data-theme-mode='light'] .history-card:hover,
+.app-shell[data-theme-mode='light'] .folder-card:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.app-shell[data-theme-mode='light'] .dropdown-menu,
+.app-shell[data-theme-mode='light'] .term-context-menu,
+.app-shell[data-theme-mode='light'] .modal-card,
+.app-shell[data-theme-mode='light'] .palette-card {
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+}
+
+.app-shell[data-theme-mode='light'] .preview-floating-bar {
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.15);
+}
+
+.app-shell[data-theme-mode='light'] .remote-access-btn.live {
+  background: rgba(5, 150, 105, 0.12);
+  border-color: rgba(5, 150, 105, 0.4);
+  color: #047857;
+}
+
+.app-shell[data-theme-mode='light'] .update-trigger-btn.has-update {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}

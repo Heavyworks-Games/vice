@@ -41,6 +41,7 @@ interface SettingsModalProps {
   tools: ToolAvailability | null;
   onClose: () => void;
   onSave: (patch: Partial<AppSettings>) => Promise<void>;
+  onApplyThemeLive?: (themeId: TerminalThemeId) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -48,6 +49,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   tools,
   onClose,
   onSave,
+  onApplyThemeLive,
 }) => {
   const [fontSize, setFontSize] = useState(settings.fontSize);
   const [fontFamily, setFontFamily] = useState(settings.fontFamily);
@@ -222,37 +224,62 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </label>
           </div>
 
-          {/* Theme Picker */}
+          {/* Theme Picker (Full UI + Terminal Themes — Applies Live on Click!) */}
           <div className="card-box">
-            <div style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <Palette size={14} color="var(--accent-primary)" /> Color Theme
+            <div style={{ fontWeight: 600, fontSize: 13.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 7 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Palette size={14} color="var(--accent-primary)" /> Interface &amp; Terminal Theme
+              </span>
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 500 }}>
+                {Object.keys(TERMINAL_THEMES).length} themes · instant live apply
+              </span>
             </div>
-            <div className="theme-grid">
-              {Object.values(TERMINAL_THEMES).map((preset) => (
-                <button
-                  type="button"
-                  key={preset.id}
-                  className={`theme-card ${theme === preset.id ? 'selected' : ''}`}
-                  onClick={() => setTheme(preset.id)}
-                >
-                  <div className="theme-swatches">
-                    {preset.swatch.map((c, idx) => (
-                      <span
-                        key={idx}
-                        style={{
-                          width: 14,
-                          height: 14,
-                          borderRadius: 4,
-                          background: c,
-                          border: '1px solid rgba(255,255,255,0.16)',
+
+            {(
+              [
+                ['modern', 'Modern Minimal'],
+                ['dark', 'Rich Dark'],
+                ['light', 'Clean Light'],
+              ] as const
+            ).map(([catKey, catLabel]) => {
+              const items = Object.values(TERMINAL_THEMES).filter((t) => t.category === catKey);
+              return (
+                <div key={catKey} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    {catLabel}
+                  </div>
+                  <div className="theme-grid">
+                    {items.map((preset) => (
+                      <button
+                        type="button"
+                        key={preset.id}
+                        className={`theme-card ${theme === preset.id ? 'selected' : ''}`}
+                        onClick={() => {
+                          setTheme(preset.id);
+                          onApplyThemeLive?.(preset.id);
                         }}
-                      />
+                      >
+                        <div className="theme-swatches">
+                          {preset.swatch.map((c, idx) => (
+                            <span
+                              key={idx}
+                              style={{
+                                width: 15,
+                                height: 15,
+                                borderRadius: 4,
+                                background: c,
+                                border: '1px solid rgba(128,128,128,0.35)',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{preset.name}</span>
+                      </button>
                     ))}
                   </div>
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>{preset.name}</span>
-                </button>
-              ))}
-            </div>
+                </div>
+              );
+            })}
           </div>
 
           {/* Tool Diagnostics */}

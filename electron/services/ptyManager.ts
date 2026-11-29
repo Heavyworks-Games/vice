@@ -246,6 +246,13 @@ export class PtyManager extends EventEmitter {
         env.CLAUDE_CONFIG_DIR = profile.configDir;
       }
 
+      // Cross-account Claude resume: if resuming a chat created under another profile (Account A -> Account B),
+      // copy its <resumeId>.jsonl (and companion session folder if any) into the target profile's projects dir
+      // so `claude --resume <id>` loads the exact conversation seamlessly under Account B!
+      if (req.resumeId) {
+        this.ensureClaudeSessionInProfile(req.resumeId, profile.configDir, req.sourceProfileId);
+      }
+
       const args: string[] = [];
       if (req.resumeId) {
         args.push('--resume', req.resumeId);
@@ -288,6 +295,77 @@ export class PtyManager extends EventEmitter {
       spawn: { file: resolvedShell, args: shellArgs },
       env,
     };
+  }
+
+  private ensureClaudeSessionInProfile(
+    resumeId: string,
+    targetConfigDir: string,
+    sourceProfileId?: string
+  ): void {
+    try {
+      const allProfiles = this.settingsStore.get().profiles;
+      const targetNorm = normalizeWinPath(targetConfigDir).toLowerCase();
+      const targetProjects = path.join(targetConfigDir, 'projects');
+
+      // Find source <resumeId>.jsonl (prefer explicit sourceProfileId, else search all other profiles)
+      const orderedSources = sourceProfileId
+        ? [
+            ...allProfiles.filter((p) => p.id === sourceProfileId),
+            ...allProfiles.filter((p) => p.id !== sourceProfileId),
+          ]
+        : allProfiles;
+
+      let srcJsonl: string | null = null;
+      let srcProjectFolderName = '';
+      let srcMtime = 0;
+
+      for (const p of orderedSources) {
+        if (normalizeWinPath(p.configDir).toLowerCase() === targetNorm) continue;
+        const projRoot = path.join(p.configDir, 'projects');
+        if (!fs.existsSync(projRoot)) continue;
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(projRoot, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const d of entries) {
+          if (!d.isDirectory()) continue;
+          const candidate = path.join(projRoot, d.name, `${resumeId}.jsonl`);
+          if (fs.existsSync(candidate)) {
+            const mtime = fs.statSync(candidate).mtimeMs;
+            if (mtime > srcMtime) {
+              srcMtime = mtime;
+              srcJsonl = candidate;
+              srcProjectFolderName = d.name;
+            }
+          }
+        }
+        if (srcJsonl && sourceProfileId && p.id === sourceProfileId) break;
+      }
+
+      if (!srcJsonl || !srcProjectFolderName) return;
+
+      const destDir = path.join(targetProjects, srcProjectFolderName);
+      const destJsonl = path.join(destDir, `${resumeId}.jsonl`);
+
+      // Skip copy only if target already has an equal-or-newer version of this session file
+      if (fs.existsSync(destJsonl) && fs.statSync(destJsonl).mtimeMs >= srcMtime) {
+        return;
+      }
+
+      fs.mkdirSync(destDir, { recursive: true });
+      fs.copyFileSync(srcJsonl, destJsonl);
+
+      // Copy companion sub-folder (e.g. tool-results / subagents) if present
+      const srcSubDir = path.join(path.dirname(srcJsonl), resumeId);
+      const destSubDir = path.join(destDir, resumeId);
+      if (fs.existsSync(srcSubDir) && fs.statSync(srcSubDir).isDirectory()) {
+        fs.cpSync(srcSubDir, destSubDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Non-fatal: fall through to normal claude --resume
+    }
   }
 
   private defaultTitle(tool: ToolKind, cwd: string, resumeId?: string): string {

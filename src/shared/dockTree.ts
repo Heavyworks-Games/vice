@@ -242,6 +242,39 @@ function insertAdjacentToLeaf(
   };
 }
 
+export function dockSessionAtRootEdge(
+  root: DockNode,
+  draggedSessionId: string,
+  zone: Exclude<DockDropZone, 'center'>
+): { tree: DockNode; focusedLeafId: string } {
+  const existing = findLeafBySession(root, draggedSessionId);
+  let workingTree = root;
+  if (existing) {
+    workingTree = undockLeaf(workingTree, existing.id);
+  }
+  const direction: 'row' | 'col' = zone === 'left' || zone === 'right' ? 'row' : 'col';
+  const before = zone === 'left' || zone === 'top';
+  const newLeaf: DockLeaf = {
+    type: 'leaf',
+    id: genDockId('leaf'),
+    sessionId: draggedSessionId,
+  };
+
+  // If workingTree became a single empty leaf, just occupy it
+  if (workingTree.type === 'leaf' && workingTree.sessionId === null) {
+    return { tree: newLeaf, focusedLeafId: newLeaf.id };
+  }
+
+  const nextRoot: DockSplit = {
+    type: 'split',
+    id: genDockId('split'),
+    direction,
+    sizes: before ? [35, 65] : [65, 35],
+    children: before ? [newLeaf, workingTree] : [workingTree, newLeaf],
+  };
+  return { tree: normalizeDockTree(nextRoot), focusedLeafId: newLeaf.id };
+}
+
 export function dockSessionAt(
   root: DockNode,
   draggedSessionId: string,
@@ -253,8 +286,11 @@ export function dockSessionAt(
     return { tree: root, focusedLeafId: collectLeaves(root)[0]?.id || '' };
   }
 
-  // Dropping onto the same leaf it's already in -> focus it (no-op)
+  // Dropping a panel onto its OWN edge when 2+ panels are visible -> dock it to the outer workspace edge!
   if (targetLeaf.sessionId === draggedSessionId) {
+    if (zone !== 'center' && collectLeaves(root).length > 1) {
+      return dockSessionAtRootEdge(root, draggedSessionId, zone);
+    }
     return { tree: root, focusedLeafId: targetLeaf.id };
   }
 

@@ -16,6 +16,7 @@ import {
   Loader2,
   Maximize2,
   Minus,
+  Palette,
   Pencil,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,6 +44,7 @@ import type {
   RemoteAccessStatus,
   SavedWorkspaceState,
   TerminalSession,
+  TerminalThemeId,
   ToolAvailability,
   ToolKind,
   UpdateCheckResult,
@@ -75,7 +77,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { NewTabModal } from './components/NewTabModal';
 import { ViceLogo } from './components/ViceLogo';
 import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
-import { getTerminalTheme } from './shared/themes';
+import { getTerminalTheme, TERMINAL_THEMES } from './shared/themes';
 import { isRemoteBrowserMode } from './remote/webTransport';
 
 interface ToastItem {
@@ -108,6 +110,8 @@ export default function App() {
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
+  const [themePopoverOpen, setThemePopoverOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const [accountsModalOpen, setAccountsModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
@@ -485,12 +489,18 @@ export default function App() {
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
         setAccountDropdownOpen(false);
       }
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemePopoverOpen(false);
+      }
       if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) {
         setTabMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTabMenu(null);
+      if (e.key === 'Escape') {
+        setTabMenu(null);
+        setThemePopoverOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onKey);
@@ -569,7 +579,18 @@ export default function App() {
     [zoomedLeafId]
   );
 
-  // Drag-and-drop docking onto any pane edge (left / right / top / bottom / center swap)
+  const handleApplyTheme = useCallback((themeId: TerminalThemeId) => {
+    setSettings((prev) => (prev ? { ...prev, theme: themeId } : prev));
+    window.termdesk
+      .updateSettings({ theme: themeId })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  // Drag-and-drop docking onto any pane edge (left / right / top / bottom / center swap).
+  // Also supports docking the currently open main panel itself:
+  // - With 1 visible pane + other open tabs: splits main panel to chosen edge & opens next tab in opposite half!
+  // - With 2+ visible panes: docks main panel to the outer workspace edge!
   const handleDockDrop = useCallback(
     (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => {
       if (hiddenTabIdsRef.current.has(draggedSessionId)) {
@@ -579,7 +600,31 @@ export default function App() {
           return next;
         });
       }
-      const res = dockSessionAt(dockTreeRef.current, draggedSessionId, targetLeafId, zone);
+
+      const curTree = dockTreeRef.current;
+      const curLeaves = collectLeaves(curTree);
+      const targetLeaf = findLeafById(curTree, targetLeafId);
+
+      if (
+        zone !== 'center' &&
+        curLeaves.length === 1 &&
+        targetLeaf &&
+        targetLeaf.sessionId === draggedSessionId
+      ) {
+        const otherId =
+          openTabSessionsRef.current.find((s) => s.id !== draggedSessionId)?.id ||
+          previewTabsRef.current.find((p) => p.id !== draggedSessionId)?.id;
+        if (otherId) {
+          const placedOther = dockSessionAt(curTree, otherId, targetLeafId, 'center');
+          const res = dockSessionAt(placedOther.tree, draggedSessionId, placedOther.focusedLeafId, zone);
+          setDockTree(res.tree);
+          setFocusedLeafId(res.focusedLeafId);
+          setZoomedLeafId(null);
+          return;
+        }
+      }
+
+      const res = dockSessionAt(curTree, draggedSessionId, targetLeafId, zone);
       setDockTree(res.tree);
       setFocusedLeafId(res.focusedLeafId);
       setZoomedLeafId(null);
@@ -828,10 +873,20 @@ export default function App() {
   );
 
   const handleResumeHistory = useCallback(
-    async (item: HistoryItem, opts?: { fork?: boolean; inNewPane?: boolean }) => {
+    async (
+      item: HistoryItem,
+      opts?: { fork?: boolean; inNewPane?: boolean; profileId?: string }
+    ) => {
+      const targetProfileId =
+        item.tool === 'claude' ? opts?.profileId || item.profileId || activeProfile.id : undefined;
+
       if (!opts?.fork) {
         const existing = sessionsRef.current.find(
-          (s) => s.tool === item.tool && s.resumeId === item.id && s.status !== 'exited'
+          (s) =>
+            s.tool === item.tool &&
+            s.resumeId === item.id &&
+            s.status !== 'exited' &&
+            (item.tool !== 'claude' || s.profileId === targetProfileId)
         );
         if (existing) {
           showSessionInDock(existing.id, { inNewPane: opts?.inNewPane });
@@ -845,7 +900,8 @@ export default function App() {
           tool: item.tool,
           cwd,
           title: item.title,
-          profileId: item.tool === 'claude' ? item.profileId || activeProfile.id : undefined,
+          profileId: targetProfileId,
+          sourceProfileId: item.tool === 'claude' ? item.profileId : undefined,
           resumeId: item.id,
           forkSession: opts?.fork,
         },
@@ -1097,12 +1153,19 @@ export default function App() {
         '--bg-hover': activeTheme.ui.bgHover,
         '--bg-active': activeTheme.ui.bgActive,
         '--bg-grid-gap': activeTheme.ui.bgGridGap,
+        '--text-primary': activeTheme.ui.textPrimary,
+        '--text-secondary': activeTheme.ui.textSecondary,
+        '--text-muted': activeTheme.ui.textMuted,
+        '--border-subtle': activeTheme.ui.borderSubtle,
+        '--border-default': activeTheme.ui.borderDefault,
+        '--border-strong': activeTheme.ui.borderStrong,
         '--accent-primary': activeTheme.ui.accentPrimary,
         '--accent-primary-soft': activeTheme.ui.accentPrimarySoft,
         '--accent-claude': activeTheme.ui.accentClaude,
         '--accent-agy': activeTheme.ui.accentAgy,
         '--accent-shell': activeTheme.ui.accentShell,
         '--accent-danger': activeTheme.ui.accentDanger,
+        '--btn-primary-text': activeTheme.ui.btnPrimaryText,
       }) as React.CSSProperties,
     [activeTheme]
   );
@@ -1302,6 +1365,7 @@ export default function App() {
   return (
     <div
       className={`app-shell ${isResizingSidebar ? 'resizing-col' : ''}`}
+      data-theme-mode={activeTheme.ui.isLight ? 'light' : 'dark'}
       style={shellThemeVars}
     >
       {/* Custom Titlebar (Clean Rider-style: no fixed layout buttons!) */}
@@ -1595,6 +1659,64 @@ export default function App() {
           >
             <KeyRound size={14} />
           </button>
+
+          {/* 1-Click Live Full-UI Theme Switcher */}
+          <div className="theme-menu-wrap" ref={themeMenuRef}>
+            <button
+              className={`icon-btn ${themePopoverOpen ? 'active' : ''}`}
+              title={`Theme: ${activeTheme.name} — Click to switch live`}
+              onClick={() => setThemePopoverOpen((v) => !v)}
+            >
+              <Palette size={14} color={themePopoverOpen ? 'var(--accent-primary)' : undefined} />
+            </button>
+
+            {themePopoverOpen && (
+              <div className="dropdown-menu theme-popover">
+                <div className="dropdown-header">
+                  Themes ({Object.keys(TERMINAL_THEMES).length}) · Click to Apply Live
+                </div>
+                <div className="theme-popover-scroll">
+                  {(
+                    [
+                      ['modern', 'Modern Minimal'],
+                      ['dark', 'Rich Dark'],
+                      ['light', 'Clean Light'],
+                    ] as const
+                  ).map(([catKey, catLabel]) => {
+                    const list = Object.values(TERMINAL_THEMES).filter((t) => t.category === catKey);
+                    return (
+                      <div key={catKey} className="theme-popover-group">
+                        <div className="theme-popover-group-title">{catLabel}</div>
+                        <div className="theme-popover-grid">
+                          {list.map((preset) => {
+                            const selected = activeTheme.id === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                className={`theme-pop-item ${selected ? 'selected' : ''}`}
+                                onClick={() => handleApplyTheme(preset.id)}
+                              >
+                                <span className="theme-pop-swatches">
+                                  {preset.swatch.map((c, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="theme-pop-dot"
+                                      style={{ background: c }}
+                                    />
+                                  ))}
+                                </span>
+                                <span className="theme-pop-name">{preset.name}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             className="icon-btn"
@@ -2241,6 +2363,7 @@ export default function App() {
           settings={settings}
           tools={tools}
           onClose={() => setSettingsModalOpen(false)}
+          onApplyThemeLive={handleApplyTheme}
           onSave={async (patch) => {
             const updated = await window.termdesk.updateSettings(patch);
             setSettings(updated);
@@ -2305,12 +2428,7 @@ export default function App() {
           }}
           onOpenSettings={() => setSettingsModalOpen(true)}
           onRefreshHistory={refreshHistory}
-          onSelectTheme={(themeId) => {
-            window.termdesk
-              .updateSettings({ theme: themeId })
-              .then(setSettings)
-              .catch(() => {});
-          }}
+          onSelectTheme={handleApplyTheme}
         />
       )}
 

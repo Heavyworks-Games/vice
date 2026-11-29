@@ -10,6 +10,7 @@ import {
   GitFork,
   Globe,
   History,
+  KeyRound,
   Layers,
   Pin,
   PinOff,
@@ -56,7 +57,10 @@ interface SidebarProps {
     inNewPane?: boolean;
   }) => void;
   onLaunchDual: (cwd: string) => void;
-  onResumeHistory: (item: HistoryItem, opts?: { fork?: boolean; inNewPane?: boolean }) => void;
+  onResumeHistory: (
+    item: HistoryItem,
+    opts?: { fork?: boolean; inNewPane?: boolean; profileId?: string }
+  ) => void;
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
 }
@@ -145,6 +149,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [claudeMenuOpen, setClaudeMenuOpen] = useState(false);
   const claudeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [historyAcctMenu, setHistoryAcctMenu] = useState<{
+    item: HistoryItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const historyAcctMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [flagsOpen, setFlagsOpen] = useState(false);
   const [claudePermMode, setClaudePermMode] = useState('');
@@ -158,15 +168,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!claudeMenuOpen) return;
+    if (!claudeMenuOpen && !historyAcctMenu) return;
     const onDown = (e: MouseEvent) => {
       if (claudeMenuRef.current && !claudeMenuRef.current.contains(e.target as Node)) {
         setClaudeMenuOpen(false);
       }
+      if (historyAcctMenuRef.current && !historyAcctMenuRef.current.contains(e.target as Node)) {
+        setHistoryAcctMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setClaudeMenuOpen(false);
+        setHistoryAcctMenu(null);
+      }
     };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [claudeMenuOpen]);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [claudeMenuOpen, historyAcctMenu]);
+
+  const openHistoryAccountPicker = (item: HistoryItem, clientX: number, clientY: number) => {
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - 250));
+    const y = Math.max(46, Math.min(clientY, window.innerHeight - 260));
+    setHistoryAcctMenu({ item, x, y });
+  };
 
   const filteredFolders = useMemo(() => {
     const q = folderQuery.trim().toLowerCase();
@@ -584,7 +613,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
                   className="history-card"
                   onClick={() => onResumeHistory(item)}
-                  title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}\nID: ${item.id}`}
+                  onContextMenu={(e) => {
+                    if (item.tool === 'claude' && profiles.length > 1) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openHistoryAccountPicker(item, e.clientX, e.clientY);
+                    }
+                  }}
+                  title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}\nID: ${item.id}${
+                    item.tool === 'claude' && profiles.length > 1
+                      ? '\n(Right-click or click account pill to resume with another Claude account)'
+                      : ''
+                  }`}
                 >
                   <div className="history-card-header">
                     <div className="history-badges">
@@ -593,13 +633,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <span>{item.tool === 'claude' ? 'Claude' : 'AGY'}</span>
                       </span>
                       {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
-                        <span className="profile-tag">
+                        <button
+                          type="button"
+                          className="profile-tag clickable"
+                          title="Switch Claude account to resume this chat with"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openHistoryAccountPicker(item, r.left, r.bottom + 4);
+                          }}
+                        >
                           <span
                             className="color-dot"
                             style={{ background: item.profileColor || '#d49a6a' }}
                           />
                           {item.profileName}
-                        </span>
+                          <ChevronDown size={10} />
+                        </button>
                       )}
                       {showingAllFolders && item.cwd && (
                         <span className="history-folder-chip">{item.cwd.split('\\').pop()}</span>
@@ -633,6 +683,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       >
                         <Columns2 size={12} /> Split
                       </button>
+                      {item.tool === 'claude' && profiles.length > 1 && (
+                        <button
+                          className="mini-action-btn"
+                          title="Choose Claude account to open this chat with"
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
+                          }}
+                        >
+                          <KeyRound size={11} /> Account
+                        </button>
+                      )}
                       {item.tool === 'claude' && (
                         <button
                           className="mini-action-btn"
@@ -869,6 +931,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
               })
             )}
           </div>
+        </div>
+      )}
+
+      {/* Floating Cross-Account Claude History Resume Menu */}
+      {historyAcctMenu && (
+        <div
+          ref={historyAcctMenuRef}
+          className="term-context-menu history-account-menu"
+          style={{ left: historyAcctMenu.x, top: historyAcctMenu.y, width: 244 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="dropdown-header">Resume Chat With Account</div>
+          {profiles.map((p) => {
+            const isOrig = p.id === historyAcctMenu.item.profileId;
+            return (
+              <div key={p.id} className="history-acct-row">
+                <button
+                  className="ctx-item"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    onResumeHistory(historyAcctMenu.item, { profileId: p.id });
+                    setHistoryAcctMenu(null);
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <span className="color-dot" style={{ background: p.color }} />
+                    <span>{p.name}</span>
+                  </span>
+                  {isOrig && <span className="ctx-kbd">Original</span>}
+                </button>
+                <button
+                  className="mini-action-btn"
+                  title={`Split pane with ${p.name}`}
+                  onClick={() => {
+                    onResumeHistory(historyAcctMenu.item, { profileId: p.id, inNewPane: true });
+                    setHistoryAcctMenu(null);
+                  }}
+                >
+                  <Columns2 size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </aside>
