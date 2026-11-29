@@ -106,6 +106,7 @@ function createDefaultSettings(): AppSettings {
     webhookOnWaiting: true,
     webhookOnDone: true,
     workspacePresets: [],
+    chatAliases: {},
     shellPath: process.env.PWSH_PATH || 'powershell.exe',
     claudeCommand: 'claude',
     agyCommand: 'agy',
@@ -224,6 +225,10 @@ export class SettingsStore {
         workspacePresets: Array.isArray(parsed.workspacePresets)
           ? parsed.workspacePresets
           : defaults.workspacePresets,
+        chatAliases:
+          parsed.chatAliases && typeof parsed.chatAliases === 'object'
+            ? parsed.chatAliases
+            : {},
         remoteAccess: {
           ...createDefaultRemoteSettings(),
           ...(parsed.remoteAccess || {}),

@@ -149,6 +149,15 @@ export async function getGitDiffSummary(cwd: string): Promise<GitDiffSummary> {
   }
 }
 
+async function getRepoRoot(cwd: string): Promise<string> {
+  try {
+    const out = await runGit(cwd, ['rev-parse', '--show-toplevel'], 3000);
+    return out.trim() || cwd;
+  } catch {
+    return cwd;
+  }
+}
+
 export async function getGitFileDiff(
   cwd: string,
   filePath: string,
@@ -156,14 +165,15 @@ export async function getGitFileDiff(
 ): Promise<string> {
   if (!cwd || !filePath) return '';
   try {
+    const root = await getRepoRoot(cwd);
     const args = staged
       ? ['diff', '--cached', '--no-color', '--', filePath]
       : ['diff', '--no-color', '--', filePath];
-    const diff = await runGit(cwd, args, 6000);
+    const diff = await runGit(root, args, 6000);
     if (diff.trim()) return diff;
 
     // If diff is empty, check if it's an untracked new file and synthesize a clean + diff
-    const abs = path.join(cwd, filePath);
+    const abs = path.join(root, filePath);
     if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
       const stat = fs.statSync(abs);
       if (stat.size > 512 * 1024) {
@@ -192,8 +202,9 @@ export async function gitStageFile(
   filePath: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
+    const root = await getRepoRoot(cwd);
     const args = filePath === 'ALL' ? ['add', '-A'] : ['add', '--', filePath];
-    await runGit(cwd, args, 6000);
+    await runGit(root, args, 6000);
     invalidateGitCache(cwd);
     return { ok: true };
   } catch (err) {
@@ -206,9 +217,10 @@ export async function gitUnstageFile(
   filePath: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
+    const root = await getRepoRoot(cwd);
     const args =
       filePath === 'ALL' ? ['reset', 'HEAD'] : ['reset', 'HEAD', '--', filePath];
-    await runGit(cwd, args, 6000);
+    await runGit(root, args, 6000);
     invalidateGitCache(cwd);
     return { ok: true };
   } catch (err) {
@@ -221,13 +233,14 @@ export async function gitDiscardFile(
   filePath: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
+    const root = await getRepoRoot(cwd);
     // Check if untracked -> delete file; else git checkout -- file
-    const st = await runGit(cwd, ['status', '--porcelain=1', '--', filePath], 4000);
+    const st = await runGit(root, ['status', '--porcelain=1', '--', filePath], 4000);
     if (st.startsWith('??')) {
-      const abs = path.join(cwd, filePath);
+      const abs = path.join(root, filePath);
       if (fs.existsSync(abs)) fs.rmSync(abs, { recursive: true, force: true });
     } else {
-      await runGit(cwd, ['checkout', '--', filePath], 6000);
+      await runGit(root, ['checkout', '--', filePath], 6000);
     }
     invalidateGitCache(cwd);
     return { ok: true };

@@ -1138,6 +1138,8 @@ export default function App() {
     ) => {
       const targetProfileId =
         item.tool === 'claude' ? opts?.profileId || item.profileId || activeProfile.id : undefined;
+      const aliasTitle = settingsRef.current?.chatAliases?.[`${item.tool}:${item.id}`];
+      const displayTitle = aliasTitle || item.title;
 
       if (!opts?.fork) {
         const existing = sessionsRef.current.find(
@@ -1158,7 +1160,7 @@ export default function App() {
         {
           tool: item.tool,
           cwd,
-          title: item.title,
+          title: displayTitle,
           profileId: targetProfileId,
           sourceProfileId: item.tool === 'claude' ? item.profileId : undefined,
           resumeId: item.id,
@@ -1169,6 +1171,23 @@ export default function App() {
     },
     [activeProfile.id, showSessionInDock, createAndShowSession, selectedFolder]
   );
+
+  const handleSetChatAlias = useCallback((item: HistoryItem, rawAlias: string) => {
+    const key = `${item.tool}:${item.id}`;
+    const trimmed = rawAlias.trim();
+    const prevAliases = settingsRef.current?.chatAliases || {};
+    const nextAliases: Record<string, string> = { ...prevAliases };
+    if (trimmed) {
+      nextAliases[key] = trimmed;
+    } else {
+      delete nextAliases[key];
+    }
+    setSettings((prev) => (prev ? { ...prev, chatAliases: nextAliases } : prev));
+    window.termdesk
+      .updateSettings({ chatAliases: nextAliases })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
 
   const handleRestartSession = useCallback(async (sessionId: string) => {
     const restarted = await window.termdesk.restartSession(sessionId);
@@ -2168,6 +2187,7 @@ export default function App() {
               visibleSessionIds={visibleSessionSet}
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}
+              chatAliases={settings?.chatAliases || {}}
               isScanning={isScanning}
               onSelectFolder={setSelectedFolder}
               onAddFolder={handleAddFolder}
@@ -2178,6 +2198,7 @@ export default function App() {
               onLaunchNew={(opts) => handleLaunchNew(opts)}
               onLaunchDual={handleLaunchDual}
               onResumeHistory={handleResumeHistory}
+              onSetChatAlias={handleSetChatAlias}
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
             />
@@ -2916,6 +2937,7 @@ export default function App() {
           profiles={settings.profiles}
           snippets={settings.snippets}
           presets={settings.workspacePresets || []}
+          chatAliases={settings.chatAliases || {}}
           onClose={() => setPaletteOpen(false)}
           onSelectFolder={setSelectedFolder}
           onFocusSession={(id) => showSessionInDock(id)}

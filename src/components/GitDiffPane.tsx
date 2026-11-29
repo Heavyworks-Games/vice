@@ -211,6 +211,8 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
       let kind: 'meta' | 'hunk' | 'add' | 'del' | 'ctx' = 'ctx';
       let leftNo = '';
       let rightNo = '';
+      let sign = ' ';
+      let code = text;
       if (text.startsWith('@@')) {
         kind = 'hunk';
         const m = text.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
@@ -227,30 +229,56 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
         kind = 'meta';
       } else if (text.startsWith('+')) {
         kind = 'add';
+        sign = '+';
+        code = text.slice(1);
         rightNo = String(newNo++);
       } else if (text.startsWith('-')) {
         kind = 'del';
+        sign = '−';
+        code = text.slice(1);
         leftNo = String(oldNo++);
       } else {
+        code = text.startsWith(' ') ? text.slice(1) : text;
         leftNo = oldNo ? String(oldNo++) : '';
         rightNo = newNo ? String(newNo++) : '';
       }
-      return { idx, text, kind, leftNo, rightNo };
+      return { idx, text, code, sign, kind, leftNo, rightNo };
     });
   }, [diffText]);
+
+  const diffStats = useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const ln of parsedLines) {
+      if (ln.kind === 'add') added++;
+      else if (ln.kind === 'del') removed++;
+    }
+    return { added, removed };
+  }, [parsedLines]);
+
+  const STATUS_META: Record<GitChangedFile['status'], { code: string; cls: string; label: string }> = {
+    M: { code: 'M', cls: 'st-M', label: 'Modified' },
+    A: { code: 'A', cls: 'st-A', label: 'Added' },
+    D: { code: 'D', cls: 'st-D', label: 'Deleted' },
+    R: { code: 'R', cls: 'st-R', label: 'Renamed' },
+    '?': { code: 'N', cls: 'st-U', label: 'New (Untracked)' },
+  };
 
   const renderFileRow = (f: GitChangedFile, isStaged: boolean) => {
     const isSel = selectedFile?.path === f.path && selectedFile?.staged === isStaged;
     const base = f.path.split('/').pop() || f.path;
     const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+    const meta = STATUS_META[f.status] || STATUS_META.M;
     return (
       <div
         key={`${isStaged ? 's' : 'u'}-${f.path}`}
         className={`gitdiff-file-row ${isSel ? 'selected' : ''}`}
         onClick={() => setSelectedFile({ path: f.path, staged: isStaged })}
-        title={f.path}
+        title={`${meta.label}: ${f.path}`}
       >
-        <span className={`git-badge st-${f.status === '?' ? 'U' : f.status}`}>{f.status}</span>
+        <span className={`git-badge ${meta.cls}`} title={meta.label}>
+          {meta.code}
+        </span>
         <div className="gitdiff-file-text">
           <span className="gitdiff-file-base">{base}</span>
           {dir && <span className="gitdiff-file-dir">{dir}</span>}
@@ -447,10 +475,35 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
         <div className="gitdiff-viewer">
           <div className="preview-subtoolbar">
             <div className="preview-subtoolbar-left">
-              <span>{selectedFile ? selectedFile.path : 'Select a file to inspect diff'}</span>
+              <span className="gitdiff-cur-path">
+                {selectedFile ? selectedFile.path : 'Select a file to inspect diff'}
+              </span>
               {selectedFile?.staged && <span className="gitdiff-staged-chip">Staged</span>}
+              {selectedFile && (diffStats.added > 0 || diffStats.removed > 0) && (
+                <span className="gitdiff-stat-chips">
+                  {diffStats.added > 0 && (
+                    <span className="gitdiff-stat-add">+{diffStats.added}</span>
+                  )}
+                  {diffStats.removed > 0 && (
+                    <span className="gitdiff-stat-del">−{diffStats.removed}</span>
+                  )}
+                </span>
+              )}
             </div>
             <div className="preview-subtoolbar-right">
+              {selectedFile && (
+                <button
+                  className="preview-sub-btn"
+                  onClick={() =>
+                    selectedFile.staged
+                      ? handleUnstage(selectedFile.path)
+                      : handleStage(selectedFile.path)
+                  }
+                >
+                  {selectedFile.staged ? <Minus size={11} /> : <Plus size={11} />}
+                  {selectedFile.staged ? 'Unstage' : 'Stage'}
+                </button>
+              )}
               {diffText && (
                 <button
                   className="preview-sub-btn"
@@ -479,7 +532,12 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
                 <div key={ln.idx} className={`gitdiff-line kind-${ln.kind}`}>
                   <span className="gitdiff-ln">{ln.leftNo}</span>
                   <span className="gitdiff-ln">{ln.rightNo}</span>
-                  <span className="gitdiff-txt">{ln.text || ' '}</span>
+                  <span className="gitdiff-sign">
+                    {ln.kind === 'add' || ln.kind === 'del' ? ln.sign : ''}
+                  </span>
+                  <span className="gitdiff-txt">
+                    {ln.kind === 'meta' || ln.kind === 'hunk' ? ln.text : ln.code || ' '}
+                  </span>
                 </div>
               ))
             )}

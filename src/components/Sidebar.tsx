@@ -14,6 +14,7 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  Pencil,
   Pin,
   PinOff,
   RefreshCw,
@@ -43,6 +44,7 @@ interface SidebarProps {
   visibleSessionIds: Set<string>;
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
+  chatAliases: Record<string, string>;
   isScanning: boolean;
   onSelectFolder: (folderPath: string | null) => void;
   onAddFolder: () => void;
@@ -63,6 +65,7 @@ interface SidebarProps {
     item: HistoryItem,
     opts?: { fork?: boolean; inNewPane?: boolean; profileId?: string }
   ) => void;
+  onSetChatAlias: (item: HistoryItem, alias: string) => void;
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
 }
@@ -130,6 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   visibleSessionIds,
   profiles,
   activeProfile,
+  chatAliases,
   isScanning,
   onSelectFolder,
   onAddFolder,
@@ -140,6 +144,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLaunchNew,
   onLaunchDual,
   onResumeHistory,
+  onSetChatAlias,
   onFocusSession,
   onTerminateSession,
 }) => {
@@ -149,6 +154,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [fullTextMode, setFullTextMode] = useState(false);
   const [fullTextHits, setFullTextHits] = useState<FullTextSearchHit[]>([]);
   const [fullTextSearching, setFullTextSearching] = useState(false);
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
   const [toolFilter, setToolFilter] = useState<'all' | 'claude' | 'agy'>('all');
   const [showAllFoldersHistory, setShowAllFoldersHistory] = useState(false);
@@ -256,6 +263,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [folders, selectedFolder]
   );
 
+  const getAlias = (item: HistoryItem) => chatAliases[`${item.tool}:${item.id}`] || '';
+
   const filteredHistory = useMemo(() => {
     const q = historyQuery.trim().toLowerCase();
     return historyItems.filter((item) => {
@@ -264,12 +273,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
       if (toolFilter !== 'all' && item.tool !== toolFilter) return false;
       if (q) {
-        const hay = `${item.title} ${item.preview || ''} ${item.cwd} ${item.profileName || ''} ${item.gitBranch || ''}`.toLowerCase();
+        const alias = chatAliases[`${item.tool}:${item.id}`] || '';
+        const hay = `${alias} ${item.title} ${item.preview || ''} ${item.cwd} ${item.profileName || ''} ${item.gitBranch || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [historyItems, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
+  }, [historyItems, chatAliases, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
+
+  const startRenameChat = (item: HistoryItem) => {
+    const key = `${item.tool}:${item.id}`;
+    setRenamingKey(key);
+    setRenameDraft(chatAliases[key] || item.title);
+  };
+
+  const commitRenameChat = (item: HistoryItem) => {
+    const clean = renameDraft.trim();
+    // If user types the exact original title or clears it, clear the custom alias
+    onSetChatAlias(item, clean === item.title ? '' : clean);
+    setRenamingKey(null);
+  };
 
   const filteredFullTextHits = useMemo(() => {
     if (toolFilter === 'all') return fullTextHits;
@@ -617,16 +640,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 filteredFullTextHits.map((hit) => {
                   const item = hit.item;
+                  const alias = getAlias(item);
                   return (
                     <div
                       key={`ft-${item.tool}-${item.profileId || 'agy'}-${item.id}`}
                       className="hist-row"
                       onClick={() => onResumeHistory(item)}
-                      title={`${item.title}\n${item.cwd}`}
+                      title={`${alias ? `${alias}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
                     >
                       <div className="hist-row-top">
                         <ToolLogo tool={item.tool} size={12} />
-                        <span className="hist-row-title">{item.title}</span>
+                        <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>
+                          {alias || item.title}
+                        </span>
                         <span className="hist-row-time">
                           {formatRelativeTime(item.updatedAt, nowTick)}
                         </span>
@@ -663,99 +689,139 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
             ) : (
-              filteredHistory.slice(0, 150).map((item) => (
-                <div
-                  key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
-                  className="hist-row"
-                  onClick={() => onResumeHistory(item)}
-                  onContextMenu={(e) => {
-                    if (item.tool === 'claude' && profiles.length > 1) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      openHistoryAccountPicker(item, e.clientX, e.clientY);
-                    }
-                  }}
-                  title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}`}
-                >
-                  <div className="hist-row-top">
-                    <ToolLogo tool={item.tool} size={12} />
-                    <span className="hist-row-title">{item.title}</span>
-                    <span className="hist-row-time">
-                      {formatRelativeTime(item.updatedAt, nowTick)}
-                    </span>
-                  </div>
-
-                  <div className="hist-row-bottom">
-                    <div className="hist-row-meta">
-                      {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
-                        <button
-                          type="button"
-                          className="inline-acct-btn"
-                          title="Switch Claude account to resume with"
-                          onClick={(e) => {
+              filteredHistory.slice(0, 150).map((item) => {
+                const chatKey = `${item.tool}:${item.id}`;
+                const alias = getAlias(item);
+                const isRenaming = renamingKey === chatKey;
+                return (
+                  <div
+                    key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
+                    className="hist-row"
+                    onClick={() => {
+                      if (!isRenaming) onResumeHistory(item);
+                    }}
+                    onContextMenu={(e) => {
+                      if (item.tool === 'claude' && profiles.length > 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openHistoryAccountPicker(item, e.clientX, e.clientY);
+                      }
+                    }}
+                    title={`${alias ? `${alias}\nOriginal: ${item.title}` : item.title}${
+                      item.preview ? `\n\n${item.preview}` : ''
+                    }\n${item.cwd || ''}`}
+                  >
+                    <div className="hist-row-top">
+                      <ToolLogo tool={item.tool} size={12} />
+                      {isRenaming ? (
+                        <input
+                          className="hist-rename-input"
+                          autoFocus
+                          value={renameDraft}
+                          placeholder="Custom chat alias (empty = reset)"
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={() => commitRenameChat(item)}
+                          onKeyDown={(e) => {
                             e.stopPropagation();
-                            const r = e.currentTarget.getBoundingClientRect();
-                            openHistoryAccountPicker(item, r.left, r.bottom + 4);
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitRenameChat(item);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setRenamingKey(null);
+                            }
                           }}
-                        >
-                          <span
-                            className="color-dot"
-                            style={{ background: item.profileColor || '#d49a6a' }}
-                          />
-                          {item.profileName}
-                        </button>
-                      )}
-                      {showingAllFolders && item.cwd && (
-                        <span className="meta-folder">{item.cwd.split('\\').pop()}</span>
-                      )}
-                      {item.gitBranch && (
-                        <span className="meta-branch">
-                          <GitBranch size={10} /> {item.gitBranch}
+                        />
+                      ) : (
+                        <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>
+                          {alias || item.title}
                         </span>
                       )}
-                      {item.messageCount ? <span>{item.messageCount}m</span> : null}
+                      <span className="hist-row-time">
+                        {formatRelativeTime(item.updatedAt, nowTick)}
+                      </span>
                     </div>
 
-                    <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        className="mini-action-btn"
-                        title="Open in split pane"
-                        onClick={() => onResumeHistory(item, { inNewPane: true })}
-                      >
-                        <Columns2 size={11} />
-                      </button>
-                      {item.tool === 'claude' && profiles.length > 1 && (
+                    <div className="hist-row-bottom">
+                      <div className="hist-row-meta">
+                        {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
+                          <button
+                            type="button"
+                            className="inline-acct-btn"
+                            title="Switch Claude account to resume with"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const r = e.currentTarget.getBoundingClientRect();
+                              openHistoryAccountPicker(item, r.left, r.bottom + 4);
+                            }}
+                          >
+                            <span
+                              className="color-dot"
+                              style={{ background: item.profileColor || '#d49a6a' }}
+                            />
+                            {item.profileName}
+                          </button>
+                        )}
+                        {showingAllFolders && item.cwd && (
+                          <span className="meta-folder">{item.cwd.split('\\').pop()}</span>
+                        )}
+                        {item.gitBranch && (
+                          <span className="meta-branch">
+                            <GitBranch size={10} /> {item.gitBranch}
+                          </span>
+                        )}
+                        {item.messageCount ? <span>{item.messageCount}m</span> : null}
+                      </div>
+
+                      <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
                         <button
                           className="mini-action-btn"
-                          title="Resume with another Claude account"
-                          onClick={(e) => {
-                            const r = e.currentTarget.getBoundingClientRect();
-                            openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
-                          }}
+                          title={alias ? 'Edit / Clear custom alias' : 'Rename / Set alias'}
+                          onClick={() => startRenameChat(item)}
                         >
-                          <KeyRound size={11} />
+                          <Pencil size={11} />
                         </button>
-                      )}
-                      {item.tool === 'claude' && (
                         <button
                           className="mini-action-btn"
-                          title="Fork session"
-                          onClick={() => onResumeHistory(item, { fork: true })}
+                          title="Open in split pane"
+                          onClick={() => onResumeHistory(item, { inNewPane: true })}
                         >
-                          <GitFork size={11} />
+                          <Columns2 size={11} />
                         </button>
-                      )}
-                      <button
-                        className="mini-action-btn"
-                        title="Copy Session ID"
-                        onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
-                      >
-                        <Copy size={11} />
-                      </button>
+                        {item.tool === 'claude' && profiles.length > 1 && (
+                          <button
+                            className="mini-action-btn"
+                            title="Resume with another Claude account"
+                            onClick={(e) => {
+                              const r = e.currentTarget.getBoundingClientRect();
+                              openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
+                            }}
+                          >
+                            <KeyRound size={11} />
+                          </button>
+                        )}
+                        {item.tool === 'claude' && (
+                          <button
+                            className="mini-action-btn"
+                            title="Fork session"
+                            onClick={() => onResumeHistory(item, { fork: true })}
+                          >
+                            <GitFork size={11} />
+                          </button>
+                        )}
+                        <button
+                          className="mini-action-btn"
+                          title="Copy Session ID"
+                          onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
+                        >
+                          <Copy size={11} />
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

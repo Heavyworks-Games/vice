@@ -50,6 +50,7 @@ interface CommandPaletteProps {
   profiles: ClaudeProfile[];
   snippets?: PromptSnippet[];
   presets?: WorkspacePreset[];
+  chatAliases?: Record<string, string>;
   onClose: () => void;
   onSelectFolder: (folderPath: string | null) => void;
   onFocusSession: (sessionId: string) => void;
@@ -81,6 +82,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   profiles,
   snippets = [],
   presets = [],
+  chatAliases = {},
   onClose,
   onSelectFolder,
   onFocusSession,
@@ -397,12 +399,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
-    for (const h of historyItems.slice(0, 60)) {
+    for (const h of historyItems.slice(0, 80)) {
+      const alias = chatAliases[`${h.tool}:${h.id}`];
       list.push({
         id: `hist-${h.tool}-${h.id}`,
         group: 'Chat History',
-        label: h.title,
-        sublabel: `${h.tool.toUpperCase()}${h.profileName ? ` (${h.profileName})` : ''} · ${h.cwd}`,
+        label: alias || h.title,
+        sublabel: `${alias ? `${h.title} · ` : ''}${h.tool.toUpperCase()}${
+          h.profileName ? ` (${h.profileName})` : ''
+        } · ${h.cwd}`,
         icon: (
           <History
             size={14}
@@ -440,6 +445,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectTheme,
     snippets,
     presets,
+    chatAliases,
     onLaunchPreset,
     onSaveCurrentAsPreset,
     onInjectSnippet,

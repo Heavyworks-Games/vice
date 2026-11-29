@@ -285,6 +285,7 @@ export interface AppSettings {
   webhookOnWaiting: boolean;
   webhookOnDone: boolean;
   workspacePresets: WorkspacePreset[];
+  chatAliases?: Record<string, string>;
   shellPath: string;
   claudeCommand: string;
   agyCommand: string;
