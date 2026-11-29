@@ -6,11 +6,13 @@ import {
   Folder,
   History,
   KeyRound,
+  LayoutGrid,
   Maximize2,
   Palette,
   Plus,
   Radio,
   RefreshCw,
+  Save,
   Search,
   Settings,
   Sparkles,
@@ -24,6 +26,7 @@ import type {
   TerminalSession,
   TerminalThemeId,
   WorkspaceFolder,
+  WorkspacePreset,
 } from '../shared/types';
 import { TERMINAL_THEMES } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
@@ -46,6 +49,7 @@ interface CommandPaletteProps {
   historyItems: HistoryItem[];
   profiles: ClaudeProfile[];
   snippets?: PromptSnippet[];
+  presets?: WorkspacePreset[];
   onClose: () => void;
   onSelectFolder: (folderPath: string | null) => void;
   onFocusSession: (sessionId: string) => void;
@@ -53,6 +57,8 @@ interface CommandPaletteProps {
   onSelectProfile: (profileId: string) => void;
   onLaunchNew: (tool: 'claude' | 'agy' | 'shell', cwd: string, profileId?: string) => void;
   onLaunchDual: (cwd: string) => void;
+  onLaunchPreset?: (preset: WorkspacePreset) => void;
+  onSaveCurrentAsPreset?: (name: string) => void;
   onOpenNewTab: () => void;
   onOpenFileInTab: () => void;
   onOpenSpecificFile?: (filePath: string) => void;
@@ -74,6 +80,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   historyItems,
   profiles,
   snippets = [],
+  presets = [],
   onClose,
   onSelectFolder,
   onFocusSession,
@@ -81,6 +88,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProfile,
   onLaunchNew,
   onLaunchDual,
+  onLaunchPreset,
+  onSaveCurrentAsPreset,
   onOpenNewTab,
   onOpenFileInTab,
   onOpenSpecificFile,
@@ -333,6 +342,35 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    if (onSaveCurrentAsPreset && sessions.length > 0) {
+      list.push({
+        id: 'save-preset-current',
+        group: 'Workspace Presets',
+        label: 'Save Current Split Layout as Preset',
+        sublabel: `${sessions.length} open session(s) -> quick relaunch anytime`,
+        icon: <Save size={14} color="var(--accent-primary)" />,
+        run: () => {
+          const folderName = selectedFolder
+            ? selectedFolder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Workspace'
+            : 'Workspace';
+          onSaveCurrentAsPreset(`${folderName} (${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
+        },
+      });
+    }
+
+    if (onLaunchPreset) {
+      for (const preset of presets) {
+        list.push({
+          id: `preset-${preset.id}`,
+          group: 'Workspace Presets',
+          label: `Launch Preset: ${preset.name}`,
+          sublabel: preset.panes.map((p) => p.tool.toUpperCase()).join(' + '),
+          icon: <LayoutGrid size={14} color="var(--accent-primary)" />,
+          run: () => onLaunchPreset(preset),
+        });
+      }
+    }
+
     if (onInjectSnippet && snippets.length > 0) {
       for (const snip of snippets) {
         list.push({
@@ -401,6 +439,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenGitDiffTab,
     onSelectTheme,
     snippets,
+    presets,
+    onLaunchPreset,
+    onSaveCurrentAsPreset,
     onInjectSnippet,
   ]);
 

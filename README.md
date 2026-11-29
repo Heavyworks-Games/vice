@@ -6,13 +6,13 @@ Spawns the real native CLI binaries inside Windows ConPTY (`node-pty` + `@xterm/
 
 ## Features
 
-- **Minimalist architectural workspace** — 44px Activity Rail + quiet flat-row Inspector (`History`, `Folders`, `Files`, `Git`, `Active`, `Presets`), tabbed Settings, and **23 full-UI & terminal themes** (Modern Minimal, Rich Dark, Clean Light) with live switching
+- **Ghostty / Warp-inspired minimal workspace** — calm single-column sidebar (`Chats`, `Active`, inline folder switcher), streamlined `36px` titlebar, tabbed Settings, and **23 full-UI & terminal themes** (Modern Minimal, Rich Dark, Clean Light) with live switching
 - **Native ConPTY terminals** for `claude`, `agy`, and PowerShell — with native Claude shortcuts (`Ctrl+O`, `Ctrl+T`, `Ctrl+B`) passed straight through
-- **Drag-and-drop docking & Saved Workspace Presets** — drag any tab or pane header onto any edge to arrange 2, 3, 4+ resizable splits with instant snap on close, or save and relaunch multi-pane workspace presets in 1 click
-- **Git Diff Review Tab & Worktree Manager** — dockable diff viewer with stage, unstage, discard, commit, push, and 1-click **Review with Claude / AGY**; create isolated sibling Git worktrees and spawn agents directly in parallel branches
+- **Drag-and-drop docking & Saved Workspace Presets** — drag any tab or pane header onto any edge to arrange 2, 3, 4+ resizable splits with instant snap on close, or save and relaunch multi-pane workspace presets via `Ctrl+K`
+- **On-demand Git Diff Review Tab** — click any branch badge or run via `Ctrl+K` to open a dockable diff viewer with stage, unstage, commit, push, and 1-click **Review with Claude / AGY** (zero IDE sidebar clutter)
 - **Live Context Usage Meter & Daily Usage Summary (0 extra tokens)** — reads local Claude `.jsonl` logs to show per-session context window percentage right in the pane header and today's per-account token breakdown in the bottom status bar
 - **1-Click Agent Handoff** — transfer a session's clean recent transcript into a split pane running AGY or another Claude account with zero extra API calls
-- **Project File Tree & Quick File Open (`Ctrl+Shift+P`)** — browse workspace files in the sidebar, click to open inside dockable **Preview Tabs** (images with zoom/pan, video, audio, PDF, Markdown, code with `:line` highlight), or drag/paste paths straight into terminals
+- **Quick File Open (`Ctrl+Shift+P`) & In-App Preview Tabs** — open any project file or hover terminal paths to preview images (zoom/pan), video, audio, PDF, Markdown, and code (`:line` highlight) side-by-side inside dockable tabs
 - **Unified History & Full-Text Search** — browse `Any` or per-folder Claude + AGY chats, toggle deep full-text search across past `.jsonl` transcripts, fork sessions, and resume any Claude chat under a different Claude account profile
 - **Clipboard Screenshot Paste (`Ctrl+V`) & Mobile Photo Upload** — paste screenshots on PC or upload photos from your phone to `%TEMP%\vice-screenshots` and insert `[Image: <path>]` directly for Claude/AGY
 - **Remote Access & Mobile PWA** — self-hosted local HTTP/WS bridge with Cloudflare Tunnel (Quick Tunnel, permanent Named Tunnel, or LAN/Tailscale), QR pairing, 256-bit auth, read-only mode, device management, and Mobile Chat Reader + raw Terminal views

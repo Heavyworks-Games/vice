@@ -68,7 +68,7 @@ import {
   type DockLeaf,
   type DockNode,
 } from './shared/dockTree';
-import { Sidebar, type SidebarView } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
 import { TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
@@ -144,8 +144,7 @@ export default function App() {
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarView, setSidebarView] = useState<SidebarView>('history');
-  const [sidebarWidth, setSidebarWidth] = useState(332);
+  const [sidebarWidth, setSidebarWidth] = useState(280);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
   const [dailyUsage, setDailyUsage] = useState<DailyUsageSummary | null>(null);
@@ -410,11 +409,11 @@ export default function App() {
         }
         if (
           typeof s.savedWorkspace.sidebarWidth === 'number' &&
-          (s.savedWorkspace.layoutVersion || 0) >= 3
+          (s.savedWorkspace.layoutVersion || 0) >= 4
         ) {
-          setSidebarWidth(Math.max(260, Math.min(480, s.savedWorkspace.sidebarWidth)));
+          setSidebarWidth(Math.max(236, Math.min(440, s.savedWorkspace.sidebarWidth)));
         } else {
-          setSidebarWidth(332);
+          setSidebarWidth(280);
         }
         if (s.savedWorkspace.selectedFolder) {
           setSelectedFolder(s.savedWorkspace.selectedFolder);
@@ -446,7 +445,7 @@ export default function App() {
       sessions.forEach((s, idx) => idToIdx.set(s.id, idx));
 
       const snapshot: SavedWorkspaceState = {
-        layoutVersion: 3,
+        layoutVersion: 4,
         sidebarOpen,
         sidebarWidth,
         selectedFolder,
@@ -586,7 +585,7 @@ export default function App() {
   useEffect(() => {
     if (!isResizingSidebar) return;
     const onMove = (e: MouseEvent) => {
-      const next = Math.max(260, Math.min(460, e.clientX));
+      const next = Math.max(236, Math.min(440, e.clientX));
       setSidebarWidth(next);
     };
     const onUp = () => setIsResizingSidebar(false);
@@ -1674,11 +1673,11 @@ export default function App() {
       data-theme-mode={activeTheme.ui.isLight ? 'light' : 'dark'}
       style={shellThemeVars}
     >
-      {/* Custom Titlebar (Clean Rider-style: no fixed layout buttons!) */}
+      {/* Ultra-Calm Minimal Titlebar (Ghostty / Warp style) */}
       <header className="titlebar">
         <div className="titlebar-left">
           <div className="brand">
-            <ViceLogo size={23} />
+            <ViceLogo size={20} />
             <span>Vice Terminal</span>
           </div>
 
@@ -1687,47 +1686,10 @@ export default function App() {
             title="Toggle Sidebar (Ctrl+\)"
             onClick={() => setSidebarOpen((v) => !v)}
           >
-            {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+            {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
           </button>
 
-          {/* Prominent Remote Access Button (Mobile & Cloudflare Tunnel) */}
-          {!isRemoteBrowser && (
-            <button
-              className={`remote-access-btn ${
-                remoteStatus?.running ? 'live' : remoteStatus?.starting ? 'starting' : ''
-              }`}
-              onClick={() => {
-                refreshSettings().catch(() => {});
-                refreshRemoteStatus().catch(() => {});
-                setRemoteModalOpen(true);
-              }}
-              title={
-                remoteStatus?.running
-                  ? `Remote Access Live (${remoteStatus.devices.length} connected) — Click for QR & settings`
-                  : 'Remote Access — Control Vice from your phone via Cloudflare Tunnel'
-              }
-            >
-              <span
-                className={`remote-btn-dot ${
-                  remoteStatus?.running ? 'live' : remoteStatus?.starting ? 'starting' : ''
-                }`}
-              />
-              <Smartphone size={13} />
-              <span>
-                {remoteStatus?.running
-                  ? `Remote · ${
-                      remoteStatus.devices.length > 0
-                        ? `${remoteStatus.devices.length} online`
-                        : 'Live'
-                    }`
-                  : remoteStatus?.starting
-                    ? 'Starting...'
-                    : 'Remote Access'}
-              </span>
-            </button>
-          )}
-
-          {/* Claude Multi-Account Quick Switcher */}
+          {/* Compact Claude Account Switcher */}
           {settings && (
             <div className="account-switcher" ref={accountMenuRef}>
               <button
@@ -1739,21 +1701,16 @@ export default function App() {
                     return next;
                   });
                 }}
-                title="Select default Claude account for new terminals"
+                title="Default Claude account for new terminals"
               >
                 <span className="color-dot" style={{ background: activeProfile.color }} />
-                <span>Claude: {activeProfile.name}</span>
-                {activeProfile.accountHint && (
-                  <span style={{ color: 'var(--text-muted)', fontWeight: 400, fontSize: 11.5 }}>
-                    ({activeProfile.accountHint})
-                  </span>
-                )}
-                <ChevronDown size={13} color="var(--text-muted)" />
+                <span>{activeProfile.name}</span>
+                <ChevronDown size={12} color="var(--text-muted)" />
               </button>
 
               {accountDropdownOpen && (
                 <div className="dropdown-menu">
-                  <div className="dropdown-header">Claude Account Profiles</div>
+                  <div className="dropdown-header">Claude Accounts</div>
                   {settings.profiles.map((p) => (
                     <button
                       key={p.id}
@@ -1796,7 +1753,7 @@ export default function App() {
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                       <KeyRound size={13} color="var(--accent-claude)" />
-                      Manage Accounts / Add Profile...
+                      Manage Accounts...
                     </span>
                   </button>
                 </div>
@@ -1812,7 +1769,6 @@ export default function App() {
             >
               <BellRing size={12} />
               <span>{waitingSessions.length} waiting</span>
-              <span className="kbd">Alt+W</span>
             </button>
           )}
         </div>
@@ -1827,24 +1783,65 @@ export default function App() {
             title="Command Palette (Ctrl+K) · Quick File Open (Ctrl+Shift+P)"
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Search size={12} /> Search commands, chats, files...
+              <Search size={12} /> Search...
             </span>
             <span className="kbd">Ctrl+K</span>
           </button>
         </div>
 
         <div className="titlebar-right">
-          {/* Check for Updates button + 1-click self-updater popover */}
+          {/* Quiet Remote Access Control */}
+          {!isRemoteBrowser && (
+            <button
+              className={
+                remoteStatus?.running || remoteStatus?.starting
+                  ? `remote-access-btn ${remoteStatus.running ? 'live' : 'starting'}`
+                  : 'icon-btn'
+              }
+              onClick={() => {
+                refreshSettings().catch(() => {});
+                refreshRemoteStatus().catch(() => {});
+                setRemoteModalOpen(true);
+              }}
+              title={
+                remoteStatus?.running
+                  ? `Remote Access Live (${remoteStatus.devices.length} connected)`
+                  : 'Remote Access (Phone / Cloudflare Tunnel)'
+              }
+            >
+              {remoteStatus?.running || remoteStatus?.starting ? (
+                <>
+                  <span
+                    className={`remote-btn-dot ${remoteStatus.running ? 'live' : 'starting'}`}
+                  />
+                  <Smartphone size={13} />
+                  <span>
+                    {remoteStatus.running
+                      ? remoteStatus.devices.length > 0
+                        ? `${remoteStatus.devices.length} live`
+                        : 'Live'
+                      : 'Starting'}
+                  </span>
+                </>
+              ) : (
+                <Smartphone size={14} />
+              )}
+            </button>
+          )}
+
+          {/* Quiet Update Control (only expands when an update is available) */}
           {!isRemoteBrowser && (
             <div className="update-menu-wrap" ref={updateMenuRef}>
               <button
-                className={`update-trigger-btn ${
-                  updateInfo?.updateAvailable ? 'has-update' : ''
-                } ${updatePopoverOpen ? 'active' : ''}`}
+                className={
+                  updateInfo?.updateAvailable
+                    ? `update-trigger-btn has-update ${updatePopoverOpen ? 'active' : ''}`
+                    : `icon-btn ${updatePopoverOpen ? 'active' : ''}`
+                }
                 title={
                   updateInfo?.updateAvailable
-                    ? `Update available (${updateInfo.latestShortSha}) — Click to update Vice`
-                    : 'Check for updates from GitHub'
+                    ? `Update available (${updateInfo.latestShortSha}) — Click to update`
+                    : 'Check for updates'
                 }
                 onClick={() => {
                   setUpdatePopoverOpen((v) => {
@@ -1855,12 +1852,16 @@ export default function App() {
                 }}
               >
                 {updateChecking ? (
-                  <Loader2 size={13} className="spin" />
+                  <Loader2 size={14} className="spin" />
                 ) : (
-                  <ArrowUpCircle size={13} />
+                  <ArrowUpCircle size={14} />
                 )}
-                <span>{updateInfo?.updateAvailable ? 'Update' : 'Check Update'}</span>
-                {updateInfo?.updateAvailable && <span className="update-avail-dot" />}
+                {updateInfo?.updateAvailable && (
+                  <>
+                    <span>Update</span>
+                    <span className="update-avail-dot" />
+                  </>
+                )}
               </button>
 
               {updatePopoverOpen && (
@@ -1944,36 +1945,11 @@ export default function App() {
             </div>
           )}
 
-          <button
-            className={`icon-btn ${broadcastOpen ? 'active' : ''}`}
-            title="Multi-Prompt Broadcast Bar (Ctrl+Shift+B)"
-            onClick={() => {
-              setBroadcastOpen((v) => {
-                const next = !v;
-                if (next) setTimeout(() => broadcastInputRef.current?.focus(), 20);
-                return next;
-              });
-            }}
-          >
-            <Radio size={14} color={broadcastOpen ? 'var(--accent-primary)' : undefined} />
-          </button>
-
-          <button
-            className="icon-btn"
-            title="Claude Accounts"
-            onClick={() => {
-              refreshSettings().catch(() => {});
-              setAccountsModalOpen(true);
-            }}
-          >
-            <KeyRound size={14} />
-          </button>
-
-          {/* 1-Click Live Full-UI Theme Switcher */}
+          {/* Live Theme Switcher */}
           <div className="theme-menu-wrap" ref={themeMenuRef}>
             <button
               className={`icon-btn ${themePopoverOpen ? 'active' : ''}`}
-              title={`Theme: ${activeTheme.name} — Click to switch live`}
+              title={`Theme: ${activeTheme.name}`}
               onClick={() => setThemePopoverOpen((v) => !v)}
             >
               <Palette size={14} color={themePopoverOpen ? 'var(--accent-primary)' : undefined} />
@@ -1982,7 +1958,7 @@ export default function App() {
             {themePopoverOpen && (
               <div className="dropdown-menu theme-popover">
                 <div className="dropdown-header">
-                  Themes ({Object.keys(TERMINAL_THEMES).length}) · Click to Apply Live
+                  Themes ({Object.keys(TERMINAL_THEMES).length}) · Live Apply
                 </div>
                 <div className="theme-popover-scroll">
                   {(
@@ -2029,7 +2005,7 @@ export default function App() {
 
           <button
             className="icon-btn"
-            title="Settings, Fonts & Themes"
+            title="Settings"
             onClick={() => setSettingsModalOpen(true)}
           >
             <Settings size={14} />
@@ -2055,8 +2031,6 @@ export default function App() {
           <>
             <Sidebar
               width={sidebarWidth}
-              activeView={sidebarView}
-              onChangeView={setSidebarView}
               folders={folders}
               selectedFolder={selectedFolder}
               selectedFolderGit={selectedFolderGit}
@@ -2065,27 +2039,18 @@ export default function App() {
               visibleSessionIds={visibleSessionSet}
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}
-              presets={settings?.workspacePresets || []}
               isScanning={isScanning}
               onSelectFolder={setSelectedFolder}
               onAddFolder={handleAddFolder}
               onTogglePin={handleTogglePin}
               onOpenExplorer={(p) => window.termdesk.openInExplorer(p)}
-              onOpenFileInTab={(p) => {
-                handleOpenFileInTab(p, selectedFolder || undefined).catch(() => {});
-              }}
-              onPastePathToTerminal={handlePastePathToTerminal}
-              onOpenGitDiffTab={handleOpenGitDiffTab}
+              onOpenGitDiffTab={(cwd) => handleOpenGitDiffTab(cwd)}
               onRefreshHistory={refreshHistory}
-              onRefreshGit={() => refreshSelectedGit(true)}
               onLaunchNew={(opts) => handleLaunchNew(opts)}
               onLaunchDual={handleLaunchDual}
               onResumeHistory={handleResumeHistory}
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
-              onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
-              onLaunchPreset={handleLaunchPreset}
-              onDeletePreset={handleDeletePreset}
             />
             <div
               className="sidebar-resizer"
@@ -2821,6 +2786,7 @@ export default function App() {
           historyItems={historyItems}
           profiles={settings.profiles}
           snippets={settings.snippets}
+          presets={settings.workspacePresets || []}
           onClose={() => setPaletteOpen(false)}
           onSelectFolder={setSelectedFolder}
           onFocusSession={(id) => showSessionInDock(id)}
@@ -2828,6 +2794,8 @@ export default function App() {
           onSelectProfile={handleSelectActiveProfile}
           onLaunchNew={(tool, cwd, profileId) => handleLaunchNew({ tool, cwd, profileId })}
           onLaunchDual={handleLaunchDual}
+          onLaunchPreset={handleLaunchPreset}
+          onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
           onOpenNewTab={() => setNewTabModalOpen(true)}
           onOpenFileInTab={() => {
             handlePickAndOpenFile().catch(() => {});

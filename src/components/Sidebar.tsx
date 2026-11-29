@@ -7,14 +7,12 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  FolderTree,
   GitBranch,
   GitFork,
   Globe,
   History,
   KeyRound,
   Layers,
-  LayoutGrid,
   Loader2,
   Pin,
   PinOff,
@@ -32,19 +30,11 @@ import type {
   TerminalSession,
   ToolKind,
   WorkspaceFolder,
-  WorkspacePreset,
 } from '../shared/types';
 import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './ToolIcons';
-import { FileTreePanel } from './FileTreePanel';
-import { GitPanel } from './GitPanel';
-import { PresetsPanel } from './PresetsPanel';
-
-export type SidebarView = 'history' | 'folders' | 'files' | 'git' | 'sessions' | 'presets';
 
 interface SidebarProps {
   width: number;
-  activeView: SidebarView;
-  onChangeView: (view: SidebarView) => void;
   folders: WorkspaceFolder[];
   selectedFolder: string | null;
   selectedFolderGit: GitFolderStatus | null;
@@ -53,17 +43,13 @@ interface SidebarProps {
   visibleSessionIds: Set<string>;
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
-  presets: WorkspacePreset[];
   isScanning: boolean;
   onSelectFolder: (folderPath: string | null) => void;
   onAddFolder: () => void;
   onTogglePin: (folderPath: string, currentlyPinned: boolean) => void;
   onOpenExplorer: (folderPath: string) => void;
-  onOpenFileInTab: (filePath: string) => void;
-  onPastePathToTerminal: (filePath: string) => void;
-  onOpenGitDiffTab: (cwd: string, initialFile?: string) => void;
+  onOpenGitDiffTab: (cwd: string) => void;
   onRefreshHistory: () => void;
-  onRefreshGit: () => void;
   onLaunchNew: (opts: {
     tool: ToolKind;
     cwd: string;
@@ -79,10 +65,9 @@ interface SidebarProps {
   ) => void;
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
-  onSaveCurrentAsPreset: (name: string) => void;
-  onLaunchPreset: (preset: WorkspacePreset) => void;
-  onDeletePreset: (id: string) => void;
 }
+
+type SidebarView = 'history' | 'sessions' | 'folders';
 
 function parseShellArgs(input: string): string[] {
   const args: string[] = [];
@@ -137,8 +122,6 @@ function formatParentPath(fullPath: string): string {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   width,
-  activeView,
-  onChangeView,
   folders,
   selectedFolder,
   selectedFolderGit,
@@ -147,26 +130,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   visibleSessionIds,
   profiles,
   activeProfile,
-  presets,
   isScanning,
   onSelectFolder,
   onAddFolder,
   onTogglePin,
   onOpenExplorer,
-  onOpenFileInTab,
-  onPastePathToTerminal,
   onOpenGitDiffTab,
   onRefreshHistory,
-  onRefreshGit,
   onLaunchNew,
   onLaunchDual,
   onResumeHistory,
   onFocusSession,
   onTerminateSession,
-  onSaveCurrentAsPreset,
-  onLaunchPreset,
-  onDeletePreset,
 }) => {
+  const [activeView, setActiveView] = useState<SidebarView>('history');
   const [folderQuery, setFolderQuery] = useState('');
   const [historyQuery, setHistoryQuery] = useState('');
   const [fullTextMode, setFullTextMode] = useState(false);
@@ -222,7 +199,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const showingAllFolders = selectedFolder === null || showAllFoldersHistory;
 
-  // Full-text deep search inside local Claude .jsonl transcripts & AGY summaries
   useEffect(() => {
     if (!fullTextMode || historyQuery.trim().length < 2) {
       setFullTextHits([]);
@@ -243,7 +219,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         .finally(() => {
           if (alive) setFullTextSearching(false);
         });
-    }, 240);
+    }, 220);
     return () => {
       alive = false;
       window.clearTimeout(timer);
@@ -333,698 +309,630 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const launchCwd = selectedFolder || '';
   const showAnyInFolderList =
     !folderQuery.trim() || 'any all folders'.includes(folderQuery.trim().toLowerCase());
-
-  const railItems: Array<{
-    id: SidebarView;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-    attention?: boolean;
-  }> = [
-    { id: 'history', label: 'Chat History', icon: <History size={16} /> },
-    { id: 'folders', label: 'Folders', icon: <Folder size={16} /> },
-    { id: 'files', label: 'Project Files', icon: <FolderTree size={16} /> },
-    {
-      id: 'git',
-      label: 'Git & Worktrees',
-      icon: <GitBranch size={16} />,
-      badge: gitDirtyCount > 0 ? gitDirtyCount : undefined,
-    },
-    {
-      id: 'sessions',
-      label: 'Active Sessions',
-      icon: <Layers size={16} />,
-      badge: sessions.length > 0 ? sessions.length : undefined,
-      attention: waitingCount > 0,
-    },
-    { id: 'presets', label: 'Workspace Presets', icon: <LayoutGrid size={16} /> },
-  ];
-
   const isDeepSearchActive = fullTextMode && historyQuery.trim().length >= 2;
 
   return (
-    <aside className="sidebar-shell" style={{ width }}>
-      {/* Far-Left Architectural Activity Rail (44px) */}
-      <nav className="activity-rail" aria-label="Sidebar views">
-        {railItems.map((nav) => (
+    <aside className="sidebar-shell pure-terminal" style={{ width }}>
+      {/* Top Workspace Selector + Minimal Launch Row */}
+      <div className="workspace-bar">
+        <div className="workspace-bar-top">
           <button
-            key={nav.id}
-            className={`rail-btn ${activeView === nav.id ? 'active' : ''}`}
-            onClick={() => onChangeView(nav.id)}
-            title={nav.label}
+            className="workspace-picker-btn"
+            onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
+            title={
+              selectedFolder
+                ? `${selectedFolder}\nClick to switch folder`
+                : 'All folders · Click to select a folder'
+            }
           >
-            {nav.icon}
-            {nav.badge !== undefined && (
-              <span className={`rail-badge ${nav.attention ? 'attention' : ''}`}>
-                {nav.badge > 99 ? '99' : nav.badge}
-              </span>
+            {selectedFolder ? (
+              <FolderOpen size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+            ) : (
+              <Globe size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
             )}
+            <span className="workspace-picker-name">
+              {selectedFolder ? selectedFolderObj?.name || selectedFolder : 'Any'}
+            </span>
+            <ChevronDown
+              size={12}
+              color="var(--text-muted)"
+              style={{
+                transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
+                transition: 'transform 0.14s ease',
+                flexShrink: 0,
+              }}
+            />
           </button>
-        ))}
-      </nav>
 
-      {/* Main Minimalist Inspector Column */}
-      <div className="sidebar-inspector">
-        {/* Compact Workspace Header + 1-Row Launch Strip */}
-        <div className="workspace-bar">
-          <div className="workspace-bar-top">
+          <div className="workspace-bar-tools">
+            {selectedFolder && selectedFolderGit?.isRepo && (
+              <button
+                className={`git-chip-mini ${selectedFolderGit.dirty ? 'dirty' : ''}`}
+                title={`Branch: ${selectedFolderGit.branch} (Click for diff)`}
+                onClick={() => onOpenGitDiffTab(selectedFolder)}
+              >
+                <GitBranch size={10} />
+                <span>{selectedFolderGit.branch}</span>
+                {gitDirtyCount > 0 && <span className="git-dirty-count">{gitDirtyCount}</span>}
+              </button>
+            )}
+            {selectedFolder ? (
+              <button
+                className="icon-btn sm"
+                title="Open in Explorer"
+                onClick={() => onOpenExplorer(selectedFolder)}
+              >
+                <FolderOpen size={13} />
+              </button>
+            ) : (
+              <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
+                <FolderPlus size={13} />
+              </button>
+            )}
             <button
-              className="workspace-picker-btn"
-              onClick={() => onChangeView(activeView === 'folders' ? 'history' : 'folders')}
-              title={
-                selectedFolder
-                  ? `${selectedFolder}\nClick to switch folder`
-                  : 'All folders · Click to select a workspace folder'
-              }
+              className={`icon-btn sm ${flagsOpen ? 'active' : ''}`}
+              title="Launch CLI Flags"
+              onClick={() => setFlagsOpen((v) => !v)}
             >
-              {selectedFolder ? (
-                <FolderOpen size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-              ) : (
-                <Globe size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-              )}
-              <span className="workspace-picker-name">
-                {selectedFolder ? selectedFolderObj?.name || selectedFolder : 'Any'}
-              </span>
-              <ChevronDown
-                size={12}
-                color="var(--text-muted)"
-                style={{
-                  transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
-                  transition: 'transform 0.14s ease',
-                  flexShrink: 0,
-                }}
-              />
+              <SlidersHorizontal size={13} />
             </button>
-
-            <div className="workspace-bar-tools">
-              {selectedFolder && selectedFolderGit?.isRepo && (
-                <button
-                  className={`git-chip-mini ${selectedFolderGit.dirty ? 'dirty' : ''}`}
-                  title={`Branch: ${selectedFolderGit.branch} — Click to open Git Diff tab`}
-                  onClick={() => onOpenGitDiffTab(selectedFolder)}
-                >
-                  <GitBranch size={11} />
-                  <span>{selectedFolderGit.branch}</span>
-                  {gitDirtyCount > 0 && <span className="git-dirty-count">{gitDirtyCount}</span>}
-                </button>
-              )}
-              {selectedFolder ? (
-                <button
-                  className="icon-btn sm"
-                  title="Open Folder in Explorer"
-                  onClick={() => onOpenExplorer(selectedFolder)}
-                >
-                  <FolderOpen size={13} />
-                </button>
-              ) : (
-                <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
-                  <FolderPlus size={13} />
-                </button>
-              )}
-              <button
-                className={`icon-btn sm ${flagsOpen ? 'active' : ''}`}
-                title="Launch CLI Flags"
-                onClick={() => setFlagsOpen((v) => !v)}
-              >
-                <SlidersHorizontal size={13} />
-              </button>
-            </div>
           </div>
+        </div>
 
-          {/* Slim Single-Row Launch Strip */}
-          <div className="launch-strip">
-            <div className="split-launch-wrap" ref={claudeMenuRef} style={{ flex: 1 }}>
-              <button
-                className="launch-btn"
-                style={{ flex: 1 }}
-                title={`Start Claude Code (${activeProfile.name})`}
-                onClick={() =>
-                  onLaunchNew({
-                    tool: 'claude',
-                    cwd: launchCwd,
-                    extraArgs: buildExtraArgs('claude'),
-                  })
-                }
-              >
-                <ClaudeIcon size={12} className="tool-svg-claude" />
-                <span>Claude</span>
-              </button>
-              {profiles.length > 1 && (
-                <button
-                  className="launch-btn split-caret"
-                  title="Launch with specific Claude account"
-                  onClick={() => setClaudeMenuOpen((v) => !v)}
-                >
-                  <ChevronDown size={11} />
-                </button>
-              )}
-              {claudeMenuOpen && (
-                <div className="dropdown-menu" style={{ top: 'calc(100% + 4px)', left: 0, minWidth: 210 }}>
-                  <div className="dropdown-header">Launch with Account</div>
-                  {profiles.map((p) => (
-                    <button
-                      key={p.id}
-                      className="dropdown-item"
-                      onClick={() => {
-                        setClaudeMenuOpen(false);
-                        onLaunchNew({
-                          tool: 'claude',
-                          cwd: launchCwd,
-                          profileId: p.id,
-                          extraArgs: buildExtraArgs('claude'),
-                        });
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                        <span className="color-dot" style={{ background: p.color }} />
-                        {p.name}
-                      </span>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {p.hasCredentials ? 'Ready' : 'Login'}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
+        <div className="launch-strip">
+          <div className="split-launch-wrap" ref={claudeMenuRef} style={{ flex: 1 }}>
             <button
               className="launch-btn"
-              title="Start AGY session"
+              style={{ flex: 1 }}
+              title={`Start Claude Code (${activeProfile.name})`}
               onClick={() =>
                 onLaunchNew({
-                  tool: 'agy',
+                  tool: 'claude',
                   cwd: launchCwd,
-                  extraArgs: buildExtraArgs('agy'),
+                  extraArgs: buildExtraArgs('claude'),
                 })
               }
             >
-              <AgyIcon size={12} className="tool-svg-agy" />
-              <span>AGY</span>
+              <ClaudeIcon size={12} className="tool-svg-claude" />
+              <span>Claude</span>
             </button>
-
-            <button
-              className="launch-btn icon-compact"
-              title="Launch Claude + AGY Side-by-Side"
-              onClick={() => onLaunchDual(launchCwd)}
-            >
-              <Zap size={12} />
-            </button>
-
-            <button
-              className="launch-btn icon-compact"
-              title="New PowerShell Terminal"
-              onClick={() => onLaunchNew({ tool: 'shell', cwd: launchCwd })}
-            >
-              <ShellIcon size={12} className="tool-svg-shell" />
-            </button>
+            {profiles.length > 1 && (
+              <button
+                className="launch-btn split-caret"
+                title="Launch with specific Claude account"
+                onClick={() => setClaudeMenuOpen((v) => !v)}
+              >
+                <ChevronDown size={11} />
+              </button>
+            )}
+            {claudeMenuOpen && (
+              <div className="dropdown-menu" style={{ top: 'calc(100% + 4px)', left: 0, minWidth: 210 }}>
+                <div className="dropdown-header">Launch with Account</div>
+                {profiles.map((p) => (
+                  <button
+                    key={p.id}
+                    className="dropdown-item"
+                    onClick={() => {
+                      setClaudeMenuOpen(false);
+                      onLaunchNew({
+                        tool: 'claude',
+                        cwd: launchCwd,
+                        profileId: p.id,
+                        extraArgs: buildExtraArgs('claude'),
+                      });
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                      <span className="color-dot" style={{ background: p.color }} />
+                      {p.name}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {p.hasCredentials ? 'Ready' : 'Login'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {flagsOpen && (
-            <div className="launch-flags-drawer">
-              <div className="flag-row">
-                <span>Claude Mode</span>
-                <select value={claudePermMode} onChange={(e) => setClaudePermMode(e.target.value)}>
-                  <option value="">Default</option>
-                  <option value="plan">plan</option>
-                  <option value="acceptEdits">acceptEdits</option>
-                  <option value="auto">auto</option>
-                </select>
-              </div>
-              <div className="flag-row">
-                <span>Claude Effort</span>
-                <select value={claudeEffort} onChange={(e) => setClaudeEffort(e.target.value)}>
-                  <option value="">Default</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="max">max</option>
-                </select>
-              </div>
-              <div className="flag-row">
-                <span>AGY Mode</span>
-                <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
-                  <option value="">Default</option>
-                  <option value="plan">plan</option>
-                  <option value="accept-edits">accept-edits</option>
-                  <option value="auto">auto</option>
-                </select>
-              </div>
-              <div className="flag-row">
-                <span>Extra Args</span>
-                <input
-                  value={customArgs}
-                  onChange={(e) => setCustomArgs(e.target.value)}
-                  placeholder="--model opus"
-                  style={{ width: 120 }}
-                />
-              </div>
-            </div>
-          )}
+          <button
+            className="launch-btn"
+            title="Start AGY session"
+            onClick={() =>
+              onLaunchNew({
+                tool: 'agy',
+                cwd: launchCwd,
+                extraArgs: buildExtraArgs('agy'),
+              })
+            }
+          >
+            <AgyIcon size={12} className="tool-svg-agy" />
+            <span>AGY</span>
+          </button>
+
+          <button
+            className="launch-btn icon-compact"
+            title="Launch Claude + AGY Side-by-Side"
+            onClick={() => onLaunchDual(launchCwd)}
+          >
+            <Zap size={12} />
+          </button>
+
+          <button
+            className="launch-btn icon-compact"
+            title="New PowerShell Terminal"
+            onClick={() => onLaunchNew({ tool: 'shell', cwd: launchCwd })}
+          >
+            <ShellIcon size={12} className="tool-svg-shell" />
+          </button>
         </div>
 
-        {/* VIEW 1: Unified Chat History + Full-Text Search */}
-        {activeView === 'history' && (
-          <div className="sidebar-panel-body">
-            <div className="sidebar-toolbar">
-              <div className="search-box" style={{ flex: 1 }}>
-                {fullTextSearching ? (
-                  <Loader2 size={13} className="spin" color="var(--accent-primary)" />
-                ) : (
-                  <Search size={13} color="var(--text-muted)" />
-                )}
-                <input
-                  value={historyQuery}
-                  onChange={(e) => setHistoryQuery(e.target.value)}
-                  placeholder={fullTextMode ? 'Search inside all messages...' : 'Filter chats...'}
-                />
-                {historyQuery && (
-                  <button className="inline-clear-btn" onClick={() => setHistoryQuery('')}>
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-              <button
-                className={`icon-btn sm ${fullTextMode ? 'active' : ''}`}
-                title={
-                  fullTextMode
-                    ? 'Full-Text Message Search ON (searches inside .jsonl transcripts)'
-                    : 'Toggle Full-Text Message Search (0 extra tokens)'
-                }
-                onClick={() => setFullTextMode((v) => !v)}
-              >
-                <FileSearch size={13} />
-              </button>
-              <button
-                className="icon-btn sm"
-                title="Refresh History"
-                onClick={onRefreshHistory}
-                disabled={isScanning}
-              >
-                <RefreshCw size={13} className={isScanning ? 'spin' : ''} />
-              </button>
+        {flagsOpen && (
+          <div className="launch-flags-drawer">
+            <div className="flag-row">
+              <span>Claude Mode</span>
+              <select value={claudePermMode} onChange={(e) => setClaudePermMode(e.target.value)}>
+                <option value="">Default</option>
+                <option value="plan">plan</option>
+                <option value="acceptEdits">acceptEdits</option>
+                <option value="auto">auto</option>
+              </select>
             </div>
+            <div className="flag-row">
+              <span>Claude Effort</span>
+              <select value={claudeEffort} onChange={(e) => setClaudeEffort(e.target.value)}>
+                <option value="">Default</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+            <div className="flag-row">
+              <span>AGY Mode</span>
+              <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
+                <option value="">Default</option>
+                <option value="plan">plan</option>
+                <option value="accept-edits">accept-edits</option>
+                <option value="auto">auto</option>
+              </select>
+            </div>
+            <div className="flag-row">
+              <span>Extra Args</span>
+              <input
+                value={customArgs}
+                onChange={(e) => setCustomArgs(e.target.value)}
+                placeholder="--model opus"
+                style={{ width: 120 }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
 
-            <div className="sidebar-filter-row">
-              <div className="segmented-pills">
-                <button
-                  className={`seg-pill ${toolFilter === 'all' ? 'active' : ''}`}
-                  onClick={() => setToolFilter('all')}
-                >
-                  All
-                </button>
-                <button
-                  className={`seg-pill ${toolFilter === 'claude' ? 'active' : ''}`}
-                  onClick={() => setToolFilter('claude')}
-                >
-                  Claude
-                </button>
-                <button
-                  className={`seg-pill ${toolFilter === 'agy' ? 'active' : ''}`}
-                  onClick={() => setToolFilter('agy')}
-                >
-                  AGY
-                </button>
-              </div>
+      {/* Ultra-Clean 2-Tab Terminal Switcher (History | Active) — Folders opens via workspace header */}
+      <div className="sidebar-mode-tabs">
+        <button
+          className={`sidebar-mode-tab ${activeView === 'history' ? 'active' : ''}`}
+          onClick={() => setActiveView('history')}
+        >
+          <History size={12} />
+          <span>Chats</span>
+          <span className="sidebar-mode-count">{filteredHistory.length}</span>
+        </button>
+        <button
+          className={`sidebar-mode-tab ${activeView === 'sessions' ? 'active' : ''}`}
+          onClick={() => setActiveView('sessions')}
+        >
+          <Layers size={12} />
+          <span>Active</span>
+          <span className={`sidebar-mode-count ${waitingCount > 0 ? 'attention' : ''}`}>
+            {sessions.length}
+          </span>
+        </button>
+      </div>
 
-              {selectedFolder && (
-                <button
-                  className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
-                  onClick={() => setShowAllFoldersHistory((v) => !v)}
-                  title="Toggle between current folder and all folders"
-                >
-                  {showAllFoldersHistory ? 'Any' : 'Folder'}
+      {/* VIEW: Chat History + Full-Text Search */}
+      {activeView === 'history' && (
+        <div className="sidebar-panel-body">
+          <div className="sidebar-toolbar">
+            <div className="search-box" style={{ flex: 1 }}>
+              {fullTextSearching ? (
+                <Loader2 size={12} className="spin" color="var(--accent-primary)" />
+              ) : (
+                <Search size={12} color="var(--text-muted)" />
+              )}
+              <input
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder={fullTextMode ? 'Search message text...' : 'Search chats...'}
+              />
+              {historyQuery && (
+                <button className="inline-clear-btn" onClick={() => setHistoryQuery('')}>
+                  <X size={12} />
                 </button>
               )}
             </div>
+            <button
+              className={`icon-btn sm ${fullTextMode ? 'active' : ''}`}
+              title={
+                fullTextMode
+                  ? 'Full-Text Message Search ON'
+                  : 'Search inside past message transcripts (0 extra tokens)'
+              }
+              onClick={() => setFullTextMode((v) => !v)}
+            >
+              <FileSearch size={13} />
+            </button>
+            <button
+              className="icon-btn sm"
+              title="Refresh History"
+              onClick={onRefreshHistory}
+              disabled={isScanning}
+            >
+              <RefreshCw size={12} className={isScanning ? 'spin' : ''} />
+            </button>
+          </div>
 
-            <div className="scroll-list flat-list">
-              {isDeepSearchActive ? (
-                filteredFullTextHits.length === 0 && !fullTextSearching ? (
-                  <div className="sidebar-empty-state">
-                    <FileSearch size={20} color="var(--text-muted)" />
-                    <div>No message matches for "{historyQuery.trim()}".</div>
-                  </div>
-                ) : (
-                  filteredFullTextHits.map((hit) => {
-                    const item = hit.item;
-                    return (
-                      <div
-                        key={`ft-${item.tool}-${item.profileId || 'agy'}-${item.id}`}
-                        className="hist-row"
-                        onClick={() => onResumeHistory(item)}
-                        title={`${item.title}\n${item.cwd}`}
-                      >
-                        <div className="hist-row-top">
-                          <ToolLogo tool={item.tool} size={12} />
-                          <span className="hist-row-title">{item.title}</span>
-                          <span className="hist-row-time">
-                            {formatRelativeTime(item.updatedAt, nowTick)}
-                          </span>
-                        </div>
-                        <div className="hist-row-snippet">{hit.snippet}</div>
-                        <div className="hist-row-meta">
-                          {item.cwd && <span>{item.cwd.split('\\').pop()}</span>}
-                          {item.profileName && profiles.length > 1 && (
-                            <span className="inline-dot-meta">
-                              <span
-                                className="color-dot"
-                                style={{ background: item.profileColor || '#d49a6a' }}
-                              />
-                              {item.profileName}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )
-              ) : filteredHistory.length === 0 ? (
+          <div className="sidebar-filter-row">
+            <div className="segmented-pills">
+              <button
+                className={`seg-pill ${toolFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setToolFilter('all')}
+              >
+                All
+              </button>
+              <button
+                className={`seg-pill ${toolFilter === 'claude' ? 'active' : ''}`}
+                onClick={() => setToolFilter('claude')}
+              >
+                Claude
+              </button>
+              <button
+                className={`seg-pill ${toolFilter === 'agy' ? 'active' : ''}`}
+                onClick={() => setToolFilter('agy')}
+              >
+                AGY
+              </button>
+            </div>
+
+            {selectedFolder && (
+              <button
+                className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
+                onClick={() => setShowAllFoldersHistory((v) => !v)}
+                title="Toggle between current folder and all folders"
+              >
+                {showAllFoldersHistory ? 'Any' : 'Folder'}
+              </button>
+            )}
+          </div>
+
+          <div className="scroll-list flat-list">
+            {isDeepSearchActive ? (
+              filteredFullTextHits.length === 0 && !fullTextSearching ? (
                 <div className="sidebar-empty-state">
-                  <History size={20} color="var(--text-muted)" />
-                  <div>
-                    {selectedFolder && !showingAllFolders
-                      ? 'No past chats in this folder.'
-                      : 'No matching chats.'}
-                  </div>
-                  {!showingAllFolders && historyItems.length > 0 && (
-                    <button className="btn sm" onClick={() => onSelectFolder(null)}>
-                      Show All ({historyItems.length})
-                    </button>
-                  )}
+                  <FileSearch size={18} color="var(--text-muted)" />
+                  <div>No message matches for "{historyQuery.trim()}".</div>
                 </div>
               ) : (
-                filteredHistory.slice(0, 150).map((item) => (
-                  <div
-                    key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
-                    className="hist-row"
-                    onClick={() => onResumeHistory(item)}
-                    onContextMenu={(e) => {
-                      if (item.tool === 'claude' && profiles.length > 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        openHistoryAccountPicker(item, e.clientX, e.clientY);
-                      }
-                    }}
-                    title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}`}
-                  >
-                    <div className="hist-row-top">
-                      <ToolLogo tool={item.tool} size={12} />
-                      <span className="hist-row-title">{item.title}</span>
-                      <span className="hist-row-time">
-                        {formatRelativeTime(item.updatedAt, nowTick)}
-                      </span>
-                    </div>
-
-                    <div className="hist-row-bottom">
+                filteredFullTextHits.map((hit) => {
+                  const item = hit.item;
+                  return (
+                    <div
+                      key={`ft-${item.tool}-${item.profileId || 'agy'}-${item.id}`}
+                      className="hist-row"
+                      onClick={() => onResumeHistory(item)}
+                      title={`${item.title}\n${item.cwd}`}
+                    >
+                      <div className="hist-row-top">
+                        <ToolLogo tool={item.tool} size={12} />
+                        <span className="hist-row-title">{item.title}</span>
+                        <span className="hist-row-time">
+                          {formatRelativeTime(item.updatedAt, nowTick)}
+                        </span>
+                      </div>
+                      <div className="hist-row-snippet">{hit.snippet}</div>
                       <div className="hist-row-meta">
-                        {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
-                          <button
-                            type="button"
-                            className="inline-acct-btn"
-                            title="Switch Claude account to resume with"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const r = e.currentTarget.getBoundingClientRect();
-                              openHistoryAccountPicker(item, r.left, r.bottom + 4);
-                            }}
-                          >
+                        {item.cwd && <span>{item.cwd.split('\\').pop()}</span>}
+                        {item.profileName && profiles.length > 1 && (
+                          <span className="inline-dot-meta">
                             <span
                               className="color-dot"
                               style={{ background: item.profileColor || '#d49a6a' }}
                             />
                             {item.profileName}
-                          </button>
-                        )}
-                        {showingAllFolders && item.cwd && (
-                          <span className="meta-folder">{item.cwd.split('\\').pop()}</span>
-                        )}
-                        {item.gitBranch && (
-                          <span className="meta-branch">
-                            <GitBranch size={10} /> {item.gitBranch}
                           </span>
                         )}
-                        {item.messageCount ? <span>{item.messageCount}m</span> : null}
                       </div>
-
-                      <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="mini-action-btn"
-                          title="Open in split pane"
-                          onClick={() => onResumeHistory(item, { inNewPane: true })}
-                        >
-                          <Columns2 size={11} />
-                        </button>
-                        {item.tool === 'claude' && profiles.length > 1 && (
-                          <button
-                            className="mini-action-btn"
-                            title="Resume with another Claude account"
-                            onClick={(e) => {
-                              const r = e.currentTarget.getBoundingClientRect();
-                              openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
-                            }}
-                          >
-                            <KeyRound size={11} />
-                          </button>
-                        )}
-                        {item.tool === 'claude' && (
-                          <button
-                            className="mini-action-btn"
-                            title="Fork session"
-                            onClick={() => onResumeHistory(item, { fork: true })}
-                          >
-                            <GitFork size={11} />
-                          </button>
-                        )}
-                        <button
-                          className="mini-action-btn"
-                          title="Copy Session ID"
-                          onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
-                        >
-                          <Copy size={11} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* VIEW 2: Folders Directory */}
-        {activeView === 'folders' && (
-          <div className="sidebar-panel-body">
-            <div className="sidebar-toolbar">
-              <div className="search-box" style={{ flex: 1 }}>
-                <Search size={13} color="var(--text-muted)" />
-                <input
-                  value={folderQuery}
-                  onChange={(e) => setFolderQuery(e.target.value)}
-                  placeholder="Filter folders..."
-                />
-                {folderQuery && (
-                  <button className="inline-clear-btn" onClick={() => setFolderQuery('')}>
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-              <button className="btn sm" title="Pin a folder" onClick={onAddFolder}>
-                <FolderPlus size={12} /> Add
-              </button>
-            </div>
-
-            <div className="scroll-list flat-list">
-              {showAnyInFolderList && (
-                <div
-                  className={`folder-row ${selectedFolder === null ? 'selected' : ''}`}
-                  onClick={() => {
-                    setShowAllFoldersHistory(false);
-                    onSelectFolder(null);
-                    onChangeView('history');
-                  }}
-                >
-                  <Globe
-                    size={14}
-                    color={selectedFolder === null ? 'var(--accent-primary)' : 'var(--text-muted)'}
-                    style={{ flexShrink: 0 }}
-                  />
-                  <div className="folder-row-info">
-                    <div className="folder-row-name">Any</div>
-                    <div className="folder-row-meta">
-                      All folders · {totalCounts.claude} Claude · {totalCounts.agy} AGY
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {filteredFolders.map((folder) => {
-                const isSelected = selectedFolder?.toLowerCase() === folder.path.toLowerCase();
-                const liveInFolder = activeSessionsByFolder.get(folder.path.toLowerCase()) || [];
-                const hasWaiting = liveInFolder.some((s) => s.status === 'waiting');
-                const hasRunning = liveInFolder.some((s) => s.status === 'running');
-                const counts: string[] = [];
-                if (folder.claudeCount > 0) counts.push(`${folder.claudeCount}C`);
-                if (folder.agyCount > 0) counts.push(`${folder.agyCount}A`);
-
-                return (
-                  <div
-                    key={folder.path}
-                    className={`folder-row ${isSelected ? 'selected' : ''}`}
-                    onClick={() => {
-                      setShowAllFoldersHistory(false);
-                      onSelectFolder(folder.path);
-                      onChangeView('history');
-                    }}
-                    title={folder.path}
-                  >
-                    {isSelected ? (
-                      <FolderOpen size={14} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
-                    ) : (
-                      <Folder size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                    )}
-                    <div className="folder-row-info">
-                      <div className="folder-row-name">
-                        {folder.pinned && <Pin size={10} color="var(--accent-primary)" />}
-                        <span>{folder.name}</span>
-                        {liveInFolder.length > 0 && (
-                          <span
-                            className={`status-dot ${
-                              hasWaiting ? 'waiting' : hasRunning ? 'running' : 'idle'
-                            }`}
-                          />
-                        )}
-                      </div>
-                      <div className="folder-row-meta">
-                        <span>{formatParentPath(folder.path) || folder.path}</span>
-                        {counts.length > 0 && <span>· {counts.join(' ')}</span>}
-                      </div>
-                    </div>
-                    <div className="folder-row-actions" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        className="icon-btn sm"
-                        title={folder.pinned ? 'Unpin' : 'Pin folder'}
-                        onClick={() => onTogglePin(folder.path, folder.pinned)}
-                      >
-                        {folder.pinned ? <PinOff size={12} /> : <Pin size={12} />}
-                      </button>
-                      <button
-                        className="icon-btn sm"
-                        title="Open in Explorer"
-                        onClick={() => onOpenExplorer(folder.path)}
-                      >
-                        <FolderOpen size={12} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* VIEW 3: Project File Tree */}
-        {activeView === 'files' && (
-          <FileTreePanel
-            rootPath={selectedFolder}
-            onOpenFileInTab={onOpenFileInTab}
-            onPastePathToTerminal={onPastePathToTerminal}
-            onOpenExplorer={onOpenExplorer}
-          />
-        )}
-
-        {/* VIEW 4: Git Changes & Worktrees */}
-        {activeView === 'git' && (
-          <GitPanel
-            cwd={selectedFolder}
-            onOpenGitDiffTab={onOpenGitDiffTab}
-            onLaunchInPath={(tool, targetPath) =>
-              onLaunchNew({ tool, cwd: targetPath, inNewPane: true })
-            }
-            onSelectFolder={(p) => {
-              onSelectFolder(p);
-              onChangeView('history');
-            }}
-            onRefreshGitStatus={onRefreshGit}
-          />
-        )}
-
-        {/* VIEW 5: Active Open Sessions */}
-        {activeView === 'sessions' && (
-          <div className="sidebar-panel-body">
-            <div className="sidebar-section-bar">
-              <span>Active Sessions ({sessions.length})</span>
-            </div>
-            <div className="scroll-list flat-list">
-              {sessions.length === 0 ? (
-                <div className="sidebar-empty-state">
-                  <Layers size={20} color="var(--text-muted)" />
-                  <div>No active terminal sessions.</div>
-                </div>
-              ) : (
-                sessions.map((sess) => {
-                  const isOnScreen = visibleSessionIds.has(sess.id);
-                  return (
-                    <div
-                      key={sess.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-termdesk-session', sess.id);
-                        e.dataTransfer.effectAllowed = 'move';
-                      }}
-                      className="folder-row"
-                      onClick={() => onFocusSession(sess.id)}
-                      title={`${sess.title}\n${sess.cwd}\nClick: focus · Drag: dock to pane`}
-                    >
-                      <span className={`status-dot ${sess.status}`} />
-                      <ToolLogo tool={sess.tool} size={13} />
-                      <div className="folder-row-info">
-                        <div className="folder-row-name">
-                          {sess.profileColor && (
-                            <span
-                              className="color-dot"
-                              style={{ background: sess.profileColor }}
-                              title={sess.profileName}
-                            />
-                          )}
-                          <span>{sess.title}</span>
-                        </div>
-                        <div className="folder-row-meta">
-                          <span>{sess.cwd.split('\\').pop()}</span>
-                          <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
-                        </div>
-                      </div>
-                      <button
-                        className="btn sm danger"
-                        style={{ flexShrink: 0 }}
-                        title="Terminate Session"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTerminateSession(sess.id);
-                        }}
-                      >
-                        End
-                      </button>
                     </div>
                   );
                 })
+              )
+            ) : filteredHistory.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <History size={18} color="var(--text-muted)" />
+                <div>
+                  {selectedFolder && !showingAllFolders
+                    ? 'No past chats in this folder.'
+                    : 'No matching chats.'}
+                </div>
+                {!showingAllFolders && historyItems.length > 0 && (
+                  <button className="btn sm" onClick={() => onSelectFolder(null)}>
+                    Show All ({historyItems.length})
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredHistory.slice(0, 150).map((item) => (
+                <div
+                  key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
+                  className="hist-row"
+                  onClick={() => onResumeHistory(item)}
+                  onContextMenu={(e) => {
+                    if (item.tool === 'claude' && profiles.length > 1) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openHistoryAccountPicker(item, e.clientX, e.clientY);
+                    }
+                  }}
+                  title={`${item.title}${item.preview ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}`}
+                >
+                  <div className="hist-row-top">
+                    <ToolLogo tool={item.tool} size={12} />
+                    <span className="hist-row-title">{item.title}</span>
+                    <span className="hist-row-time">
+                      {formatRelativeTime(item.updatedAt, nowTick)}
+                    </span>
+                  </div>
+
+                  <div className="hist-row-bottom">
+                    <div className="hist-row-meta">
+                      {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
+                        <button
+                          type="button"
+                          className="inline-acct-btn"
+                          title="Switch Claude account to resume with"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openHistoryAccountPicker(item, r.left, r.bottom + 4);
+                          }}
+                        >
+                          <span
+                            className="color-dot"
+                            style={{ background: item.profileColor || '#d49a6a' }}
+                          />
+                          {item.profileName}
+                        </button>
+                      )}
+                      {showingAllFolders && item.cwd && (
+                        <span className="meta-folder">{item.cwd.split('\\').pop()}</span>
+                      )}
+                      {item.gitBranch && (
+                        <span className="meta-branch">
+                          <GitBranch size={10} /> {item.gitBranch}
+                        </span>
+                      )}
+                      {item.messageCount ? <span>{item.messageCount}m</span> : null}
+                    </div>
+
+                    <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="mini-action-btn"
+                        title="Open in split pane"
+                        onClick={() => onResumeHistory(item, { inNewPane: true })}
+                      >
+                        <Columns2 size={11} />
+                      </button>
+                      {item.tool === 'claude' && profiles.length > 1 && (
+                        <button
+                          className="mini-action-btn"
+                          title="Resume with another Claude account"
+                          onClick={(e) => {
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
+                          }}
+                        >
+                          <KeyRound size={11} />
+                        </button>
+                      )}
+                      {item.tool === 'claude' && (
+                        <button
+                          className="mini-action-btn"
+                          title="Fork session"
+                          onClick={() => onResumeHistory(item, { fork: true })}
+                        >
+                          <GitFork size={11} />
+                        </button>
+                      )}
+                      <button
+                        className="mini-action-btn"
+                        title="Copy Session ID"
+                        onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
+                      >
+                        <Copy size={11} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW: Inline Workspace Folder Picker */}
+      {activeView === 'folders' && (
+        <div className="sidebar-panel-body">
+          <div className="sidebar-toolbar">
+            <div className="search-box" style={{ flex: 1 }}>
+              <Search size={12} color="var(--text-muted)" />
+              <input
+                autoFocus
+                value={folderQuery}
+                onChange={(e) => setFolderQuery(e.target.value)}
+                placeholder="Switch folder..."
+              />
+              {folderQuery && (
+                <button className="inline-clear-btn" onClick={() => setFolderQuery('')}>
+                  <X size={12} />
+                </button>
               )}
             </div>
+            <button className="btn sm" title="Pin a folder" onClick={onAddFolder}>
+              <FolderPlus size={12} /> Add
+            </button>
           </div>
-        )}
 
-        {/* VIEW 6: Saved Workspace Presets */}
-        {activeView === 'presets' && (
-          <PresetsPanel
-            presets={presets}
-            visiblePaneCount={visibleSessionIds.size}
-            selectedFolder={selectedFolder}
-            onSaveCurrentAsPreset={onSaveCurrentAsPreset}
-            onLaunchPreset={onLaunchPreset}
-            onDeletePreset={onDeletePreset}
-          />
-        )}
-      </div>
+          <div className="scroll-list flat-list">
+            {showAnyInFolderList && (
+              <div
+                className={`folder-row ${selectedFolder === null ? 'selected' : ''}`}
+                onClick={() => {
+                  setShowAllFoldersHistory(false);
+                  onSelectFolder(null);
+                  setActiveView('history');
+                }}
+              >
+                <Globe
+                  size={14}
+                  color={selectedFolder === null ? 'var(--accent-primary)' : 'var(--text-muted)'}
+                  style={{ flexShrink: 0 }}
+                />
+                <div className="folder-row-info">
+                  <div className="folder-row-name">Any</div>
+                  <div className="folder-row-meta">
+                    All folders · {totalCounts.claude} Claude · {totalCounts.agy} AGY
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {filteredFolders.map((folder) => {
+              const isSelected = selectedFolder?.toLowerCase() === folder.path.toLowerCase();
+              const liveInFolder = activeSessionsByFolder.get(folder.path.toLowerCase()) || [];
+              const hasWaiting = liveInFolder.some((s) => s.status === 'waiting');
+              const hasRunning = liveInFolder.some((s) => s.status === 'running');
+              const counts: string[] = [];
+              if (folder.claudeCount > 0) counts.push(`${folder.claudeCount}C`);
+              if (folder.agyCount > 0) counts.push(`${folder.agyCount}A`);
+
+              return (
+                <div
+                  key={folder.path}
+                  className={`folder-row ${isSelected ? 'selected' : ''}`}
+                  onClick={() => {
+                    setShowAllFoldersHistory(false);
+                    onSelectFolder(folder.path);
+                    setActiveView('history');
+                  }}
+                  title={folder.path}
+                >
+                  {isSelected ? (
+                    <FolderOpen size={14} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
+                  ) : (
+                    <Folder size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+                  )}
+                  <div className="folder-row-info">
+                    <div className="folder-row-name">
+                      {folder.pinned && <Pin size={10} color="var(--accent-primary)" />}
+                      <span>{folder.name}</span>
+                      {liveInFolder.length > 0 && (
+                        <span
+                          className={`status-dot ${
+                            hasWaiting ? 'waiting' : hasRunning ? 'running' : 'idle'
+                          }`}
+                        />
+                      )}
+                    </div>
+                    <div className="folder-row-meta">
+                      <span>{formatParentPath(folder.path) || folder.path}</span>
+                      {counts.length > 0 && <span>· {counts.join(' ')}</span>}
+                    </div>
+                  </div>
+                  <div className="folder-row-actions" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      className="icon-btn sm"
+                      title={folder.pinned ? 'Unpin' : 'Pin folder'}
+                      onClick={() => onTogglePin(folder.path, folder.pinned)}
+                    >
+                      {folder.pinned ? <PinOff size={12} /> : <Pin size={12} />}
+                    </button>
+                    <button
+                      className="icon-btn sm"
+                      title="Open in Explorer"
+                      onClick={() => onOpenExplorer(folder.path)}
+                    >
+                      <FolderOpen size={12} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW: Active Open Sessions */}
+      {activeView === 'sessions' && (
+        <div className="sidebar-panel-body">
+          <div className="scroll-list flat-list">
+            {sessions.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <Layers size={18} color="var(--text-muted)" />
+                <div>No active terminal sessions.</div>
+              </div>
+            ) : (
+              sessions.map((sess) => {
+                const isOnScreen = visibleSessionIds.has(sess.id);
+                return (
+                  <div
+                    key={sess.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    className="folder-row"
+                    onClick={() => onFocusSession(sess.id)}
+                    title={`${sess.title}\n${sess.cwd}\nClick: focus · Drag: dock to pane`}
+                  >
+                    <span className={`status-dot ${sess.status}`} />
+                    <ToolLogo tool={sess.tool} size={13} />
+                    <div className="folder-row-info">
+                      <div className="folder-row-name">
+                        {sess.profileColor && (
+                          <span
+                            className="color-dot"
+                            style={{ background: sess.profileColor }}
+                            title={sess.profileName}
+                          />
+                        )}
+                        <span>{sess.title}</span>
+                      </div>
+                      <div className="folder-row-meta">
+                        <span>{sess.cwd.split('\\').pop()}</span>
+                        <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
+                      </div>
+                    </div>
+                    <button
+                      className="btn sm danger"
+                      style={{ flexShrink: 0 }}
+                      title="Terminate Session"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTerminateSession(sess.id);
+                      }}
+                    >
+                      End
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Floating Cross-Account Claude History Resume Menu */}
       {historyAcctMenu && (

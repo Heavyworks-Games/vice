@@ -41,10 +41,10 @@
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif;
   --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
 
-  --titlebar-h: 38px;
-  --tabsbar-h: 34px;
-  --panehead-h: 32px;
-  --statusbar-h: 26px;
+  --titlebar-h: 36px;
+  --tabsbar-h: 32px;
+  --panehead-h: 30px;
+  --statusbar-h: 24px;
   --rail-w: 44px;
 }
 
@@ -485,11 +485,60 @@ button {
 .sidebar-shell {
   flex-shrink: 0;
   display: flex;
+  flex-direction: column;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
-  min-width: 248px;
-  max-width: 500px;
+  min-width: 236px;
+  max-width: 440px;
   overflow: hidden;
+}
+
+/* Clean 2-Tab Terminal Switcher (Chats | Active) */
+.sidebar-mode-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 30px;
+  padding: 0 10px;
+  gap: 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.sidebar-mode-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: color 110ms ease;
+}
+.sidebar-mode-tab:hover {
+  color: var(--text-secondary);
+}
+.sidebar-mode-tab.active {
+  color: var(--text-primary);
+}
+.sidebar-mode-tab.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1.5px;
+  background: var(--accent-primary);
+}
+.sidebar-mode-count {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.sidebar-mode-count.attention {
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--accent-claude);
+  color: #0b0c0e;
+  font-weight: 600;
 }
 
 /* Far-Left 44px Architectural Activity Rail */
@@ -1670,6 +1719,13 @@ button {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  opacity: 0.62;
+  transition: opacity 120ms ease;
+}
+.terminal-pane.focused .pane-header-right,
+.pane-header:hover .pane-header-right,
+.pane-header:hover .pane-header-actions {
+  opacity: 1;
 }
 
 .pane-prompts-btn {
