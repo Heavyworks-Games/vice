@@ -279,6 +279,28 @@ export function installRemoteBrowserTransport(): void {
     applyUpdate: () => Promise.resolve({ ok: false, error: 'PC only' }),
     saveClipboardImage: () => Promise.resolve({ hasImage: false }),
 
+    getGitDiffSummary: (cwd) => callRpc('getGitDiffSummary', cwd),
+    getGitFileDiff: (cwd, filePath, staged) => callRpc('getGitFileDiff', cwd, filePath, staged),
+    gitStageFile: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitUnstageFile: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitDiscardFile: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitCommit: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitPush: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitListWorktrees: (cwd) => callRpc('gitListWorktrees', cwd),
+    gitCreateWorktree: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    gitRemoveWorktree: () => Promise.resolve({ ok: false, error: 'PC only' }),
+
+    getSessionContextUsage: (sessionId) => callRpc('getSessionContextUsage', sessionId),
+    getDailyUsageSummary: () => callRpc('getDailyUsageSummary'),
+
+    listProjectDir: (dirPath, rootPath) => callRpc('listProjectDir', dirPath, rootPath),
+    searchProjectFiles: (rootPath, query) => callRpc('searchProjectFiles', rootPath, query),
+
+    searchHistoryFullText: (query, folderFilter) =>
+      callRpc('searchHistoryFullText', query, folderFilter ?? null),
+
+    testWebhook: () => Promise.resolve({ ok: false, error: 'PC only' }),
+
     onSessionData: (cb) => {
       dataListeners.add(cb);
       return () => dataListeners.delete(cb);

@@ -1,0 +1,497 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Copy,
+  GitBranch,
+  GripVertical,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { GitChangedFile, GitDiffSummary, GitDiffTab, ToolKind } from '../shared/types';
+import type { DockDropZone } from '../shared/dockTree';
+import { AgyIcon, ClaudeIcon } from './ToolIcons';
+
+interface GitDiffPaneProps {
+  tab: GitDiffTab;
+  leafId: string;
+  focused: boolean;
+  canZoom: boolean;
+  isZoomed: boolean;
+  fontSize: number;
+  fontFamily: string;
+  onFocus: () => void;
+  onClose: () => void;
+  onToggleZoom: () => void;
+  onDockDrop: (draggedId: string, targetLeafId: string, zone: DockDropZone) => void;
+  onReviewWithAgent: (tool: ToolKind, cwd: string, prompt: string) => void;
+  onGitChanged: () => void;
+}
+
+const ZONE_LABELS: Record<DockDropZone, string> = {
+  left: 'Dock Left',
+  right: 'Dock Right',
+  top: 'Dock Top',
+  bottom: 'Dock Bottom',
+  center: 'Swap Pane',
+};
+
+function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
+  const rect = el.getBoundingClientRect();
+  const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+  const relY = (e.clientY - rect.top) / Math.max(1, rect.height);
+  const edge = 0.26;
+  const minEdge = Math.min(relX, 1 - relX, relY, 1 - relY);
+  if (minEdge > edge) return 'center';
+  if (minEdge === relX) return 'left';
+  if (minEdge === 1 - relX) return 'right';
+  if (minEdge === relY) return 'top';
+  return 'bottom';
+}
+
+export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
+  tab,
+  leafId,
+  focused,
+  canZoom,
+  isZoomed,
+  fontSize,
+  fontFamily,
+  onFocus,
+  onClose,
+  onToggleZoom,
+  onDockDrop,
+  onReviewWithAgent,
+  onGitChanged,
+}) => {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const [summary, setSummary] = useState<GitDiffSummary | null>(null);
+  const [selectedFile, setSelectedFile] = useState<{ path: string; staged: boolean } | null>(
+    tab.initialFile ? { path: tab.initialFile, staged: false } : null
+  );
+  const [diffText, setDiffText] = useState('');
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [commitMsg, setCommitMsg] = useState('');
+  const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copiedDiff, setCopiedDiff] = useState(false);
+  const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
+
+  const loadSummary = useCallback(async () => {
+    const res = await window.termdesk.getGitDiffSummary(tab.cwd);
+    setSummary(res);
+    setSelectedFile((prev) => {
+      if (prev && res.files.some((f) => f.path === prev.path)) return prev;
+      const first = res.files[0];
+      return first ? { path: first.path, staged: first.staged && !first.unstaged } : null;
+    });
+  }, [tab.cwd]);
+
+  useEffect(() => {
+    loadSummary().catch(() => {});
+  }, [loadSummary]);
+
+  useEffect(() => {
+    if (!selectedFile) {
+      setDiffText('');
+      return;
+    }
+    let alive = true;
+    setLoadingDiff(true);
+    window.termdesk
+      .getGitFileDiff(tab.cwd, selectedFile.path, selectedFile.staged)
+      .then((txt) => {
+        if (alive) setDiffText(txt);
+      })
+      .finally(() => {
+        if (alive) setLoadingDiff(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab.cwd, selectedFile, summary]);
+
+  const stagedFiles = useMemo(
+    () => (summary?.files || []).filter((f) => f.staged),
+    [summary]
+  );
+  const unstagedFiles = useMemo(
+    () => (summary?.files || []).filter((f) => f.unstaged),
+    [summary]
+  );
+
+  const showNotice = (ok: boolean, text: string) => {
+    setActionMsg({ ok, text });
+    window.setTimeout(() => setActionMsg(null), 3500);
+  };
+
+  const handleStage = async (filePath: string) => {
+    const res = await window.termdesk.gitStageFile(tab.cwd, filePath);
+    if (!res.ok) showNotice(false, res.error || 'Stage failed');
+    await loadSummary();
+    onGitChanged();
+  };
+
+  const handleUnstage = async (filePath: string) => {
+    const res = await window.termdesk.gitUnstageFile(tab.cwd, filePath);
+    if (!res.ok) showNotice(false, res.error || 'Unstage failed');
+    await loadSummary();
+    onGitChanged();
+  };
+
+  const handleDiscard = async (filePath: string) => {
+    const res = await window.termdesk.gitDiscardFile(tab.cwd, filePath);
+    if (!res.ok) showNotice(false, res.error || 'Discard failed');
+    await loadSummary();
+    onGitChanged();
+  };
+
+  const handleCommit = async () => {
+    if (!commitMsg.trim() || busy) return;
+    setBusy(true);
+    try {
+      if (stagedFiles.length === 0 && unstagedFiles.length > 0) {
+        await window.termdesk.gitStageFile(tab.cwd, 'ALL');
+      }
+      const res = await window.termdesk.gitCommit(tab.cwd, commitMsg);
+      if (res.ok) {
+        setCommitMsg('');
+        showNotice(true, 'Committed changes.');
+        await loadSummary();
+        onGitChanged();
+      } else {
+        showNotice(false, res.error || 'Commit failed');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePush = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await window.termdesk.gitPush(tab.cwd);
+      if (res.ok) {
+        showNotice(true, res.output || 'Pushed to remote.');
+        await loadSummary();
+        onGitChanged();
+      } else {
+        showNotice(false, res.error || 'Push failed');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendForReview = (tool: 'claude' | 'agy') => {
+    const targetList = selectedFile
+      ? selectedFile.path
+      : (summary?.files || [])
+          .slice(0, 12)
+          .map((f) => f.path)
+          .join(', ');
+    const prompt = selectedFile
+      ? `Review my current git diff in "${selectedFile.path}" for bugs, regressions, edge cases, and cleanliness.`
+      : `Review my current uncommitted git diff (${targetList}) for bugs, edge cases, and potential improvements.`;
+    onReviewWithAgent(tool, tab.cwd, prompt);
+  };
+
+  const parsedLines = useMemo(() => {
+    if (!diffText) return [];
+    const raw = diffText.replace(/\r\n/g, '\n').split('\n');
+    let oldNo = 0;
+    let newNo = 0;
+    return raw.map((text, idx) => {
+      let kind: 'meta' | 'hunk' | 'add' | 'del' | 'ctx' = 'ctx';
+      let leftNo = '';
+      let rightNo = '';
+      if (text.startsWith('@@')) {
+        kind = 'hunk';
+        const m = text.match(/@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+        if (m) {
+          oldNo = Number(m[1]);
+          newNo = Number(m[2]);
+        }
+      } else if (
+        text.startsWith('diff --git') ||
+        text.startsWith('index ') ||
+        text.startsWith('--- ') ||
+        text.startsWith('+++ ')
+      ) {
+        kind = 'meta';
+      } else if (text.startsWith('+')) {
+        kind = 'add';
+        rightNo = String(newNo++);
+      } else if (text.startsWith('-')) {
+        kind = 'del';
+        leftNo = String(oldNo++);
+      } else {
+        leftNo = oldNo ? String(oldNo++) : '';
+        rightNo = newNo ? String(newNo++) : '';
+      }
+      return { idx, text, kind, leftNo, rightNo };
+    });
+  }, [diffText]);
+
+  const renderFileRow = (f: GitChangedFile, isStaged: boolean) => {
+    const isSel = selectedFile?.path === f.path && selectedFile?.staged === isStaged;
+    const base = f.path.split('/').pop() || f.path;
+    const dir = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : '';
+    return (
+      <div
+        key={`${isStaged ? 's' : 'u'}-${f.path}`}
+        className={`gitdiff-file-row ${isSel ? 'selected' : ''}`}
+        onClick={() => setSelectedFile({ path: f.path, staged: isStaged })}
+        title={f.path}
+      >
+        <span className={`git-badge st-${f.status === '?' ? 'U' : f.status}`}>{f.status}</span>
+        <div className="gitdiff-file-text">
+          <span className="gitdiff-file-base">{base}</span>
+          {dir && <span className="gitdiff-file-dir">{dir}</span>}
+        </div>
+        <div className="gitdiff-file-acts" onClick={(e) => e.stopPropagation()}>
+          {isStaged ? (
+            <button
+              className="mini-action-btn"
+              title="Unstage file"
+              onClick={() => handleUnstage(f.path)}
+            >
+              <Minus size={11} />
+            </button>
+          ) : (
+            <>
+              <button
+                className="mini-action-btn"
+                title="Stage file"
+                onClick={() => handleStage(f.path)}
+              >
+                <Plus size={11} />
+              </button>
+              <button
+                className="mini-action-btn"
+                title="Discard changes"
+                onClick={() => handleDiscard(f.path)}
+              >
+                <RotateCcw size={11} />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      ref={paneRef}
+      className={`terminal-pane gitdiff-pane ${focused ? 'focused' : ''}`}
+      onMouseDown={onFocus}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+          e.preventDefault();
+          if (paneRef.current) setDropZone(computeDropZone(e, paneRef.current));
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropZone(null);
+      }}
+      onDrop={(e) => {
+        const dragged = e.dataTransfer.getData('application/x-termdesk-session');
+        if (dragged) {
+          e.preventDefault();
+          const zone = paneRef.current ? computeDropZone(e, paneRef.current) : 'center';
+          setDropZone(null);
+          if (dragged !== tab.id) onDockDrop(dragged, leafId, zone);
+        }
+      }}
+    >
+      <div
+        className="pane-header"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-termdesk-session', tab.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+      >
+        <div className="pane-header-left">
+          <GripVertical size={12} className="pane-drag-grip" />
+          <GitBranch size={13} color="var(--accent-primary)" />
+          <span className="pane-title">Git Review · {tab.name}</span>
+          {summary?.branch && <span className="pane-cwd-chip">{summary.branch}</span>}
+          {summary && (
+            <span className="preview-meta-chip">{summary.files.length} changed</span>
+          )}
+        </div>
+
+        <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            className="mini-action-btn"
+            title="Ask Claude to review this diff"
+            onClick={() => handleSendForReview('claude')}
+          >
+            <ClaudeIcon size={12} className="tool-svg-claude" /> Review
+          </button>
+          <button
+            className="mini-action-btn"
+            title="Ask AGY to review this diff"
+            onClick={() => handleSendForReview('agy')}
+          >
+            <AgyIcon size={12} className="tool-svg-agy" /> Review
+          </button>
+          <button className="mini-action-btn" title="Refresh diff" onClick={() => loadSummary()}>
+            <RotateCw size={12} />
+          </button>
+          {canZoom && (
+            <button
+              className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
+              title={isZoomed ? 'Restore layout' : 'Maximize pane'}
+              onClick={onToggleZoom}
+            >
+              {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </button>
+          )}
+          <button className="mini-action-btn" title="Close tab" onClick={onClose}>
+            <X size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div className="gitdiff-body">
+        {/* Left File & Commit Column */}
+        <div className="gitdiff-sidebar">
+          <div className="gitdiff-commit-box">
+            <textarea
+              rows={2}
+              value={commitMsg}
+              onChange={(e) => setCommitMsg(e.target.value)}
+              placeholder="Commit message... (Ctrl+Enter to commit)"
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleCommit();
+                }
+              }}
+            />
+            <div className="gitdiff-commit-actions">
+              <button
+                className="btn sm primary"
+                style={{ flex: 1, justifyContent: 'center' }}
+                disabled={busy || !commitMsg.trim() || (summary?.files.length || 0) === 0}
+                onClick={handleCommit}
+              >
+                Commit {stagedFiles.length > 0 ? `(${stagedFiles.length})` : '(All)'}
+              </button>
+              <button
+                className="btn sm"
+                disabled={busy}
+                onClick={handlePush}
+                title="Git Push"
+              >
+                <Upload size={12} /> Push
+                {(summary?.ahead || 0) > 0 ? ` (${summary?.ahead})` : ''}
+              </button>
+            </div>
+            {actionMsg && (
+              <div className={`gitdiff-notice ${actionMsg.ok ? 'ok' : 'err'}`}>
+                {actionMsg.text}
+              </div>
+            )}
+          </div>
+
+          <div className="gitdiff-file-list">
+            {stagedFiles.length > 0 && (
+              <div className="gitdiff-group">
+                <div className="gitdiff-group-head">
+                  <span>Staged ({stagedFiles.length})</span>
+                  <button
+                    className="mini-action-btn"
+                    onClick={() => handleUnstage('ALL')}
+                    title="Unstage all"
+                  >
+                    Unstage all
+                  </button>
+                </div>
+                {stagedFiles.map((f) => renderFileRow(f, true))}
+              </div>
+            )}
+
+            <div className="gitdiff-group">
+              <div className="gitdiff-group-head">
+                <span>Changes ({unstagedFiles.length})</span>
+                {unstagedFiles.length > 0 && (
+                  <button
+                    className="mini-action-btn"
+                    onClick={() => handleStage('ALL')}
+                    title="Stage all"
+                  >
+                    Stage all
+                  </button>
+                )}
+              </div>
+              {unstagedFiles.length === 0 && stagedFiles.length === 0 ? (
+                <div className="gitdiff-clean">Working tree is clean.</div>
+              ) : (
+                unstagedFiles.map((f) => renderFileRow(f, false))
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Unified Diff Viewer */}
+        <div className="gitdiff-viewer">
+          <div className="preview-subtoolbar">
+            <div className="preview-subtoolbar-left">
+              <span>{selectedFile ? selectedFile.path : 'Select a file to inspect diff'}</span>
+              {selectedFile?.staged && <span className="gitdiff-staged-chip">Staged</span>}
+            </div>
+            <div className="preview-subtoolbar-right">
+              {diffText && (
+                <button
+                  className="preview-sub-btn"
+                  onClick={() => {
+                    navigator.clipboard.writeText(diffText).catch(() => {});
+                    setCopiedDiff(true);
+                    setTimeout(() => setCopiedDiff(false), 1400);
+                  }}
+                >
+                  {copiedDiff ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedDiff ? 'Copied' : 'Copy Diff'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="gitdiff-code-scroll" style={{ fontFamily, fontSize }}>
+            {loadingDiff ? (
+              <div className="gitdiff-empty">Loading diff...</div>
+            ) : !selectedFile ? (
+              <div className="gitdiff-empty">No changed file selected.</div>
+            ) : parsedLines.length === 0 ? (
+              <div className="gitdiff-empty">No diff lines for this file.</div>
+            ) : (
+              parsedLines.map((ln) => (
+                <div key={ln.idx} className={`gitdiff-line kind-${ln.kind}`}>
+                  <span className="gitdiff-ln">{ln.leftNo}</span>
+                  <span className="gitdiff-ln">{ln.rightNo}</span>
+                  <span className="gitdiff-txt">{ln.text || ' '}</span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {dropZone && (
+        <div className={`dock-zone-preview zone-${dropZone}`}>
+          <span className="dock-zone-label">{ZONE_LABELS[dropZone]}</span>
+        </div>
+      )}
+    </div>
+  );
+};

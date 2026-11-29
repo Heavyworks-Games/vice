@@ -75,6 +75,35 @@ const api: TermDeskAPI = {
   // Clipboard image paste
   saveClipboardImage: () => ipcRenderer.invoke('clipboard:saveImage'),
 
+  // Git Diff & Worktree Manager
+  getGitDiffSummary: (cwd) => ipcRenderer.invoke('git:diffSummary', cwd),
+  getGitFileDiff: (cwd, filePath, staged) =>
+    ipcRenderer.invoke('git:fileDiff', cwd, filePath, Boolean(staged)),
+  gitStageFile: (cwd, filePath) => ipcRenderer.invoke('git:stage', cwd, filePath),
+  gitUnstageFile: (cwd, filePath) => ipcRenderer.invoke('git:unstage', cwd, filePath),
+  gitDiscardFile: (cwd, filePath) => ipcRenderer.invoke('git:discard', cwd, filePath),
+  gitCommit: (cwd, message) => ipcRenderer.invoke('git:commit', cwd, message),
+  gitPush: (cwd) => ipcRenderer.invoke('git:push', cwd),
+  gitListWorktrees: (cwd) => ipcRenderer.invoke('git:listWorktrees', cwd),
+  gitCreateWorktree: (cwd, branchName) => ipcRenderer.invoke('git:createWorktree', cwd, branchName),
+  gitRemoveWorktree: (cwd, worktreePath, force) =>
+    ipcRenderer.invoke('git:removeWorktree', cwd, worktreePath, Boolean(force)),
+
+  // Live Context Meter & Daily Usage
+  getSessionContextUsage: (sessionId) => ipcRenderer.invoke('usage:sessionContext', sessionId),
+  getDailyUsageSummary: () => ipcRenderer.invoke('usage:dailySummary'),
+
+  // Project File Explorer & Quick Open
+  listProjectDir: (dirPath, rootPath) => ipcRenderer.invoke('files:listDir', dirPath, rootPath),
+  searchProjectFiles: (rootPath, query) => ipcRenderer.invoke('files:search', rootPath, query),
+
+  // Full-Text History Search
+  searchHistoryFullText: (query, folderFilter) =>
+    ipcRenderer.invoke('history:searchFullText', query, folderFilter ?? null),
+
+  // Webhook Test
+  testWebhook: (url) => ipcRenderer.invoke('notify:testWebhook', url),
+
   // Events
   onSessionData: (cb) => {
     const handler = (

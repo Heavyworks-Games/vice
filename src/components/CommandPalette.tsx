@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
   Eye,
+  FileDiff,
   Folder,
   History,
   KeyRound,
@@ -13,12 +14,12 @@ import {
   Search,
   Settings,
   Sparkles,
-  Terminal,
   Zap,
 } from 'lucide-react';
 import type {
   ClaudeProfile,
   HistoryItem,
+  ProjectFileEntry,
   PromptSnippet,
   TerminalSession,
   TerminalThemeId,
@@ -26,6 +27,7 @@ import type {
 } from '../shared/types';
 import { TERMINAL_THEMES } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
+import { PreviewFileIcon } from './PreviewPane';
 
 interface PaletteAction {
   id: string;
@@ -37,6 +39,7 @@ interface PaletteAction {
 }
 
 interface CommandPaletteProps {
+  initialMode?: 'all' | 'files';
   folders: WorkspaceFolder[];
   selectedFolder: string | null;
   sessions: TerminalSession[];
@@ -52,6 +55,8 @@ interface CommandPaletteProps {
   onLaunchDual: (cwd: string) => void;
   onOpenNewTab: () => void;
   onOpenFileInTab: () => void;
+  onOpenSpecificFile?: (filePath: string) => void;
+  onOpenGitDiffTab?: (cwd: string) => void;
   onToggleBroadcast: () => void;
   onToggleZoom: () => void;
   onOpenAccounts: () => void;
@@ -62,6 +67,7 @@ interface CommandPaletteProps {
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  initialMode = 'all',
   folders,
   selectedFolder,
   sessions,
@@ -77,6 +83,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onLaunchDual,
   onOpenNewTab,
   onOpenFileInTab,
+  onOpenSpecificFile,
+  onOpenGitDiffTab,
   onToggleBroadcast,
   onToggleZoom,
   onOpenAccounts,
@@ -85,16 +93,60 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectTheme,
   onInjectSnippet,
 }) => {
+  const [mode, setMode] = useState<'all' | 'files'>(initialMode);
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [fileHits, setFileHits] = useState<ProjectFileEntry[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
-  }, []);
+  }, [mode]);
+
+  // Live project file search when in files mode or when query is typed & a folder is selected
+  useEffect(() => {
+    if (!selectedFolder) {
+      setFileHits([]);
+      return;
+    }
+    const q = query.trim();
+    if (mode !== 'files' && q.length < 2) {
+      setFileHits([]);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      window.termdesk
+        .searchProjectFiles(selectedFolder, q || '.')
+        .then((hits) => {
+          if (alive) setFileHits(hits.slice(0, mode === 'files' ? 40 : 10));
+        })
+        .catch(() => {
+          if (alive) setFileHits([]);
+        });
+    }, 120);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [selectedFolder, query, mode]);
 
   const actions = useMemo<PaletteAction[]>(() => {
     const list: PaletteAction[] = [];
+
+    if (mode === 'files') {
+      for (const f of fileHits) {
+        list.push({
+          id: `file-${f.path}`,
+          group: 'Project File',
+          label: f.name,
+          sublabel: f.relPath,
+          icon: <PreviewFileIcon kind={f.kind} size={14} />,
+          run: () => onOpenSpecificFile?.(f.path),
+        });
+      }
+      return list;
+    }
 
     const waiting = sessions.filter((s) => s.status === 'waiting');
     for (const w of waiting) {
@@ -109,6 +161,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     if (selectedFolder) {
+      if (onOpenGitDiffTab) {
+        list.push({
+          id: 'open-git-diff',
+          group: 'Quick Launch',
+          label: 'Open Git Diff & Commit Review Tab',
+          sublabel: selectedFolder,
+          icon: <FileDiff size={14} color="var(--accent-primary)" />,
+          run: () => onOpenGitDiffTab(selectedFolder),
+        });
+      }
+
       list.push(
         {
           id: 'new-claude',
@@ -158,12 +221,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
+    // Matching project files surfaced inside global search
+    if (fileHits.length > 0 && onOpenSpecificFile) {
+      for (const f of fileHits) {
+        list.push({
+          id: `file-${f.path}`,
+          group: 'Project Files',
+          label: f.name,
+          sublabel: f.relPath,
+          icon: <PreviewFileIcon kind={f.kind} size={14} />,
+          run: () => onOpenSpecificFile(f.path),
+        });
+      }
+    }
+
     list.push(
       {
         id: 'open-new-tab',
         group: 'Actions',
         label: 'Open New Tab Dialog',
-        sublabel: 'Ctrl+T',
+        sublabel: 'Ctrl+Shift+T',
         icon: <Plus size={14} color="var(--accent-primary)" />,
         run: onOpenNewTab,
       },
@@ -171,7 +248,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'open-file-preview',
         group: 'Actions',
         label: 'Open File in Preview Tab...',
-        sublabel: 'Ctrl+Shift+O — Preview images, PDFs, code, markdown, video inside Vice',
+        sublabel: 'Ctrl+Shift+O — Preview images, PDFs, code, markdown, video',
         icon: <Eye size={14} color="var(--accent-primary)" />,
         run: onOpenFileInTab,
       },
@@ -179,7 +256,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'toggle-broadcast',
         group: 'Actions',
         label: 'Toggle Multi-Prompt Broadcast Bar',
-        sublabel: 'Ctrl+Shift+B — Send one prompt/command to multiple panes',
+        sublabel: 'Ctrl+Shift+B',
         icon: <Radio size={14} color="var(--accent-primary)" />,
         run: onToggleBroadcast,
       },
@@ -208,7 +285,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       {
         id: 'open-settings',
         group: 'Actions',
-        label: 'Settings, Fonts & Themes',
+        label: 'Settings, Fonts, Themes & Webhooks',
         icon: <Settings size={14} color="var(--accent-agy)" />,
         run: onOpenSettings,
       }
@@ -275,7 +352,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           id: `theme-${preset.id}`,
           group: 'Themes',
           label: `Theme: ${preset.name}`,
-          sublabel: preset.id,
+          sublabel: preset.category,
           icon: <Palette size={14} color={preset.swatch[1]} />,
           run: () => onSelectTheme(preset.id),
         });
@@ -300,6 +377,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return list;
   }, [
+    mode,
+    fileHits,
     selectedFolder,
     sessions,
     profiles,
@@ -318,12 +397,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSettings,
     onRefreshHistory,
     onOpenFileInTab,
+    onOpenSpecificFile,
+    onOpenGitDiffTab,
     onSelectTheme,
     snippets,
     onInjectSnippet,
   ]);
 
   const filtered = useMemo(() => {
+    if (mode === 'files') return actions;
     const q = query.trim().toLowerCase();
     if (!q) return actions.slice(0, 35);
     return actions
@@ -334,11 +416,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           a.group.toLowerCase().includes(q)
       )
       .slice(0, 40);
-  }, [actions, query]);
+  }, [actions, query, mode]);
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [query]);
+  }, [query, mode]);
 
   const execute = (action?: PaletteAction) => {
     if (!action) return;
@@ -350,12 +432,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="palette-card" onMouseDown={(e) => e.stopPropagation()}>
         <div className="palette-input-row">
-          <Search size={16} color="var(--text-muted)" />
+          <Search size={15} color="var(--text-muted)" />
           <input
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search folders, chat history, accounts, or commands..."
+            placeholder={
+              mode === 'files'
+                ? selectedFolder
+                  ? `Open file in ${selectedFolder.split('\\').pop()}...`
+                  : 'Select a workspace folder first to browse files...'
+                : 'Search commands, chats, files, themes...'
+            }
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
               if (e.key === 'ArrowDown') {
@@ -372,13 +460,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
           />
+          <div className="palette-mode-pills">
+            <button
+              className={`seg-pill ${mode === 'all' ? 'active' : ''}`}
+              onClick={() => setMode('all')}
+            >
+              All
+            </button>
+            <button
+              className={`seg-pill ${mode === 'files' ? 'active' : ''}`}
+              onClick={() => setMode('files')}
+              title="Quick File Open (Ctrl+Shift+P)"
+            >
+              Files
+            </button>
+          </div>
           <span className="kbd">ESC</span>
         </div>
 
         <div className="palette-list">
           {filtered.length === 0 ? (
-            <div style={{ padding: 16, textAlign: 'center', color: 'var(--text-muted)' }}>
-              No matching results.
+            <div className="palette-empty">
+              {mode === 'files' && !selectedFolder
+                ? 'Pick a folder in the sidebar first to search project files.'
+                : 'No matching results.'}
             </div>
           ) : (
             filtered.map((item, idx) => (
@@ -388,38 +493,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onMouseEnter={() => setSelectedIdx(idx)}
                 onClick={() => execute(item)}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                <div className="palette-row-main">
                   {item.icon}
-                  <div style={{ minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: 500,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {item.label}
-                    </div>
-                    {item.sublabel && (
-                      <div
-                        style={{
-                          fontSize: 11,
-                          color: 'var(--text-muted)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {item.sublabel}
-                      </div>
-                    )}
+                  <div className="palette-row-text">
+                    <div className="palette-row-label">{item.label}</div>
+                    {item.sublabel && <div className="palette-row-sub">{item.sublabel}</div>}
                   </div>
                 </div>
-                <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>
-                  {item.group}
-                </span>
+                <span className="palette-row-group">{item.group}</span>
               </button>
             ))
           )}

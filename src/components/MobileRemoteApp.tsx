@@ -10,7 +10,9 @@ import {
   Folder,
   Globe,
   History,
+  ImagePlus,
   Layers,
+  Loader2,
   Menu,
   MessageSquareText,
   Monitor,
@@ -94,10 +96,13 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'history' | 'folders' | 'active'>('history');
   const [promptDraft, setPromptDraft] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadBanner, setUploadBanner] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(11);
   const [scrolledUp, setScrolledUp] = useState(false);
 
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const previewSeqRef = useRef(0);
@@ -323,6 +328,40 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
       window.termdesk.writeSession(activeSession.id, '\r');
     }, isMulti ? 45 : 15);
     setPromptDraft('');
+  };
+
+  const handleUploadImage = async (file: File) => {
+    if (!activeSession || conn.readOnly || uploadingPhoto) return;
+    setUploadingPhoto(true);
+    setUploadBanner(null);
+    try {
+      const resp = await fetch('/api/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'image/png',
+          'X-File-Name': encodeURIComponent(file.name || 'photo.png'),
+        },
+        body: file,
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        path?: string;
+        error?: string;
+      };
+      if (!resp.ok || !json.ok || !json.path) {
+        setUploadBanner(json.error || 'Upload failed');
+      } else {
+        const quoted = /\s/.test(json.path) ? `"${json.path}"` : json.path;
+        const token = `[Image: ${quoted}] `;
+        setPromptDraft((prev) => (prev ? `${prev} ${token}` : token));
+        setUploadBanner('Image uploaded to PC — ready to send');
+        window.setTimeout(() => setUploadBanner(null), 3200);
+      }
+    } catch {
+      setUploadBanner('Network error uploading image');
+    } finally {
+      setUploadingPhoto(false);
+    }
   };
 
   const handleLaunchNew = async (tool: ToolKind) => {
@@ -631,7 +670,28 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
             </button>
           </div>
 
+          {uploadBanner && <div className="mobile-upload-toast">{uploadBanner}</div>}
+
           <div className="mobile-prompt-row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) handleUploadImage(file).catch(() => {});
+              }}
+            />
+            <button
+              className="mobile-attach-btn"
+              disabled={uploadingPhoto}
+              title="Upload photo or screenshot from phone to PC"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {uploadingPhoto ? <Loader2 size={15} className="spin" /> : <ImagePlus size={15} />}
+            </button>
             <textarea
               rows={1}
               value={promptDraft}

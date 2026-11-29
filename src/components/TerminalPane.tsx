@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SearchAddon } from '@xterm/addon-search';
 import {
   ArrowDown,
+  ArrowRightLeft,
   Check,
   ChevronDown,
   ChevronUp,
@@ -28,15 +29,18 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ClaudeProfile,
   GitFolderStatus,
   PromptSnippet,
+  SessionContextUsage,
   TerminalSession,
   TerminalThemeId,
+  ToolKind,
 } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
 import { isPathPreviewableByName } from '../shared/filePreview';
 import { getTerminalTheme } from '../shared/themes';
-import { ToolLogo } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, ToolLogo } from './ToolIcons';
 
 interface TerminalPaneProps {
   session: TerminalSession;
@@ -49,6 +53,7 @@ interface TerminalPaneProps {
   themeId: TerminalThemeId;
   smoothCursor: boolean;
   snippets: PromptSnippet[];
+  profiles?: ClaudeProfile[];
   onFocus: () => void;
   onHideFromDock: () => void;
   onTerminate: () => void;
@@ -57,6 +62,8 @@ interface TerminalPaneProps {
   onAdjustFontSize: (delta: number | 'reset') => void;
   onDockDrop: (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => void;
   onOpenFileInTab?: (rawPath: string, baseCwd?: string) => void;
+  onOpenGitDiffTab?: (cwd: string) => void;
+  onHandoff?: (sourceSession: TerminalSession, targetTool: ToolKind, targetProfileId?: string) => void;
 }
 
 function quotePathForTerminal(filePath: string): string {
@@ -79,7 +86,7 @@ function isAppLevelShortcut(ev: KeyboardEvent): boolean {
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
     // Keep Ctrl+O, Ctrl+T, Ctrl+B free so Claude Code receives its native sub-agent/task/transcript shortcuts!
     if (!ev.shiftKey && (key === 'k' || key === '\\')) return true;
-    if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b' || key === 't' || key === 'o')) {
+    if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b' || key === 't' || key === 'o' || key === 'p')) {
       return true;
     }
     if (key === 'tab') return true;
@@ -192,6 +199,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   themeId,
   smoothCursor,
   snippets,
+  profiles = [],
   onFocus,
   onHideFromDock,
   onTerminate,
@@ -200,6 +208,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onAdjustFontSize,
   onDockDrop,
   onOpenFileInTab,
+  onOpenGitDiffTab,
+  onHandoff,
 }) => {
   const paneRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -208,6 +218,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const snippetPopoverRef = useRef<HTMLDivElement | null>(null);
+  const handoffPopoverRef = useRef<HTMLDivElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   const smoothCursorRef = useRef(smoothCursor);
@@ -233,6 +244,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
@@ -374,16 +387,34 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     [session.cwd]
   );
 
-  useEffect(() => {
-    refreshGit(false);
-  }, [refreshGit]);
+  const refreshContextUsage = useCallback(() => {
+    if (session.tool !== 'claude') return;
+    window.termdesk
+      .getSessionContextUsage(session.id)
+      .then((u) => {
+        if (u && u.available) setCtxUsage(u);
+      })
+      .catch(() => {});
+  }, [session.id, session.tool]);
 
   useEffect(() => {
-    if (session.status === 'idle' || session.status === 'exited') {
+    refreshGit(false);
+    refreshContextUsage();
+  }, [refreshGit, refreshContextUsage]);
+
+  useEffect(() => {
+    if (session.tool !== 'claude' || session.status === 'exited') return;
+    const t = window.setInterval(refreshContextUsage, 18_000);
+    return () => window.clearInterval(t);
+  }, [session.tool, session.status, refreshContextUsage]);
+
+  useEffect(() => {
+    if (session.status === 'idle' || session.status === 'waiting' || session.status === 'exited') {
       refreshGit(true);
+      refreshContextUsage();
     }
     updateSmoothCaret(false);
-  }, [session.status, refreshGit, updateSmoothCaret]);
+  }, [session.status, refreshGit, refreshContextUsage, updateSmoothCaret]);
 
   // Ctrl + Mouse Wheel Zoom In / Out (capture phase so xterm doesn't scroll)
   useEffect(() => {
@@ -428,16 +459,22 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     };
   }, [contextMenu]);
 
-  // Close snippet popover on outside click or Escape
+  // Close snippet / handoff popovers on outside click or Escape
   useEffect(() => {
-    if (!snippetsOpen) return;
+    if (!snippetsOpen && !handoffOpen) return;
     const onMouseDown = (e: MouseEvent) => {
       if (snippetPopoverRef.current && !snippetPopoverRef.current.contains(e.target as Node)) {
         setSnippetsOpen(false);
       }
+      if (handoffPopoverRef.current && !handoffPopoverRef.current.contains(e.target as Node)) {
+        setHandoffOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSnippetsOpen(false);
+      if (e.key === 'Escape') {
+        setSnippetsOpen(false);
+        setHandoffOpen(false);
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
@@ -445,7 +482,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       document.removeEventListener('mousedown', onMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [snippetsOpen]);
+  }, [snippetsOpen, handoffOpen]);
 
   useEffect(() => {
     const container = hostRef.current;
@@ -830,7 +867,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         if (dropZone !== zone) setDropZone(zone);
       }
       if (fileDragOver) setFileDragOver(false);
-    } else if (types.includes('Files')) {
+    } else if (types.includes('Files') || types.includes('text/plain')) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
       if (!fileDragOver) setFileDragOver(true);
@@ -873,6 +910,19 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         }
         onFocus();
       }
+      return;
+    }
+
+    const droppedText = e.dataTransfer.getData('text/plain');
+    if (droppedText && /^[A-Za-z]:[\\/]/.test(droppedText.trim())) {
+      const token = `${quotePathForTerminal(droppedText.trim())} `;
+      if (termRef.current) {
+        termRef.current.paste(token);
+        termRef.current.focus();
+      } else {
+        window.termdesk.writeSession(session.id, token);
+      }
+      onFocus();
     }
   };
 
@@ -926,10 +976,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           {gitStatus?.isRepo && (
             <button
               className={`git-pill ${gitStatus.dirty ? 'dirty' : ''}`}
-              title={`Git branch: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Modified: ${gitStatus.modified || 0}, Untracked: ${gitStatus.untracked || 0}\n(Click to refresh)`}
+              title={`Git branch: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Modified: ${gitStatus.modified || 0}, Untracked: ${gitStatus.untracked || 0}\n(Click to open Git Diff tab)`}
               onClick={(e) => {
                 e.stopPropagation();
-                refreshGit(true);
+                if (onOpenGitDiffTab) onOpenGitDiffTab(session.cwd);
+                else refreshGit(true);
               }}
             >
               <GitBranch size={11} />
@@ -938,6 +989,30 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               {(gitStatus.ahead || 0) > 0 && <span>↑{gitStatus.ahead}</span>}
               {(gitStatus.behind || 0) > 0 && <span>↓{gitStatus.behind}</span>}
             </button>
+          )}
+          {ctxUsage?.available && (
+            <span
+              className={`ctx-usage-pill ${
+                ctxUsage.pct >= 85
+                  ? 'critical'
+                  : ctxUsage.pct >= 65
+                    ? 'warn'
+                    : ''
+              }`}
+              title={`Context: ${Math.round(ctxUsage.contextTokens / 1000)}k / ${Math.round(
+                ctxUsage.maxContextTokens / 1000
+              )}k tokens (${ctxUsage.pct}%)\nModel: ${
+                ctxUsage.model || 'Claude'
+              }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${ctxUsage.turns} turns · 0 extra tokens`}
+            >
+              <span className="ctx-usage-bar">
+                <span
+                  className="ctx-usage-fill"
+                  style={{ width: `${Math.min(100, ctxUsage.pct)}%` }}
+                />
+              </span>
+              <span>{ctxUsage.pct}%</span>
+            </span>
           )}
           <span
             className="pane-cwd"
@@ -962,7 +1037,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               setTimeout(() => searchInputRef.current?.focus(), 20);
             }}
           >
-            <Search size={14} />
+            <Search size={13} />
           </button>
 
           <button
@@ -970,15 +1045,30 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             title="Quick Prompts / Snippets (0 extra tokens)"
             onClick={(e) => {
               e.stopPropagation();
+              setHandoffOpen(false);
               setSnippetsOpen((v) => !v);
             }}
           >
-            <Sparkles size={13} />
+            <Sparkles size={12} />
             <span>Prompts</span>
             {compatibleSnippets.length > 0 && (
               <span className="pane-prompts-count">{compatibleSnippets.length}</span>
             )}
           </button>
+
+          {onHandoff && session.tool !== 'shell' && (
+            <button
+              className={`icon-btn ${handoffOpen ? 'active' : ''}`}
+              title="1-Click Agent Handoff — transfer clean transcript to another agent/account"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSnippetsOpen(false);
+                setHandoffOpen((v) => !v);
+              }}
+            >
+              <ArrowRightLeft size={13} />
+            </button>
+          )}
 
           <button
             className="icon-btn"
@@ -988,7 +1078,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               handleCopyTranscript();
             }}
           >
-            {copiedFeedback ? <Check size={14} color="#68b389" /> : <Copy size={14} />}
+            {copiedFeedback ? <Check size={13} color="var(--accent-shell)" /> : <Copy size={13} />}
           </button>
 
           <button
@@ -999,7 +1089,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               handleSaveTranscript();
             }}
           >
-            <Download size={14} />
+            <Download size={13} />
           </button>
 
           <button
@@ -1010,7 +1100,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               termRef.current?.clear();
             }}
           >
-            <Eraser size={14} />
+            <Eraser size={13} />
           </button>
 
           {canZoom && (
@@ -1026,7 +1116,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 onToggleZoom();
               }}
             >
-              {isZoomed ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
 
@@ -1039,7 +1129,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               onRestart();
             }}
           >
-            <RotateCw size={14} />
+            <RotateCw size={13} />
           </button>
 
           <button
@@ -1055,10 +1145,54 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               else onHideFromDock();
             }}
           >
-            <X size={14} />
+            <X size={13} />
           </button>
         </div>
       </div>
+
+      {handoffOpen && onHandoff && (
+        <div
+          ref={handoffPopoverRef}
+          className="snippet-popover handoff-popover"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="dropdown-header">1-Click Agent Handoff (0 extra tokens)</div>
+          {session.tool !== 'agy' && (
+            <button
+              className="dropdown-item"
+              onClick={() => {
+                setHandoffOpen(false);
+                onHandoff(session, 'agy');
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <AgyIcon size={13} className="tool-svg-agy" />
+                <span>Hand off to AGY</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Split</span>
+            </button>
+          )}
+          {(profiles.length > 0 ? profiles : [{ id: 'default', name: 'Claude', color: '#d49a6a', configDir: '' }]).map(
+            (p) => (
+              <button
+                key={p.id}
+                className="dropdown-item"
+                onClick={() => {
+                  setHandoffOpen(false);
+                  onHandoff(session, 'claude', p.id);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <ClaudeIcon size={13} className="tool-svg-claude" />
+                  <span className="color-dot" style={{ background: p.color }} />
+                  <span>Hand off to Claude ({p.name})</span>
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Split</span>
+              </button>
+            )
+          )}
+        </div>
+      )}
 
       {searchOpen && (
         <div className="pane-search-bar" onMouseDown={(e) => e.stopPropagation()}>

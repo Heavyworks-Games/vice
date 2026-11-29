@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -19,12 +20,27 @@ import {
   Tray,
 } from 'electron';
 import { SettingsStore } from './services/settingsStore';
-import { scanAllHistory } from './services/historyScanner';
+import { scanAllHistory, searchHistoryFullText } from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
 import { buildSessionFeed } from './services/sessionFeed';
 import { applyUpdate, checkForUpdates } from './services/updater';
-import { getGitStatus } from './services/gitService';
+import {
+  getGitDiffSummary,
+  getGitFileDiff,
+  getGitStatus,
+  gitCommit,
+  gitCreateWorktree,
+  gitDiscardFile,
+  gitListWorktrees,
+  gitPush,
+  gitRemoveWorktree,
+  gitStageFile,
+  gitUnstageFile,
+} from './services/gitService';
+import { getDailyUsageSummary, getSessionContextUsage } from './services/usageStats';
+import { listProjectDir, searchProjectFiles } from './services/fileExplorer';
+import { sendWebhookNotification } from './services/notifier';
 import {
   classifyFileKind,
   getFileExtension,
@@ -213,6 +229,58 @@ function createTray(): void {
   tray.on('double-click', showWindow);
 }
 
+let registeredQuakeShortcut = '';
+const launchedMinimized = process.argv.includes('--minimized');
+
+function toggleQuakeWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isVisible() && mainWindow.isFocused()) {
+    mainWindow.hide();
+  } else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+function applySystemIntegrationSettings(s: AppSettings): void {
+  // 1) Start with Windows (packaged app only so dev electron.exe isn't registered)
+  if (process.platform === 'win32' && app.isPackaged) {
+    try {
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(s.startWithWindows),
+        path: process.execPath,
+        args: s.startMinimizedToTray ? ['--minimized'] : [],
+      });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // 2) Global Quake Hotkey (e.g. Alt+Space)
+  const nextShortcut = (s.quakeShortcut || '').trim();
+  if (registeredQuakeShortcut && registeredQuakeShortcut !== nextShortcut) {
+    try {
+      globalShortcut.unregister(registeredQuakeShortcut);
+    } catch {
+      // ignore
+    }
+    registeredQuakeShortcut = '';
+  }
+  if (nextShortcut && nextShortcut !== registeredQuakeShortcut) {
+    try {
+      if (globalShortcut.register(nextShortcut, toggleQuakeWindow)) {
+        registeredQuakeShortcut = nextShortcut;
+      }
+    } catch {
+      // invalid or busy accelerator
+    }
+  }
+}
+
 function createWindow(): void {
   const bounds = loadWindowBounds();
   const useSavedPos =
@@ -252,8 +320,10 @@ function createWindow(): void {
     mainWindow.focus();
   };
 
-  mainWindow.once('ready-to-show', revealWindow);
-  setTimeout(revealWindow, 1500);
+  if (!launchedMinimized) {
+    mainWindow.once('ready-to-show', revealWindow);
+    setTimeout(revealWindow, 1500);
+  }
 
   let saveTimer: NodeJS.Timeout | null = null;
   const scheduleBoundsSave = () => {
@@ -311,7 +381,11 @@ const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB cap for snappy in-app re
 function registerIpc(): void {
   // Settings & Profiles
   ipcMain.handle('settings:get', () => settingsStore.get());
-  ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => settingsStore.update(patch));
+  ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => {
+    const updated = settingsStore.update(patch);
+    applySystemIntegrationSettings(updated);
+    return updated;
+  });
   ipcMain.handle(
     'profiles:add',
     (
@@ -600,6 +674,56 @@ function registerIpc(): void {
     }
   });
 
+  // Git Diff & Worktree Manager
+  ipcMain.handle('git:diffSummary', (_e, cwd: string) => getGitDiffSummary(cwd));
+  ipcMain.handle('git:fileDiff', (_e, cwd: string, filePath: string, staged?: boolean) =>
+    getGitFileDiff(cwd, filePath, Boolean(staged))
+  );
+  ipcMain.handle('git:stage', (_e, cwd: string, filePath: string) => gitStageFile(cwd, filePath));
+  ipcMain.handle('git:unstage', (_e, cwd: string, filePath: string) =>
+    gitUnstageFile(cwd, filePath)
+  );
+  ipcMain.handle('git:discard', (_e, cwd: string, filePath: string) =>
+    gitDiscardFile(cwd, filePath)
+  );
+  ipcMain.handle('git:commit', (_e, cwd: string, message: string) => gitCommit(cwd, message));
+  ipcMain.handle('git:push', (_e, cwd: string) => gitPush(cwd));
+  ipcMain.handle('git:listWorktrees', (_e, cwd: string) => gitListWorktrees(cwd));
+  ipcMain.handle('git:createWorktree', (_e, cwd: string, branchName: string) =>
+    gitCreateWorktree(cwd, branchName)
+  );
+  ipcMain.handle('git:removeWorktree', (_e, cwd: string, worktreePath: string, force?: boolean) =>
+    gitRemoveWorktree(cwd, worktreePath, Boolean(force))
+  );
+
+  // Live Context Meter & Daily Usage (0 extra tokens — local JSONL)
+  ipcMain.handle('usage:sessionContext', (_e, sessionId: string) =>
+    getSessionContextUsage(sessionId, ptyManager, settingsStore)
+  );
+  ipcMain.handle('usage:dailySummary', () => getDailyUsageSummary(settingsStore));
+
+  // Project File Explorer & Quick Open (Ctrl+P)
+  ipcMain.handle('files:listDir', (_e, dirPath: string, rootPath?: string) =>
+    listProjectDir(dirPath, rootPath)
+  );
+  ipcMain.handle('files:search', (_e, rootPath: string, query: string) =>
+    searchProjectFiles(rootPath, query)
+  );
+
+  // Full-Text History Search
+  ipcMain.handle('history:searchFullText', (_e, query: string, folderFilter?: string | null) =>
+    searchHistoryFullText(settingsStore.get(), query, folderFilter)
+  );
+
+  // Webhook Notifications Test
+  ipcMain.handle('notify:testWebhook', (_e, url: string) =>
+    sendWebhookNotification(url, {
+      kind: 'test',
+      title: 'Vice Terminal — Test Notification',
+      body: 'Webhook notifications are connected and ready.',
+    })
+  );
+
   // Forward PTY events to renderer
   ptyManager.on('data', (payload) => {
     sendToRenderer('pty:data', payload);
@@ -640,6 +764,15 @@ function registerIpc(): void {
         });
         notif.show();
       }
+
+      // Optional Webhook (Discord / Telegram / Slack / custom) for away-from-PC mobile alerts
+      const shouldWebhook =
+        Boolean(settings.webhookUrl?.trim()) &&
+        ((payload.kind === 'waiting' && settings.webhookOnWaiting) ||
+          (payload.kind === 'done' && settings.webhookOnDone));
+      if (shouldWebhook) {
+        sendWebhookNotification(settings.webhookUrl, payload).catch(() => {});
+      }
     }
   );
 }
@@ -670,6 +803,7 @@ app.whenReady().then(() => {
   registerIpc();
   createTray();
   createWindow();
+  applySystemIntegrationSettings(settingsStore.get());
 
   if (settingsStore.get().remoteAccess?.autoStart) {
     remoteBridge.start().catch(() => {});
@@ -693,6 +827,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  globalShortcut.unregisterAll();
   remoteBridge?.stop().catch(() => {});
   ptyManager?.killAll();
   if (tray) {

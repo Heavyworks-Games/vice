@@ -137,6 +137,94 @@ export interface PromptSnippet {
   tool: ToolKind | 'all';
 }
 
+export interface WorkspacePresetPane {
+  tool: ToolKind;
+  cwd: string;
+  profileId?: string;
+  title?: string;
+  extraArgs?: string[];
+}
+
+export interface WorkspacePreset {
+  id: string;
+  name: string;
+  layout: LayoutMode;
+  panes: WorkspacePresetPane[];
+}
+
+export interface GitChangedFile {
+  path: string;
+  status: 'M' | 'A' | 'D' | 'R' | '?';
+  staged: boolean;
+  unstaged: boolean;
+}
+
+export interface GitDiffSummary {
+  isRepo: boolean;
+  branch?: string;
+  ahead?: number;
+  behind?: number;
+  files: GitChangedFile[];
+  error?: string;
+}
+
+export interface GitWorktreeInfo {
+  path: string;
+  branch: string;
+  head: string;
+  isMain: boolean;
+}
+
+export interface SessionContextUsage {
+  available: boolean;
+  contextTokens: number;
+  maxContextTokens: number;
+  pct: number;
+  outputTokens: number;
+  turns: number;
+  model?: string;
+}
+
+export interface ProfileDailyUsage {
+  profileId: string;
+  profileName: string;
+  color: string;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  messagesToday: number;
+  sessionsToday: number;
+}
+
+export interface DailyUsageSummary {
+  profiles: ProfileDailyUsage[];
+  totalTokensToday: number;
+  totalMessagesToday: number;
+  updatedAt: number;
+}
+
+export interface ProjectFileEntry {
+  name: string;
+  path: string;
+  relPath: string;
+  isDirectory: boolean;
+  kind: PreviewFileKind;
+  size: number;
+}
+
+export interface FullTextSearchHit {
+  item: HistoryItem;
+  snippet: string;
+  matchCount: number;
+}
+
+export interface GitDiffTab {
+  id: string;
+  cwd: string;
+  name: string;
+  initialFile?: string;
+}
+
 export type RemoteTunnelMode = 'quick' | 'named' | 'lan';
 
 export interface RemoteAccessSettings {
@@ -188,7 +276,15 @@ export interface AppSettings {
   smoothCursor: boolean;
   notifyOnWaiting: boolean;
   notifyOnDone: boolean;
+  soundAlerts: boolean;
   autoRestoreWorkspace: boolean;
+  startWithWindows: boolean;
+  startMinimizedToTray: boolean;
+  quakeShortcut: string;
+  webhookUrl: string;
+  webhookOnWaiting: boolean;
+  webhookOnDone: boolean;
+  workspacePresets: WorkspacePreset[];
   shellPath: string;
   claudeCommand: string;
   agyCommand: string;
@@ -363,6 +459,39 @@ export interface TermDeskAPI {
 
   // Clipboard image paste helper (saves clipboard screenshot to %TEMP%\vice-screenshots)
   saveClipboardImage: () => Promise<ClipboardImageResult>;
+
+  // Git Diff & Worktree Manager
+  getGitDiffSummary: (cwd: string) => Promise<GitDiffSummary>;
+  getGitFileDiff: (cwd: string, filePath: string, staged?: boolean) => Promise<string>;
+  gitStageFile: (cwd: string, filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  gitUnstageFile: (cwd: string, filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  gitDiscardFile: (cwd: string, filePath: string) => Promise<{ ok: boolean; error?: string }>;
+  gitCommit: (cwd: string, message: string) => Promise<{ ok: boolean; error?: string }>;
+  gitPush: (cwd: string) => Promise<{ ok: boolean; output?: string; error?: string }>;
+  gitListWorktrees: (cwd: string) => Promise<GitWorktreeInfo[]>;
+  gitCreateWorktree: (
+    cwd: string,
+    branchName: string
+  ) => Promise<{ ok: boolean; path?: string; branch?: string; error?: string }>;
+  gitRemoveWorktree: (
+    cwd: string,
+    worktreePath: string,
+    force?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+
+  // Live Context Meter & Daily Usage (0 extra tokens — local JSONL)
+  getSessionContextUsage: (sessionId: string) => Promise<SessionContextUsage>;
+  getDailyUsageSummary: () => Promise<DailyUsageSummary>;
+
+  // Project File Explorer & Quick Open (Ctrl+P)
+  listProjectDir: (dirPath: string, rootPath?: string) => Promise<ProjectFileEntry[]>;
+  searchProjectFiles: (rootPath: string, query: string) => Promise<ProjectFileEntry[]>;
+
+  // Global Full-Text History Search
+  searchHistoryFullText: (query: string, folderFilter?: string | null) => Promise<FullTextSearchHit[]>;
+
+  // Webhook Notifications Test
+  testWebhook: (url: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Events
   onSessionData: (

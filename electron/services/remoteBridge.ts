@@ -11,8 +11,15 @@ import QRCode from 'qrcode';
 import { createDefaultRemoteSettings, type SettingsStore } from './settingsStore';
 import type { PtyManager } from './ptyManager';
 import { buildSessionFeed } from './sessionFeed';
-import { scanAllHistory } from './historyScanner';
-import { getGitStatus } from './gitService';
+import { scanAllHistory, searchHistoryFullText } from './historyScanner';
+import {
+  getGitDiffSummary,
+  getGitFileDiff,
+  getGitStatus,
+  gitListWorktrees,
+} from './gitService';
+import { getDailyUsageSummary, getSessionContextUsage } from './usageStats';
+import { listProjectDir, searchProjectFiles } from './fileExplorer';
 import {
   classifyFileKind,
   getFileExtension,
@@ -1234,6 +1241,61 @@ export class RemoteBridge extends EventEmitter {
       return;
     }
 
+    // Authenticated mobile image upload -> saves into %TEMP%\vice-screenshots so agent can read it
+    if (pathname === '/api/upload' && req.method === 'POST') {
+      if (cfg.readOnly) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Remote Access is in Read-Only mode.' }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const MAX_UPLOAD = 15 * 1024 * 1024;
+      let tooBig = false;
+      await new Promise<void>((resolve, reject) => {
+        req.on('data', (c: Buffer) => {
+          total += c.length;
+          if (total > MAX_UPLOAD) {
+            tooBig = true;
+            req.destroy();
+            resolve();
+            return;
+          }
+          chunks.push(c);
+        });
+        req.on('end', () => resolve());
+        req.on('error', reject);
+      });
+      if (tooBig) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Image too large (max 15 MB).' }));
+        return;
+      }
+      const rawName = String(req.headers['x-file-name'] || 'mobile-upload.png');
+      const extMatch = rawName.toLowerCase().match(/\.(png|jpg|jpeg|webp|gif|bmp)$/);
+      const ext = extMatch ? extMatch[0] : '.png';
+      const dir = path.join(os.tmpdir(), 'vice-screenshots');
+      fs.mkdirSync(dir, { recursive: true });
+      const d = new Date();
+      const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
+        d.getHours()
+      )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      const fileName = `mobile-${stamp}${ext}`;
+      const filePath = path.join(dir, fileName);
+      fs.writeFileSync(filePath, Buffer.concat(chunks));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          path: filePath,
+          name: fileName,
+          mediaUrl: `/api/media?path=${encodeURIComponent(filePath)}`,
+        })
+      );
+      return;
+    }
+
     // Authenticated RPC endpoint mirroring TermDeskAPI
     if (pathname === '/api/rpc' && req.method === 'POST') {
       const body = await this.readJsonBody(req);
@@ -1330,6 +1392,29 @@ export class RemoteBridge extends EventEmitter {
         return this.inspectFileForRemote(
           String(args[0] || ''),
           typeof args[1] === 'string' ? args[1] : undefined
+        );
+      case 'getGitDiffSummary':
+        return getGitDiffSummary(String(args[0] || ''));
+      case 'getGitFileDiff':
+        return getGitFileDiff(String(args[0] || ''), String(args[1] || ''), Boolean(args[2]));
+      case 'gitListWorktrees':
+        return gitListWorktrees(String(args[0] || ''));
+      case 'getSessionContextUsage':
+        return getSessionContextUsage(String(args[0] || ''), this.ptyManager, this.settingsStore);
+      case 'getDailyUsageSummary':
+        return getDailyUsageSummary(this.settingsStore);
+      case 'listProjectDir':
+        return listProjectDir(
+          String(args[0] || ''),
+          typeof args[1] === 'string' ? args[1] : undefined
+        );
+      case 'searchProjectFiles':
+        return searchProjectFiles(String(args[0] || ''), String(args[1] || ''));
+      case 'searchHistoryFullText':
+        return searchHistoryFullText(
+          this.settingsStore.get(),
+          String(args[0] || ''),
+          typeof args[1] === 'string' ? args[1] : null
         );
       default:
         throw new Error(`Unsupported remote RPC method: ${method}`);

@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import type {
   AppSettings,
   ClaudeProfile,
+  FullTextSearchHit,
   HistoryItem,
   HistoryScanResult,
   WorkspaceFolder,
@@ -595,4 +596,134 @@ export function scanAllHistory(settings: AppSettings): HistoryScanResult {
       errors,
     },
   };
+}
+
+
+function extractSnippetAround(haystack: string, idx: number, queryLen: number): string {
+  const start = Math.max(0, idx - 48);
+  const end = Math.min(haystack.length, idx + queryLen + 72);
+  let slice = haystack.slice(start, end).replace(/\s+/g, ' ').trim();
+  if (start > 0) slice = '…' + slice;
+  if (end < haystack.length) slice = slice + '…';
+  return slice;
+}
+
+/**
+ * Full-text search across all past Claude (.jsonl message bodies) and AGY history items.
+ * Zero extra tokens — reads only local files on disk.
+ */
+export function searchHistoryFullText(
+  settings: AppSettings,
+  query: string,
+  folderFilter?: string | null
+): FullTextSearchHit[] {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+
+  const scan = scanAllHistory(settings);
+  const folderNorm = folderFilter ? normalizeWinPath(folderFilter).toLowerCase() : null;
+
+  const candidates = scan.items.filter(
+    (it) => !folderNorm || it.cwd.toLowerCase() === folderNorm
+  );
+
+  // Build quick lookup of Claude JSONL files by profileId+sessionId
+  const jsonlLookup = new Map<string, string>();
+  for (const prof of settings.profiles) {
+    const projRoot = path.join(prof.configDir, 'projects');
+    if (!fs.existsSync(projRoot)) continue;
+    try {
+      for (const dir of fs.readdirSync(projRoot, { withFileTypes: true })) {
+        if (!dir.isDirectory()) continue;
+        const dPath = path.join(projRoot, dir.name);
+        for (const f of fs.readdirSync(dPath)) {
+          if (!f.endsWith('.jsonl') || f.startsWith('agent-')) continue;
+          const sid = f.slice(0, -6);
+          jsonlLookup.set(`${prof.id}:${sid}`, path.join(dPath, f));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const hits: FullTextSearchHit[] = [];
+  const MAX_HITS = 40;
+  const MAX_READ_BYTES = 384 * 1024;
+
+  for (const item of candidates) {
+    if (hits.length >= MAX_HITS) break;
+
+    // 1) Check title / preview first
+    const metaText = `${item.title} ${item.preview || ''}`;
+    const metaIdx = metaText.toLowerCase().indexOf(q);
+    if (metaIdx !== -1) {
+      hits.push({
+        item,
+        snippet: extractSnippetAround(metaText, metaIdx, q.length),
+        matchCount: 1,
+      });
+      continue;
+    }
+
+    // 2) For Claude sessions, search inside the local .jsonl message text
+    if (item.tool === 'claude') {
+      const filePath = jsonlLookup.get(`${item.profileId || 'default'}:${item.id}`);
+      if (!filePath || !fs.existsSync(filePath)) continue;
+      try {
+        const stat = fs.statSync(filePath);
+        let raw = '';
+        if (stat.size <= MAX_READ_BYTES) {
+          raw = fs.readFileSync(filePath, 'utf8');
+        } else {
+          const fd = fs.openSync(filePath, 'r');
+          try {
+            const buf = Buffer.alloc(MAX_READ_BYTES);
+            fs.readSync(fd, buf, 0, MAX_READ_BYTES, stat.size - MAX_READ_BYTES);
+            raw = buf.toString('utf8');
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+
+        if (!raw.toLowerCase().includes(q)) continue;
+
+        let matchCount = 0;
+        let bestSnippet = '';
+
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line.startsWith('{') || !line.toLowerCase().includes(q)) continue;
+          try {
+            const obj = JSON.parse(line) as Record<string, unknown>;
+            if (obj.isSidechain === true) continue;
+            const msg = obj.message as Record<string, unknown> | undefined;
+            const text = extractTextFromMessageContent(msg?.content);
+            if (!text) continue;
+            const cleaned = cleanPromptText(text);
+            const idx = cleaned.toLowerCase().indexOf(q);
+            if (idx !== -1) {
+              matchCount += 1;
+              if (!bestSnippet) {
+                bestSnippet = extractSnippetAround(cleaned, idx, q.length);
+              }
+            }
+          } catch {
+            // ignore bad line
+          }
+        }
+
+        if (matchCount > 0) {
+          hits.push({
+            item,
+            snippet: bestSnippet || item.title,
+            matchCount,
+          });
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+  }
+
+  return hits;
 }

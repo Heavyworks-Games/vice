@@ -97,7 +97,15 @@ function createDefaultSettings(): AppSettings {
     smoothCursor: true,
     notifyOnWaiting: true,
     notifyOnDone: true,
+    soundAlerts: false,
     autoRestoreWorkspace: false,
+    startWithWindows: false,
+    startMinimizedToTray: true,
+    quakeShortcut: 'Alt+Space',
+    webhookUrl: '',
+    webhookOnWaiting: true,
+    webhookOnDone: true,
+    workspacePresets: [],
     shellPath: process.env.PWSH_PATH || 'powershell.exe',
     claudeCommand: 'claude',
     agyCommand: 'agy',
@@ -213,6 +221,9 @@ export class SettingsStore {
               }))
             : defaults.profiles,
         snippets: Array.isArray(parsed.snippets) ? parsed.snippets : defaults.snippets,
+        workspacePresets: Array.isArray(parsed.workspacePresets)
+          ? parsed.workspacePresets
+          : defaults.workspacePresets,
         remoteAccess: {
           ...createDefaultRemoteSettings(),
           ...(parsed.remoteAccess || {}),

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowUpCircle,
   BellRing,
   Check,
@@ -8,8 +9,8 @@ import {
   Download,
   ExternalLink,
   EyeOff,
+  FileDiff,
   FolderOpen,
-  FolderPlus,
   GitBranch,
   History,
   KeyRound,
@@ -30,7 +31,6 @@ import {
   Settings,
   Smartphone,
   Square,
-  Terminal,
   X,
   Zap,
 } from 'lucide-react';
@@ -38,6 +38,8 @@ import type {
   AppSettings,
   ClaudeProfile,
   CreateSessionRequest,
+  DailyUsageSummary,
+  GitDiffTab,
   GitFolderStatus,
   HistoryItem,
   PreviewTab,
@@ -49,6 +51,7 @@ import type {
   ToolKind,
   UpdateCheckResult,
   WorkspaceFolder,
+  WorkspacePreset,
 } from './shared/types';
 import {
   collectLeaves,
@@ -57,7 +60,6 @@ import {
   createEmptyDock,
   dockSessionAt,
   findLeafById,
-  findLeafBySession,
   placeSessionInDock,
   undockLeaf,
   undockSession,
@@ -66,9 +68,10 @@ import {
   type DockLeaf,
   type DockNode,
 } from './shared/dockTree';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, type SidebarView } from './components/Sidebar';
 import { TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
+import { GitDiffPane } from './components/GitDiffPane';
 import { DockLayout } from './components/DockLayout';
 import { AccountsModal } from './components/AccountsModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -79,6 +82,39 @@ import { ViceLogo } from './components/ViceLogo';
 import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
 import { getTerminalTheme, TERMINAL_THEMES } from './shared/themes';
 import { isRemoteBrowserMode } from './remote/webTransport';
+
+function playSoftChime(kind: 'waiting' | 'done'): void {
+  try {
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = kind === 'waiting' ? [587.33, 880] : [523.25, 659.25];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.26);
+    });
+    window.setTimeout(() => ctx.close().catch(() => {}), 700);
+  } catch {
+    // ignore audio errors
+  }
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
 
 interface ToastItem {
   id: string;
@@ -100,14 +136,21 @@ export default function App() {
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
   const [hiddenTabIds, setHiddenTabIds] = useState<Set<string>>(() => new Set());
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
+  const [gitDiffTabs, setGitDiffTabs] = useState<GitDiffTab[]>([]);
   const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
   const previewSeqRef = useRef(0);
+  const gitDiffSeqRef = useRef(0);
   const [focusedLeafId, setFocusedLeafId] = useState<string>('');
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarWidth, setSidebarWidth] = useState(460);
+  const [sidebarView, setSidebarView] = useState<SidebarView>('history');
+  const [sidebarWidth, setSidebarWidth] = useState(332);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
+
+  const [dailyUsage, setDailyUsage] = useState<DailyUsageSummary | null>(null);
+  const [usagePopoverOpen, setUsagePopoverOpen] = useState(false);
+  const usageMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [themePopoverOpen, setThemePopoverOpen] = useState(false);
@@ -124,6 +167,7 @@ export default function App() {
   const updateMenuRef = useRef<HTMLDivElement | null>(null);
   const [newTabModalOpen, setNewTabModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState<'all' | 'files'>('all');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const isRemoteBrowser = isRemoteBrowserMode();
 
@@ -177,17 +221,21 @@ export default function App() {
   const openTabSessionsRef = useRef(openTabSessions);
   const hiddenTabIdsRef = useRef(hiddenTabIds);
   const previewTabsRef = useRef(previewTabs);
+  const gitDiffTabsRef = useRef(gitDiffTabs);
   const dockTreeRef = useRef(dockTree);
   const focusedLeafIdRef = useRef(activeLeaf?.id || '');
   const focusedSessionIdRef = useRef(focusedSessionId);
+  const settingsRef = useRef(settings);
 
   sessionsRef.current = sessions;
   openTabSessionsRef.current = openTabSessions;
   hiddenTabIdsRef.current = hiddenTabIds;
   previewTabsRef.current = previewTabs;
+  gitDiffTabsRef.current = gitDiffTabs;
   dockTreeRef.current = dockTree;
   focusedLeafIdRef.current = activeLeaf?.id || '';
   focusedSessionIdRef.current = focusedSessionId;
+  settingsRef.current = settings;
 
   const refreshSettings = useCallback(async () => {
     const fresh = await window.termdesk.getSettings();
@@ -362,11 +410,11 @@ export default function App() {
         }
         if (
           typeof s.savedWorkspace.sidebarWidth === 'number' &&
-          (s.savedWorkspace.layoutVersion || 0) >= 2
+          (s.savedWorkspace.layoutVersion || 0) >= 3
         ) {
-          setSidebarWidth(Math.max(260, Math.min(460, s.savedWorkspace.sidebarWidth)));
+          setSidebarWidth(Math.max(260, Math.min(480, s.savedWorkspace.sidebarWidth)));
         } else {
-          setSidebarWidth(460);
+          setSidebarWidth(332);
         }
         if (s.savedWorkspace.selectedFolder) {
           setSelectedFolder(s.savedWorkspace.selectedFolder);
@@ -398,7 +446,7 @@ export default function App() {
       sessions.forEach((s, idx) => idToIdx.set(s.id, idx));
 
       const snapshot: SavedWorkspaceState = {
-        layoutVersion: 2,
+        layoutVersion: 3,
         sidebarOpen,
         sidebarWidth,
         selectedFolder,
@@ -461,6 +509,9 @@ export default function App() {
       if (payload.sessionId === focusedSessionIdRef.current && document.hasFocus()) {
         return;
       }
+      if (settingsRef.current?.soundAlerts) {
+        playSoftChime(payload.kind);
+      }
       const toastId = `${payload.sessionId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [...prev.slice(-2), { id: toastId, ...payload }]);
       setTimeout(() => {
@@ -483,6 +534,23 @@ export default function App() {
     };
   }, [refreshHistory, refreshSettings]);
 
+  // Daily Claude usage summary (0 extra tokens, reads local ~/.claude*.jsonl)
+  const refreshDailyUsage = useCallback(() => {
+    window.termdesk
+      .getDailyUsageSummary()
+      .then(setDailyUsage)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const t0 = window.setTimeout(refreshDailyUsage, 1800);
+    const interval = window.setInterval(refreshDailyUsage, 60_000);
+    return () => {
+      window.clearTimeout(t0);
+      window.clearInterval(interval);
+    };
+  }, [refreshDailyUsage]);
+
   // Close dropdowns / tab context menu on outside click
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -492,6 +560,9 @@ export default function App() {
       if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
         setThemePopoverOpen(false);
       }
+      if (usageMenuRef.current && !usageMenuRef.current.contains(e.target as Node)) {
+        setUsagePopoverOpen(false);
+      }
       if (tabMenuRef.current && !tabMenuRef.current.contains(e.target as Node)) {
         setTabMenu(null);
       }
@@ -500,6 +571,7 @@ export default function App() {
       if (e.key === 'Escape') {
         setTabMenu(null);
         setThemePopoverOpen(false);
+        setUsagePopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -792,6 +864,64 @@ export default function App() {
     }
   }, [handleOpenFileInTab]);
 
+  // Open a dockable Git Diff & Commit Review tab
+  const handleOpenGitDiffTab = useCallback(
+    (cwd: string, initialFile?: string) => {
+      if (!cwd) return;
+      const norm = cwd.toLowerCase();
+      const existing = gitDiffTabsRef.current.find((t) => t.cwd.toLowerCase() === norm);
+      if (existing) {
+        if (initialFile) {
+          setGitDiffTabs((prev) =>
+            prev.map((t) => (t.id === existing.id ? { ...t, initialFile } : t))
+          );
+        }
+        showSessionInDock(existing.id);
+        return;
+      }
+      gitDiffSeqRef.current += 1;
+      const folderName = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Git Diff';
+      const newTab: GitDiffTab = {
+        id: `gitdiff-${gitDiffSeqRef.current}`,
+        cwd,
+        name: `Diff · ${folderName}`,
+        initialFile,
+      };
+      setGitDiffTabs((prev) => [...prev, newTab]);
+      const hasVisibleContent = collectLeaves(dockTreeRef.current).some((l) => l.sessionId !== null);
+      showSessionInDock(newTab.id, { inNewPane: hasVisibleContent });
+    },
+    [showSessionInDock]
+  );
+
+  const handleCloseGitDiffTab = useCallback((tabId: string) => {
+    const remaining = gitDiffTabsRef.current.filter((t) => t.id !== tabId);
+    let nextTree = undockSession(dockTreeRef.current, tabId);
+    const nextLeaves = collectLeaves(nextTree);
+    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
+      const fallbackId =
+        remaining[0]?.id || previewTabsRef.current[0]?.id || sessionsRef.current[0]?.id;
+      if (fallbackId) {
+        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+      }
+    }
+    setGitDiffTabs(remaining);
+    setDockTree(nextTree);
+    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
+    setZoomedLeafId(null);
+  }, []);
+
+  const handlePastePathToTerminal = useCallback((filePath: string) => {
+    const quoted = /\s/.test(filePath) ? `"${filePath.replace(/"/g, '\\"')}"` : filePath;
+    const targetId = focusedSessionIdRef.current;
+    const isTerminal = targetId && sessionsRef.current.some((s) => s.id === targetId);
+    if (isTerminal && targetId) {
+      window.termdesk.writeSession(targetId, `${quoted} `);
+    } else {
+      navigator.clipboard.writeText(quoted).catch(() => {});
+    }
+  }, []);
+
   const createAndShowSession = useCallback(
     async (
       req: CreateSessionRequest,
@@ -870,6 +1000,130 @@ export default function App() {
       setZoomedLeafId(null);
     },
     [activeProfile.id]
+  );
+
+  // 1-Click Agent Handoff: transfers clean recent transcript to another tool/account in a split pane (0 extra API calls)
+  const handleHandoffSession = useCallback(
+    async (sourceSession: TerminalSession, targetTool: ToolKind, targetProfileId?: string) => {
+      const clean = await window.termdesk.getCleanTranscript(sourceSession.id);
+      const tail = clean ? clean.slice(-4200).trim() : '';
+      const handoffPrompt = tail
+        ? `Continue from the previous ${sourceSession.tool.toUpperCase()} session ("${sourceSession.title}") in this repository. Recent terminal context:\n\n${tail}\n\nPlease review the current state and tell me you are ready to continue.`
+        : `Continue working on the task from "${sourceSession.title}" in this repository.`;
+      navigator.clipboard.writeText(handoffPrompt).catch(() => {});
+      const created = await createAndShowSession(
+        {
+          tool: targetTool,
+          cwd: sourceSession.cwd,
+          title: `Handoff · ${sourceSession.title}`,
+          profileId: targetTool === 'claude' ? targetProfileId || activeProfile.id : undefined,
+        },
+        { inNewPane: true }
+      );
+      window.setTimeout(() => {
+        window.termdesk.writeSession(created.id, `\x1b[200~${handoffPrompt}\x1b[201~`);
+      }, 2200);
+    },
+    [activeProfile.id, createAndShowSession]
+  );
+
+  // 1-Click Git Diff Review with Claude or AGY
+  const handleReviewGitWithAgent = useCallback(
+    async (tool: ToolKind, cwd: string, prompt: string) => {
+      const created = await createAndShowSession(
+        {
+          tool,
+          cwd,
+          title: `Git Review · ${tool.toUpperCase()}`,
+          profileId: tool === 'claude' ? activeProfile.id : undefined,
+        },
+        { inNewPane: true }
+      );
+      window.setTimeout(() => {
+        window.termdesk.writeSession(created.id, `\x1b[200~${prompt}\x1b[201~`);
+      }, 2200);
+    },
+    [activeProfile.id, createAndShowSession]
+  );
+
+  // Saved Workspace Presets
+  const handleSaveCurrentAsPreset = useCallback(
+    (name: string) => {
+      const visibleIds = collectVisibleSessionIds(dockTreeRef.current);
+      const panes = visibleIds
+        .map((id) => sessionsRef.current.find((s) => s.id === id))
+        .filter((s): s is TerminalSession => Boolean(s))
+        .map((s) => ({
+          tool: s.tool,
+          cwd: s.cwd,
+          profileId: s.profileId,
+          extraArgs: s.extraArgs,
+        }));
+      if (panes.length === 0) return;
+      const preset: WorkspacePreset = {
+        id: `preset-${Date.now()}`,
+        name,
+        layout: panes.length === 1 ? 'single' : panes.length === 2 ? 'split-h' : 'grid',
+        panes,
+      };
+      const existing = settingsRef.current?.workspacePresets || [];
+      const nextPresets = [...existing, preset];
+      setSettings((prev) => (prev ? { ...prev, workspacePresets: nextPresets } : prev));
+      window.termdesk
+        .updateSettings({ workspacePresets: nextPresets })
+        .then(setSettings)
+        .catch(() => {});
+    },
+    []
+  );
+
+  const handleDeletePreset = useCallback((id: string) => {
+    const existing = settingsRef.current?.workspacePresets || [];
+    const nextPresets = existing.filter((p) => p.id !== id);
+    setSettings((prev) => (prev ? { ...prev, workspacePresets: nextPresets } : prev));
+    window.termdesk
+      .updateSettings({ workspacePresets: nextPresets })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  const handleLaunchPreset = useCallback(
+    async (preset: WorkspacePreset) => {
+      if (!preset.panes.length) return;
+      setPendingRestore(null);
+      let tree: DockNode = createEmptyDock();
+      let focusId = tree.id;
+      const createdList: TerminalSession[] = [];
+      for (let i = 0; i < preset.panes.length; i++) {
+        const pn = preset.panes[i];
+        const created = await window.termdesk.createSession({
+          tool: pn.tool,
+          cwd: pn.cwd || selectedFolder || '',
+          profileId: pn.tool === 'claude' ? pn.profileId || activeProfile.id : undefined,
+          extraArgs: pn.extraArgs,
+        });
+        createdList.push(created);
+        const placed = placeSessionInDock(tree, created.id, {
+          focusedLeafId: focusId,
+          inNewPane: i > 0,
+        });
+        tree = placed.tree;
+        focusId = placed.focusedLeafId;
+      }
+      setSessions((prev) => {
+        const next = [...prev];
+        for (const item of createdList) {
+          const idx = next.findIndex((s) => s.id === item.id);
+          if (idx === -1) next.push(item);
+          else next[idx] = { ...next[idx], ...item };
+        }
+        return next;
+      });
+      setDockTree(tree);
+      setFocusedLeafId(focusId);
+      setZoomedLeafId(null);
+    },
+    [activeProfile.id, selectedFolder]
   );
 
   const handleResumeHistory = useCallback(
@@ -997,7 +1251,14 @@ export default function App() {
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'k') {
         e.preventDefault();
+        setPaletteMode('all');
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'p') {
+        e.preventDefault();
+        setPaletteMode('files');
+        setPaletteOpen(true);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 't') {
@@ -1039,6 +1300,13 @@ export default function App() {
           handleClosePreviewTab(curPreview.id);
           return;
         }
+        const curDiff = gitDiffTabsRef.current.find(
+          (t) => t.id === focusedSessionIdRef.current
+        );
+        if (curDiff) {
+          handleCloseGitDiffTab(curDiff.id);
+          return;
+        }
         const cur = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
         if (cur?.status === 'exited') {
           handleTerminateSession(cur.id);
@@ -1078,6 +1346,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     handleAdjustFontSize,
+    handleCloseGitDiffTab,
     handleClosePreviewTab,
     handleHideSessionFromDock,
     handlePickAndOpenFile,
@@ -1131,6 +1400,12 @@ export default function App() {
     for (const t of previewTabs) m.set(t.id, t);
     return m;
   }, [previewTabs]);
+
+  const gitDiffTabMap = useMemo(() => {
+    const m = new Map<string, GitDiffTab>();
+    for (const t of gitDiffTabs) m.set(t.id, t);
+    return m;
+  }, [gitDiffTabs]);
 
   const gitDirtyCount =
     (selectedFolderGit?.staged || 0) +
@@ -1187,7 +1462,35 @@ export default function App() {
     const session = leaf.sessionId ? sessionMap.get(leaf.sessionId) : undefined;
     const previewTab =
       !session && leaf.sessionId ? previewTabMap.get(leaf.sessionId) : undefined;
+    const gitDiffTab =
+      !session && !previewTab && leaf.sessionId ? gitDiffTabMap.get(leaf.sessionId) : undefined;
     const isFocusedLeaf = leaf.id === activeLeaf?.id;
+
+    if (gitDiffTab) {
+      return (
+        <GitDiffPane
+          key={gitDiffTab.id}
+          tab={gitDiffTab}
+          leafId={leaf.id}
+          focused={isFocusedLeaf}
+          canZoom={leaves.length > 1}
+          isZoomed={zoomedLeafId === leaf.id}
+          fontSize={settings?.fontSize || 13}
+          fontFamily={
+            settings?.fontFamily ||
+            "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
+          }
+          onFocus={() => setFocusedLeafId(leaf.id)}
+          onClose={() => handleCloseGitDiffTab(gitDiffTab.id)}
+          onToggleZoom={() =>
+            setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
+          }
+          onDockDrop={handleDockDrop}
+          onReviewWithAgent={handleReviewGitWithAgent}
+          onGitChanged={() => refreshSelectedGit(true)}
+        />
+      );
+    }
 
     if (previewTab) {
       return (
@@ -1344,6 +1647,7 @@ export default function App() {
         themeId={settings?.theme || 'obsidian'}
         smoothCursor={settings?.smoothCursor !== false}
         snippets={settings?.snippets || []}
+        profiles={settings?.profiles || [activeProfile]}
         onFocus={() => setFocusedLeafId(leaf.id)}
         onHideFromDock={() => handleHideLeafFromDock(leaf.id)}
         onTerminate={() => handleTerminateSession(session.id)}
@@ -1354,6 +1658,8 @@ export default function App() {
         onAdjustFontSize={handleAdjustFontSize}
         onDockDrop={handleDockDrop}
         onOpenFileInTab={handleOpenFileInTab}
+        onOpenGitDiffTab={(cwd) => handleOpenGitDiffTab(cwd)}
+        onHandoff={handleHandoffSession}
       />
     );
   };
@@ -1514,11 +1820,14 @@ export default function App() {
         <div className="titlebar-center">
           <button
             className="palette-trigger"
-            onClick={() => setPaletteOpen(true)}
-            title="Quick Switch & Command Palette"
+            onClick={() => {
+              setPaletteMode('all');
+              setPaletteOpen(true);
+            }}
+            title="Command Palette (Ctrl+K) · Quick File Open (Ctrl+Shift+P)"
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Search size={12} /> Quick switch...
+              <Search size={12} /> Search commands, chats, files...
             </span>
             <span className="kbd">Ctrl+K</span>
           </button>
@@ -1746,6 +2055,8 @@ export default function App() {
           <>
             <Sidebar
               width={sidebarWidth}
+              activeView={sidebarView}
+              onChangeView={setSidebarView}
               folders={folders}
               selectedFolder={selectedFolder}
               selectedFolderGit={selectedFolderGit}
@@ -1754,11 +2065,17 @@ export default function App() {
               visibleSessionIds={visibleSessionSet}
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}
+              presets={settings?.workspacePresets || []}
               isScanning={isScanning}
               onSelectFolder={setSelectedFolder}
               onAddFolder={handleAddFolder}
               onTogglePin={handleTogglePin}
               onOpenExplorer={(p) => window.termdesk.openInExplorer(p)}
+              onOpenFileInTab={(p) => {
+                handleOpenFileInTab(p, selectedFolder || undefined).catch(() => {});
+              }}
+              onPastePathToTerminal={handlePastePathToTerminal}
+              onOpenGitDiffTab={handleOpenGitDiffTab}
               onRefreshHistory={refreshHistory}
               onRefreshGit={() => refreshSelectedGit(true)}
               onLaunchNew={(opts) => handleLaunchNew(opts)}
@@ -1766,6 +2083,9 @@ export default function App() {
               onResumeHistory={handleResumeHistory}
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
+              onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
+              onLaunchPreset={handleLaunchPreset}
+              onDeletePreset={handleDeletePreset}
             />
             <div
               className="sidebar-resizer"
@@ -1984,6 +2304,49 @@ export default function App() {
               );
             })}
 
+            {gitDiffTabs.map((gtab) => {
+              const isVisible = visibleSessionSet.has(gtab.id);
+              const isFocused = focusedSessionId === gtab.id;
+              return (
+                <div
+                  key={gtab.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-termdesk-session', gtab.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) e.preventDefault();
+                  }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleCloseGitDiffTab(gtab.id);
+                    }
+                  }}
+                  className={`session-tab preview-tab ${
+                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                  }`}
+                  onClick={() => showSessionInDock(gtab.id)}
+                  title={`${gtab.cwd}\nGit Diff & Commit Review Tab`}
+                >
+                  <FileDiff size={13} color="var(--accent-primary)" />
+                  <span className="session-tab-title">{gtab.name}</span>
+                  <button
+                    className="tab-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCloseGitDiffTab(gtab.id);
+                    }}
+                    title="Close Git Diff tab"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              );
+            })}
+
             <button
               className="new-tab-icon-btn"
               title="New Tab (Ctrl+Shift+T)"
@@ -2110,8 +2473,10 @@ export default function App() {
               {selectedFolderGit?.isRepo && (
                 <button
                   className="status-chip"
-                  onClick={() => refreshSelectedGit(true)}
-                  title="Git status of selected folder (click to refresh)"
+                  onClick={() => {
+                    if (selectedFolder) handleOpenGitDiffTab(selectedFolder);
+                  }}
+                  title="Open Git Diff & Commit Review tab"
                 >
                   <GitBranch size={11} />
                   <span>{selectedFolderGit.branch}</span>
@@ -2123,6 +2488,50 @@ export default function App() {
             </div>
 
             <div className="status-bar-right">
+              {dailyUsage && dailyUsage.totalTokensToday > 0 && (
+                <div className="usage-menu-wrap" ref={usageMenuRef}>
+                  <button
+                    className={`status-chip ${usagePopoverOpen ? 'active' : ''}`}
+                    onClick={() => {
+                      refreshDailyUsage();
+                      setUsagePopoverOpen((v) => !v);
+                    }}
+                    title="Today's local Claude usage across accounts (0 extra tokens)"
+                  >
+                    <Activity size={11} />
+                    <span>Today: {formatCompactTokens(dailyUsage.totalTokensToday)}</span>
+                  </button>
+                  {usagePopoverOpen && (
+                    <div className="dropdown-menu usage-popover">
+                      <div className="dropdown-header">
+                        Today's Local Usage ({dailyUsage.totalMessagesToday} msgs)
+                      </div>
+                      <div className="usage-popover-body">
+                        {dailyUsage.profiles.map((p) => (
+                          <div key={p.profileId} className="usage-profile-row">
+                            <div className="usage-profile-left">
+                              <span className="color-dot" style={{ background: p.color }} />
+                              <span>{p.profileName}</span>
+                            </div>
+                            <div className="usage-profile-right">
+                              <span>
+                                {formatCompactTokens(
+                                  p.inputTokens + p.cacheReadTokens + p.outputTokens
+                                )}{' '}
+                                tok
+                              </span>
+                              <span className="usage-muted">· {p.messagesToday}m</span>
+                            </div>
+                          </div>
+                        ))}
+                        <div className="usage-foot-note">
+                          Parsed from local session logs · 0 API calls
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <button
                 className={`status-chip ${broadcastOpen ? 'active' : ''}`}
                 onClick={() => {
@@ -2405,6 +2814,7 @@ export default function App() {
 
       {paletteOpen && settings && (
         <CommandPalette
+          initialMode={paletteMode}
           folders={folders}
           selectedFolder={selectedFolder}
           sessions={sessions}
@@ -2422,6 +2832,10 @@ export default function App() {
           onOpenFileInTab={() => {
             handlePickAndOpenFile().catch(() => {});
           }}
+          onOpenSpecificFile={(p) => {
+            handleOpenFileInTab(p, selectedFolder || undefined).catch(() => {});
+          }}
+          onOpenGitDiffTab={(cwd) => handleOpenGitDiffTab(cwd)}
           onToggleBroadcast={() => {
             setBroadcastOpen((v) => {
               const next = !v;
