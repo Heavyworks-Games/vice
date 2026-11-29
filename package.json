@@ -1,8 +1,8 @@
 {
   "name": "vice",
   "version": "0.1.0",
-  "description": "Vice",
-  "author": "Vice",
+  "description": "Vice Terminal",
+  "author": "Vice Terminal",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
@@ -74,7 +74,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Vice",
+      "shortcutName": "Vice Terminal",
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico",
       "include": "build/installer.nsh"

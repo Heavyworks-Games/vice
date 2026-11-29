@@ -966,14 +966,18 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           </button>
 
           <button
-            className={`icon-btn ${snippetsOpen ? 'active' : ''}`}
-            title="Insert Prompt Snippet (0 extra tokens)"
+            className={`icon-btn pane-prompts-btn ${snippetsOpen ? 'active' : ''}`}
+            title="Quick Prompts / Snippets (0 extra tokens)"
             onClick={(e) => {
               e.stopPropagation();
               setSnippetsOpen((v) => !v);
             }}
           >
-            <Sparkles size={14} />
+            <Sparkles size={13} />
+            <span>Prompts</span>
+            {compatibleSnippets.length > 0 && (
+              <span className="pane-prompts-count">{compatibleSnippets.length}</span>
+            )}
           </button>
 
           <button

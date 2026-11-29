@@ -1243,7 +1243,7 @@ export default function App() {
             <ViceLogo size={52} />
             <h2>
               {sessions.length === 0
-                ? 'Vice — Claude Code & AGY'
+                ? 'Vice Terminal'
                 : 'Sessions Running in Background'}
             </h2>
             <p>
@@ -1373,7 +1373,7 @@ export default function App() {
         <div className="titlebar-left">
           <div className="brand">
             <ViceLogo size={23} />
-            <span>Vice</span>
+            <span>Vice Terminal</span>
           </div>
 
           <button
@@ -2364,6 +2364,13 @@ export default function App() {
           tools={tools}
           onClose={() => setSettingsModalOpen(false)}
           onApplyThemeLive={handleApplyTheme}
+          onUpdateSnippetsLive={(nextSnippets) => {
+            setSettings((prev) => (prev ? { ...prev, snippets: nextSnippets } : prev));
+            window.termdesk
+              .updateSettings({ snippets: nextSnippets })
+              .then(setSettings)
+              .catch(() => {});
+          }}
           onSave={async (patch) => {
             const updated = await window.termdesk.updateSettings(patch);
             setSettings(updated);
@@ -2403,6 +2410,7 @@ export default function App() {
           sessions={sessions}
           historyItems={historyItems}
           profiles={settings.profiles}
+          snippets={settings.snippets}
           onClose={() => setPaletteOpen(false)}
           onSelectFolder={setSelectedFolder}
           onFocusSession={(id) => showSessionInDock(id)}
@@ -2429,6 +2437,13 @@ export default function App() {
           onOpenSettings={() => setSettingsModalOpen(true)}
           onRefreshHistory={refreshHistory}
           onSelectTheme={handleApplyTheme}
+          onInjectSnippet={(snip) => {
+            const targetId = focusedSessionIdRef.current;
+            if (!targetId) return;
+            const text = snip.content;
+            const body = text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text;
+            window.termdesk.writeSession(targetId, body);
+          }}
         />
       )}
 

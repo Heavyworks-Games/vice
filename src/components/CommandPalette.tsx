@@ -12,12 +12,14 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Terminal,
   Zap,
 } from 'lucide-react';
 import type {
   ClaudeProfile,
   HistoryItem,
+  PromptSnippet,
   TerminalSession,
   TerminalThemeId,
   WorkspaceFolder,
@@ -40,6 +42,7 @@ interface CommandPaletteProps {
   sessions: TerminalSession[];
   historyItems: HistoryItem[];
   profiles: ClaudeProfile[];
+  snippets?: PromptSnippet[];
   onClose: () => void;
   onSelectFolder: (folderPath: string | null) => void;
   onFocusSession: (sessionId: string) => void;
@@ -55,6 +58,7 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onRefreshHistory: () => void;
   onSelectTheme?: (themeId: TerminalThemeId) => void;
+  onInjectSnippet?: (snippet: PromptSnippet) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -63,6 +67,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   sessions,
   historyItems,
   profiles,
+  snippets = [],
   onClose,
   onSelectFolder,
   onFocusSession,
@@ -78,6 +83,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettings,
   onRefreshHistory,
   onSelectTheme,
+  onInjectSnippet,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -250,6 +256,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    if (onInjectSnippet && snippets.length > 0) {
+      for (const snip of snippets) {
+        list.push({
+          id: `snip-${snip.id}`,
+          group: 'Quick Prompts',
+          label: snip.title,
+          sublabel: snip.content,
+          icon: <Sparkles size={14} color="var(--accent-claude)" />,
+          run: () => onInjectSnippet(snip),
+        });
+      }
+    }
+
     if (onSelectTheme) {
       for (const preset of Object.values(TERMINAL_THEMES)) {
         list.push({
@@ -300,6 +319,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onRefreshHistory,
     onOpenFileInTab,
     onSelectTheme,
+    snippets,
+    onInjectSnippet,
   ]);
 
   const filtered = useMemo(() => {

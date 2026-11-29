@@ -662,7 +662,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
             <div className="mobile-drawer-head">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <ViceLogo size={20} />
-                <span style={{ fontWeight: 700 }}>Vice Remote</span>
+                <span style={{ fontWeight: 700 }}>Vice Terminal</span>
               </div>
               <button className="icon-btn" onClick={() => setDrawerOpen(false)}>
                 <X size={16} />

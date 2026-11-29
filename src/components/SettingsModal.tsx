@@ -42,6 +42,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onSave: (patch: Partial<AppSettings>) => Promise<void>;
   onApplyThemeLive?: (themeId: TerminalThemeId) => void;
+  onUpdateSnippetsLive?: (snippets: PromptSnippet[]) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -50,6 +51,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onSave,
   onApplyThemeLive,
+  onUpdateSnippetsLive,
 }) => {
   const [fontSize, setFontSize] = useState(settings.fontSize);
   const [fontFamily, setFontFamily] = useState(settings.fontFamily);
@@ -78,6 +80,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [onClose]);
 
   const handleSave = async () => {
+    let finalSnippets = snippets;
+    if (newSnipTitle.trim() && newSnipContent.trim()) {
+      finalSnippets = [
+        ...snippets,
+        {
+          id: `snip-${Date.now()}`,
+          title: newSnipTitle.trim(),
+          content: newSnipContent.trim(),
+          tool: newSnipTool,
+        },
+      ];
+    }
     await onSave({
       fontSize: Math.max(10, Math.min(24, Number(fontSize) || 13)),
       fontFamily,
@@ -89,24 +103,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       notifyOnWaiting,
       notifyOnDone,
       autoRestoreWorkspace,
-      snippets,
+      snippets: finalSnippets,
     });
     onClose();
   };
 
   const handleAddSnippet = () => {
     if (!newSnipTitle.trim() || !newSnipContent.trim()) return;
-    setSnippets((prev) => [
-      ...prev,
+    const next: PromptSnippet[] = [
+      ...snippets,
       {
         id: `snip-${Date.now()}`,
         title: newSnipTitle.trim(),
         content: newSnipContent.trim(),
         tool: newSnipTool,
       },
-    ]);
+    ];
+    setSnippets(next);
+    onUpdateSnippetsLive?.(next);
     setNewSnipTitle('');
     setNewSnipContent('');
+  };
+
+  const handleDeleteSnippet = (id: string) => {
+    const next = snippets.filter((x) => x.id !== id);
+    setSnippets(next);
+    onUpdateSnippetsLive?.(next);
   };
 
   const previewTheme = getTerminalTheme(theme).xterm;
@@ -419,7 +441,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <button
                     className="icon-btn danger"
-                    onClick={() => setSnippets((prev) => prev.filter((x) => x.id !== s.id))}
+                    onClick={() => handleDeleteSnippet(s.id)}
                   >
                     <Trash2 size={13} />
                   </button>

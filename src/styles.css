@@ -5098,3 +5098,31 @@ body,
   border-color: var(--accent-primary);
   color: var(--accent-primary);
 }
+
+
+/* Labeled Quick Prompts button in pane header */
+.pane-prompts-btn {
+  padding: 3px 8px !important;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.pane-prompts-btn:hover,
+.pane-prompts-btn.active {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+}
+
+.pane-prompts-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}

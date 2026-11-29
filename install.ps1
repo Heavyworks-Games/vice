@@ -30,8 +30,10 @@ $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs\Vice'
 $AppDir      = Join-Path $InstallRoot 'app'
 $BinDir      = Join-Path $InstallRoot 'bin'
 $SrcCacheDir = Join-Path $InstallRoot 'src'
-$StartMenu   = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vice.lnk'
-$DesktopLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vice.lnk'
+$StartMenu   = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vice Terminal.lnk'
+$DesktopLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vice Terminal.lnk'
+$OldStartLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Vice.lnk'
+$OldDeskLnk  = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Vice.lnk'
 
 Write-Host ""
 Write-Host "  VICE - Windows Terminal Setup" -ForegroundColor White
@@ -188,26 +190,28 @@ if (`$args.Count -gt 0) {
   }
   Write-Ok "You can now run 'vice' or 'vice .' from any terminal."
 
-  # 7) Create Windows Start Menu & Desktop Shortcuts (Windows Search -> "Vice")
+  # 7) Create Windows Start Menu & Desktop Shortcuts (Windows Search -> "Vice Terminal")
   Write-Step "Creating Start Menu and Desktop shortcuts..."
+  if (Test-Path $OldStartLnk) { Remove-Item -Force $OldStartLnk -ErrorAction SilentlyContinue }
+  if (Test-Path $OldDeskLnk) { Remove-Item -Force $OldDeskLnk -ErrorAction SilentlyContinue }
   $wsh = New-Object -ComObject WScript.Shell
 
   $sm = $wsh.CreateShortcut($StartMenu)
   $sm.TargetPath = $InstalledExe
   $sm.WorkingDirectory = $env:USERPROFILE
   $sm.IconLocation = "$InstalledExe,0"
-  $sm.Description = 'Vice - Unified AI Terminal'
+  $sm.Description = 'Vice Terminal'
   $sm.Save()
-  Write-Ok "Start Menu / Windows Search shortcut created."
+  Write-Ok "Start Menu / Windows Search shortcut created (Vice Terminal)."
 
   if (-not $NoDesktopShortcut) {
     $dt = $wsh.CreateShortcut($DesktopLnk)
     $dt.TargetPath = $InstalledExe
     $dt.WorkingDirectory = $env:USERPROFILE
     $dt.IconLocation = "$InstalledExe,0"
-    $dt.Description = 'Vice - Unified AI Terminal'
+    $dt.Description = 'Vice Terminal'
     $dt.Save()
-    Write-Ok "Desktop shortcut created."
+    Write-Ok "Desktop shortcut created (Vice Terminal)."
   }
 
   # 8) Write uninstaller & register in Windows Apps & Features
@@ -232,8 +236,8 @@ Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -For
 
   $RegPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal'
   New-Item -Path $RegPath -Force | Out-Null
-  Set-ItemProperty -Path $RegPath -Name 'DisplayName' -Value 'Vice'
-  Set-ItemProperty -Path $RegPath -Name 'Publisher' -Value 'Vice'
+  Set-ItemProperty -Path $RegPath -Name 'DisplayName' -Value 'Vice Terminal'
+  Set-ItemProperty -Path $RegPath -Name 'Publisher' -Value 'Vice Terminal'
   Set-ItemProperty -Path $RegPath -Name 'DisplayVersion' -Value $AppVersion
   Set-ItemProperty -Path $RegPath -Name 'InstallLocation' -Value $AppDir
   Set-ItemProperty -Path $RegPath -Name 'DisplayIcon' -Value "$InstalledExe,0"

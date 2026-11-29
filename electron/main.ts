@@ -51,8 +51,8 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Ensure Windows taskbar, shortcuts, and notifications brand as Vice (never default Electron)
-app.setName('Vice');
+// Ensure Windows taskbar, shortcuts, and notifications brand as Vice Terminal (never default Electron)
+app.setName('Vice Terminal');
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.vice.terminal');
 }
@@ -183,7 +183,7 @@ function createTray(): void {
   if (!icon) return;
 
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('Vice');
+  tray.setToolTip('Vice Terminal');
 
   const showWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -196,11 +196,11 @@ function createTray(): void {
   };
 
   const contextMenu = Menu.buildFromTemplate([
-    { label: 'Open Vice', click: showWindow },
+    { label: 'Open Vice Terminal', click: showWindow },
     { label: 'New Window', click: () => spawnNewViceInstance() },
     { type: 'separator' },
     {
-      label: 'Quit Vice',
+      label: 'Quit Vice Terminal',
       click: () => {
         isQuitting = true;
         app.quit();
