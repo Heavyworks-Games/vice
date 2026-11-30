@@ -65,6 +65,18 @@ async function callRpc<T>(method: string, ...args: unknown[]): Promise<T> {
   return data.result as T;
 }
 
+/** true/false = server answered; null = network error (keep retrying). */
+async function checkStillAuthenticated(): Promise<boolean | null> {
+  try {
+    const res = await fetch('/api/auth/status', { credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { authenticated?: boolean };
+    return Boolean(data.authenticated);
+  } catch {
+    return null;
+  }
+}
+
 export function installRemoteBrowserTransport(): void {
   if (typeof window.termdesk !== 'undefined') return;
   remoteFlag = true;
@@ -100,8 +112,10 @@ export function installRemoteBrowserTransport(): void {
     try {
       const socket = new WebSocket(wsUrl);
       ws = socket;
+      let opened = false;
 
       socket.onopen = () => {
+        opened = true;
         const wasReconnect = everConnected;
         everConnected = true;
         backoffMs = 1000;
@@ -175,6 +189,21 @@ export function installRemoteBrowserTransport(): void {
         notifyState();
         const delay = backoffMs;
         backoffMs = Math.min(5000, Math.round(backoffMs * 1.5));
+
+        // A handshake that never opened may mean the pairing was revoked/expired while we
+        // were offline (the server rejects the upgrade with 401 and counts it as a failed
+        // auth attempt). Ask once before retrying so we go back to the pairing page instead
+        // of hammering the WS endpoint and getting rate-limited.
+        if (!opened) {
+          checkStillAuthenticated().then((authed) => {
+            if (authed === false) {
+              window.location.reload();
+              return;
+            }
+            reconnectTimer = window.setTimeout(connectWs, delay);
+          });
+          return;
+        }
         reconnectTimer = window.setTimeout(connectWs, delay);
       };
 
@@ -264,6 +293,7 @@ export function installRemoteBrowserTransport(): void {
     startRemoteAccess: () => Promise.resolve(emptyRemoteStatus),
     stopRemoteAccess: () => Promise.resolve(emptyRemoteStatus),
     rotateRemoteToken: () => Promise.resolve(emptyRemoteStatus),
+    refreshRemotePairingCode: () => Promise.resolve(emptyRemoteStatus),
     disconnectRemoteDevice: () => Promise.resolve(emptyRemoteStatus),
     installCloudflared: () => Promise.resolve({ ok: false, error: 'PC only' }),
     onRemoteStatus: () => () => {},

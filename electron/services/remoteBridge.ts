@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { app } from 'electron';
 import { WebSocket, WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
@@ -20,18 +20,22 @@ import {
 } from './gitService';
 import { getDailyUsageSummary, getSessionContextUsage } from './usageStats';
 import { listProjectDir, searchProjectFiles } from './fileExplorer';
+import { isSecretPath, pathPolicy } from './pathPolicy';
+import { systemExe } from './fsUtil';
 import {
   classifyFileKind,
   getFileExtension,
   parsePathAndLine,
 } from '../../src/shared/filePreview';
-import type {
-  AppSettings,
-  CreateSessionRequest,
-  FileInspectResult,
-  RemoteAccessSettings,
-  RemoteAccessStatus,
-  RemoteDeviceInfo,
+import {
+  isMaskedSecret,
+  maskSecret,
+  type AppSettings,
+  type CreateSessionRequest,
+  type FileInspectResult,
+  type RemoteAccessSettings,
+  type RemoteAccessStatus,
+  type RemoteDeviceSession,
 } from '../../src/shared/types';
 
 interface ClientSocketMeta {
@@ -42,7 +46,25 @@ interface ClientSocketMeta {
   connectedAt: number;
   lastSeenAt: number;
   alive: boolean;
+  /** sha256 of the device session cookie this socket authenticated with ('' = loopback master token). */
+  sessionHash: string;
 }
+
+/** Local network interface offered to the LAN bind picker. */
+export interface RemoteLanInterface {
+  name: string;
+  address: string;
+  tailscale: boolean;
+}
+
+/**
+ * Extra status fields not (yet) declared in the shared RemoteAccessStatus type.
+ * They travel over IPC structurally; RemoteAccessModal reads them defensively.
+ */
+export type RemoteAccessStatusExt = RemoteAccessStatus & {
+  lanInterfaces?: RemoteLanInterface[];
+  lanBindAddress?: string;
+};
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -73,9 +95,30 @@ const MIME_TYPES: Record<string, string> = {
   '.ttf': 'font/ttf',
 };
 
+/**
+ * /api/media must never serve active content in the bridge origin: markup types are
+ * downgraded to text/plain, everything else gets `CSP: sandbox` + nosniff.
+ */
+const MEDIA_TEXT_EXTS = new Set(['.html', '.htm', '.xhtml', '.xml', '.xht', '.shtml', '.mht', '.mhtml']);
+
 const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
-const CLOUDFLARED_WIN_URL =
-  'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
+const MAX_WS_PAYLOAD = 1 * 1024 * 1024;
+const MAX_WS_BUFFERED = 4 * 1024 * 1024;
+const MAX_FAILED_ATTEMPT_ENTRIES = 1000;
+const DEVICE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_DEVICE_SESSIONS = 50;
+const DEVICE_TOUCH_PERSIST_MS = 60 * 1000;
+const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+/** Unambiguous alphabet (no 0/O/1/I/L) so the code can also be typed into the login form. */
+const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const PAIRING_CODE_LEN = 12;
+
+// cloudflared is pinned to a specific release and verified (size, SHA-256, Authenticode signer)
+// before it is ever placed where findCloudflaredBinary() will pick it up.
+const CLOUDFLARED_VERSION = '2026.11.0';
+const CLOUDFLARED_WIN_URL = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe`;
+const CLOUDFLARED_WIN_SHA256 = 'd5c1d82031da6253dcdcff64c944cd0fe063016edeb2e4fd088075fc9bd52d0a';
+const CLOUDFLARED_MAX_BYTES = 100 * 1024 * 1024;
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -85,7 +128,12 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -97,31 +145,84 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function computeSessionCookie(authToken: string): string {
-  return crypto.createHmac('sha256', authToken).update('vice-remote-session-v1').digest('hex');
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function detectLanIp(): string | undefined {
-  const nets = os.networkInterfaces();
-  let tailscaleIp: string | undefined;
-  let privateIp: string | undefined;
+function generatePairingCode(): string {
+  const bytes = crypto.randomBytes(PAIRING_CODE_LEN);
+  let out = '';
+  for (let i = 0; i < PAIRING_CODE_LEN; i += 1) {
+    out += PAIRING_ALPHABET[bytes[i] % PAIRING_ALPHABET.length];
+  }
+  return out;
+}
 
+function normalizePairingInput(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[\s-]+/g, '');
+}
+
+function isLoopbackAddress(addr: string | undefined): boolean {
+  if (!addr) return false;
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function isTailscaleIp(ip: string): boolean {
+  // Tailscale CGNAT range 100.64.0.0/10 (100.64.x.x - 100.127.x.x)
+  const m = ip.match(/^100\.(\d{1,3})\./);
+  if (!m) return false;
+  const second = Number(m[1]);
+  return second >= 64 && second <= 127;
+}
+
+function isPrivateLanIp(ip: string): boolean {
+  return (
+    ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+  );
+}
+
+function listLanInterfaces(): RemoteLanInterface[] {
+  const nets = os.networkInterfaces();
+  const out: RemoteLanInterface[] = [];
   for (const [name, list] of Object.entries(nets)) {
     if (!list) continue;
     for (const addr of list) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
-      if (addr.address.startsWith('100.') || /tailscale/i.test(name)) {
-        tailscaleIp = tailscaleIp || addr.address;
-      } else if (
-        addr.address.startsWith('192.168.') ||
-        addr.address.startsWith('10.') ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(addr.address)
-      ) {
-        privateIp = privateIp || addr.address;
-      }
+      const tailscale = isTailscaleIp(addr.address) || /tailscale/i.test(name);
+      if (!tailscale && !isPrivateLanIp(addr.address)) continue;
+      out.push({ name, address: addr.address, tailscale });
     }
   }
-  return privateIp || tailscaleIp;
+  // Tailscale first (encrypted WireGuard overlay), then plain private LAN
+  out.sort((a, b) => Number(b.tailscale) - Number(a.tailscale));
+  return out;
+}
+
+/**
+ * LAN mode bind address: the configured interface IP if it is a real local interface,
+ * otherwise auto-detect (Tailscale 100.64.0.0/10 preferred, then private LAN). Never 0.0.0.0.
+ */
+function resolveLanBindIp(preferred?: string): string | undefined {
+  const ifaces = listLanInterfaces();
+  const want = (preferred || '').trim();
+  if (want) {
+    return ifaces.find((i) => i.address === want)?.address;
+  }
+  return ifaces[0]?.address;
+}
+
+/** Pipe a file to the response; a stream error (EBUSY, EACCES, vanished file) just drops the response. */
+function pipeFile(res: http.ServerResponse, filePath: string, opts?: { start: number; end: number }): void {
+  const stream = fs.createReadStream(filePath, opts);
+  stream.on('error', () => {
+    try {
+      res.destroy();
+    } catch {
+      // ignore
+    }
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
 }
 
 function shortUserAgent(ua: string): string {
@@ -167,7 +268,7 @@ function findCloudflaredBinary(): string | undefined {
       if (fs.existsSync(p)) return p;
     }
     try {
-      const out = execFileSync('where.exe', ['cloudflared'], {
+      const out = execFileSync(systemExe('where.exe'), ['cloudflared'], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 2500,
@@ -274,10 +375,10 @@ function renderLoginHtml(errorMsg = ''): string {
       <img src="/icon.png" alt="Vice" width="28" height="28" style="border-radius:7px;" />
       <h1>Vice Remote Access</h1>
     </div>
-    <p>Scan the QR code in Vice on your PC, or paste the Pairing Token below to connect to your live terminals.</p>
+    <p>Scan the QR code in Vice on your PC, or type the one-time Pairing Code shown under the QR (valid for 5 minutes) to connect to your live terminals.</p>
     <form id="pairForm">
-      <label for="token">Pairing Token</label>
-      <input id="token" name="token" type="password" autocomplete="off" placeholder="Paste pairing token..." required />
+      <label for="token">Pairing Code</label>
+      <input id="token" name="token" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. ABCD-EFGH-JKMN" required />
       <button id="submitBtn" type="submit">Connect to PC</button>
       <div id="err" class="err" style="display:${errorMsg ? 'block' : 'none'}">${errorMsg}</div>
     </form>
@@ -302,7 +403,7 @@ function renderLoginHtml(errorMsg = ''): string {
         if (res.ok && data.ok) {
           location.replace('/');
         } else {
-          errEl.textContent = data.error || 'Invalid pairing token.';
+          errEl.textContent = data.error || 'Invalid or expired pairing code.';
           errEl.style.display = 'block';
         }
       } catch (err) {
@@ -331,6 +432,15 @@ export class RemoteBridge extends EventEmitter {
   private clients = new Map<string, ClientSocketMeta>();
   private ptyBatch = new Map<string, { data: string; seq: number }>();
   private failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  /** One-time pairing code embedded in the QR / typed into the login form (memory only). */
+  private pairing: { code: string; expiresAt: number } | null = null;
+  private pairingTimer: NodeJS.Timeout | null = null;
+  /** Throttled lastSeenAt updates for device sessions (hash -> last activity). */
+  private pendingTouches = new Map<string, { at: number; ip: string }>();
+  private lastTouchPersistAt = 0;
+  /** Interface IP the LAN-mode server is bound to while running. */
+  private boundHost: string | undefined;
 
   private running = false;
   private starting = false;
@@ -398,14 +508,22 @@ export class RemoteBridge extends EventEmitter {
       .catch(() => {});
   }
 
+  private getPairingUrl(baseUrl: string | undefined): string | undefined {
+    if (!baseUrl || !this.pairing) return undefined;
+    return `${baseUrl.replace(/\/+$/, '')}/?pair=${encodeURIComponent(this.pairing.code)}`;
+  }
+
   private async refreshQr(): Promise<void> {
     const cfg = this.getRemoteSettings();
     const baseUrl = this.publicUrl || (cfg.mode === 'lan' ? this.getLanUrl() : undefined);
-    if (!baseUrl) {
+    if (this.running || this.starting) {
+      if (!this.pairing || Date.now() >= this.pairing.expiresAt) this.rotatePairingCode();
+    }
+    const pairingUrl = this.getPairingUrl(baseUrl);
+    if (!pairingUrl) {
       this.qrDataUrl = undefined;
       return;
     }
-    const pairingUrl = `${baseUrl.replace(/\/+$/, '')}/?pair=${encodeURIComponent(cfg.authToken)}`;
     try {
       this.qrDataUrl = await QRCode.toDataURL(pairingUrl, {
         width: 220,
@@ -417,9 +535,179 @@ export class RemoteBridge extends EventEmitter {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // One-time pairing codes (QR / login form). Memory only, ~5 min TTL, single use.
+  // ---------------------------------------------------------------------------
+
+  private rotatePairingCode(): void {
+    this.pairing = { code: generatePairingCode(), expiresAt: Date.now() + PAIRING_CODE_TTL_MS };
+    if (this.pairingTimer) clearTimeout(this.pairingTimer);
+    // Auto-refresh the QR shortly after expiry so the modal always shows a usable code.
+    this.pairingTimer = setTimeout(() => {
+      this.pairingTimer = null;
+      if (!this.running) return;
+      this.rotatePairingCode();
+      this.refreshQr()
+        .catch(() => {})
+        .finally(() => this.emitStatus());
+    }, PAIRING_CODE_TTL_MS + 250);
+  }
+
+  private clearPairingCode(): void {
+    this.pairing = null;
+    if (this.pairingTimer) {
+      clearTimeout(this.pairingTimer);
+      this.pairingTimer = null;
+    }
+  }
+
+  /** Burn the current code and show a fresh one (public so main.ts can wire a "New code" IPC). */
+  async refreshPairingCode(): Promise<RemoteAccessStatus> {
+    if (this.running) {
+      this.rotatePairingCode();
+      await this.refreshQr();
+    }
+    const st = await this.getStatus();
+    this.emit('status', st);
+    return st;
+  }
+
+  /** Validates and consumes (one-time) the current pairing code. */
+  private consumePairingCode(input: string): boolean {
+    const cur = this.pairing;
+    if (!cur || Date.now() >= cur.expiresAt) return false;
+    const normalized = normalizePairingInput(input);
+    if (!normalized || !safeEqual(normalized, cur.code)) return false;
+    this.rotatePairingCode();
+    this.refreshQr()
+      .catch(() => {})
+      .finally(() => this.emitStatus());
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-device sessions. Cookie = random 256-bit id; settings only hold sha256(id).
+  // ---------------------------------------------------------------------------
+
+  private getDeviceSessions(): RemoteDeviceSession[] {
+    const list = this.getRemoteSettings().deviceSessions;
+    return Array.isArray(list) ? list.filter((s) => s && typeof s.id === 'string') : [];
+  }
+
+  private saveDeviceSessions(list: RemoteDeviceSession[]): void {
+    const cur = this.getRemoteSettings();
+    this.settingsStore.update({ remoteAccess: { ...cur, deviceSessions: list } });
+  }
+
+  private withPendingTouches(list: RemoteDeviceSession[]): RemoteDeviceSession[] {
+    if (this.pendingTouches.size === 0) return list;
+    return list.map((s) => {
+      const t = this.pendingTouches.get(s.id);
+      return t && t.at > s.lastSeenAt ? { ...s, lastSeenAt: t.at, ip: t.ip || s.ip } : s;
+    });
+  }
+
+  private flushDeviceTouches(): void {
+    if (this.pendingTouches.size === 0) return;
+    const now = Date.now();
+    const list = this.withPendingTouches(this.getDeviceSessions()).filter((s) => s.expiresAt > now);
+    this.pendingTouches.clear();
+    this.lastTouchPersistAt = now;
+    this.saveDeviceSessions(list);
+  }
+
+  private touchDeviceSession(hash: string, ip: string): void {
+    const now = Date.now();
+    this.pendingTouches.set(hash, { at: now, ip });
+    // Settings are written at most about once a minute for lastSeenAt bookkeeping.
+    if (now - this.lastTouchPersistAt >= DEVICE_TOUCH_PERSIST_MS) {
+      this.flushDeviceTouches();
+    }
+  }
+
+  /** Creates a new paired device session and returns the raw id for the cookie. */
+  private createDeviceSession(req: http.IncomingMessage): { rawId: string; maxAgeSec: number } {
+    const rawId = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const entry: RemoteDeviceSession = {
+      id: sha256Hex(rawId),
+      userAgent: shortUserAgent(String(req.headers['user-agent'] || '')),
+      ip: this.getClientIp(req),
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt: now + DEVICE_SESSION_TTL_MS,
+    };
+    const list = this.withPendingTouches(this.getDeviceSessions()).filter((s) => s.expiresAt > now);
+    list.push(entry);
+    list.sort((a, b) => a.lastSeenAt - b.lastSeenAt);
+    while (list.length > MAX_DEVICE_SESSIONS) list.shift();
+    this.pendingTouches.clear();
+    this.lastTouchPersistAt = now;
+    this.saveDeviceSessions(list);
+    this.pushLog(`Paired new device: ${entry.userAgent} (${entry.ip})`);
+    this.emitStatus();
+    return { rawId, maxAgeSec: Math.floor(DEVICE_SESSION_TTL_MS / 1000) };
+  }
+
+  /** Returns the session hash for a valid, unexpired device cookie, else null. */
+  private validateDeviceCookie(req: http.IncomingMessage): string | null {
+    const raw = parseCookies(req.headers.cookie).vice_session;
+    if (!raw || !/^[0-9a-f]{64}$/.test(raw)) return null;
+    const hash = sha256Hex(raw);
+    const now = Date.now();
+    const found = this.getDeviceSessions().find((s) => s.id === hash);
+    if (!found || found.expiresAt <= now) return null;
+    this.touchDeviceSession(hash, this.getClientIp(req));
+    return hash;
+  }
+
+  /** Close (and shortly after hard-terminate) sockets of one session, or all when hash is null. */
+  private closeSocketsForSession(hash: string | null, code: number, reason: string): void {
+    for (const [id, c] of this.clients.entries()) {
+      if (hash !== null && c.sessionHash !== hash) continue;
+      try {
+        c.ws.close(code, reason);
+      } catch {
+        // ignore
+      }
+      const t = setTimeout(() => {
+        try {
+          c.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }, 1500);
+      t.unref?.();
+      this.clients.delete(id);
+    }
+  }
+
+  private revokeDeviceSession(hash: string): RemoteDeviceSession | undefined {
+    const list = this.getDeviceSessions();
+    const target = list.find((s) => s.id === hash);
+    this.pendingTouches.delete(hash);
+    if (target) this.saveDeviceSessions(list.filter((s) => s.id !== hash));
+    this.closeSocketsForSession(hash, 4002, 'Disconnected by host');
+    return target;
+  }
+
+  private revokeAllDeviceSessions(code: number, reason: string): void {
+    this.pendingTouches.clear();
+    if (this.getDeviceSessions().length > 0) this.saveDeviceSessions([]);
+    this.closeSocketsForSession(null, code, reason);
+    this.clients.clear();
+  }
+
+  private pairedDeviceId(hash: string): string {
+    return `ps-${hash.slice(0, 16)}`;
+  }
+
   private getLanUrl(): string | undefined {
     const cfg = this.getRemoteSettings();
-    const ip = detectLanIp();
+    const ip =
+      this.running && cfg.mode === 'lan' && this.boundHost
+        ? this.boundHost
+        : resolveLanBindIp(cfg.lanBindAddress);
     return ip ? `http://${ip}:${cfg.port}` : undefined;
   }
 
@@ -429,11 +717,17 @@ export class RemoteBridge extends EventEmitter {
     const lanUrl = this.getLanUrl();
     const activeUrl =
       this.publicUrl || (this.running && cfg.mode === 'lan' ? lanUrl : undefined);
-    const pairingUrl = activeUrl
-      ? `${activeUrl.replace(/\/+$/, '')}/?pair=${encodeURIComponent(cfg.authToken)}`
-      : undefined;
+    // Expired one-time code -> issue a fresh one (and QR) on the next status read.
+    if (this.running && (!this.pairing || Date.now() >= this.pairing.expiresAt)) {
+      await this.refreshQr();
+    }
+    const pairingUrl = this.running ? this.getPairingUrl(activeUrl) : undefined;
+    const now = Date.now();
+    const paired = this.withPendingTouches(this.getDeviceSessions())
+      .filter((s) => s.expiresAt > now)
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
 
-    return {
+    const status: RemoteAccessStatusExt = {
       running: this.running,
       starting: this.starting,
       mode: cfg.mode,
@@ -442,8 +736,10 @@ export class RemoteBridge extends EventEmitter {
       lanUrl,
       publicUrl: activeUrl,
       pairingUrl,
-      qrDataUrl: this.qrDataUrl,
-      authToken: cfg.authToken,
+      pairingExpiresAt: pairingUrl && this.pairing ? this.pairing.expiresAt : undefined,
+      qrDataUrl: pairingUrl ? this.qrDataUrl : undefined,
+      // The master token never leaves the main process; pairing uses one-time codes.
+      authToken: undefined,
       readOnly: cfg.readOnly,
       autoStart: cfg.autoStart,
       cloudflaredInstalled: Boolean(cfPath),
@@ -455,20 +751,44 @@ export class RemoteBridge extends EventEmitter {
         connectedAt: c.connectedAt,
         lastSeenAt: c.lastSeenAt,
       })),
+      pairedDevices: paired.map((s) => ({
+        id: this.pairedDeviceId(s.id),
+        userAgent: s.userAgent,
+        ip: s.ip,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+      })),
+      insecureTransport: cfg.mode === 'lan',
+      lanInterfaces: listLanInterfaces(),
+      lanBindAddress: cfg.lanBindAddress || '',
       error: this.lastError,
       logs: [...this.logs],
     };
+    return status;
   }
 
   async updateSettings(patch: Partial<RemoteAccessSettings>): Promise<RemoteAccessStatus> {
     const cur = this.getRemoteSettings();
-    const next: RemoteAccessSettings = {
-      ...cur,
-      ...patch,
-      port: Math.max(1024, Math.min(65535, Number(patch.port ?? cur.port) || 4789)),
-      namedTunnelToken: (patch.namedTunnelToken ?? cur.namedTunnelToken).trim(),
-      namedPublicUrl: (patch.namedPublicUrl ?? cur.namedPublicUrl).trim(),
-    };
+    const p = (patch || {}) as Partial<RemoteAccessSettings>;
+    // Explicit allow-list: authToken / deviceSessions are owned by rotateToken() and pairing,
+    // masked secrets ("••••••••1234") mean "unchanged".
+    const next: RemoteAccessSettings = { ...cur };
+    if (p.mode === 'quick' || p.mode === 'named' || p.mode === 'lan') next.mode = p.mode;
+    if (p.port !== undefined) {
+      next.port = Math.max(1024, Math.min(65535, Number(p.port) || 4789));
+    }
+    if (typeof p.namedTunnelToken === 'string' && !isMaskedSecret(p.namedTunnelToken)) {
+      next.namedTunnelToken = p.namedTunnelToken.trim();
+    }
+    if (typeof p.namedPublicUrl === 'string') next.namedPublicUrl = p.namedPublicUrl.trim();
+    if (typeof p.readOnly === 'boolean') next.readOnly = p.readOnly;
+    if (typeof p.autoStart === 'boolean') next.autoStart = p.autoStart;
+    if (typeof p.lanBindAddress === 'string') {
+      const addr = p.lanBindAddress.trim();
+      if (!addr || (/^\d{1,3}(\.\d{1,3}){3}$/.test(addr) && addr !== '0.0.0.0')) {
+        next.lanBindAddress = addr;
+      }
+    }
     this.settingsStore.update({ remoteAccess: next });
     if (this.running && next.mode === 'named' && next.namedPublicUrl) {
       this.publicUrl = /^https?:\/\//i.test(next.namedPublicUrl)
@@ -485,74 +805,165 @@ export class RemoteBridge extends EventEmitter {
   async rotateToken(): Promise<RemoteAccessStatus> {
     const cur = this.getRemoteSettings();
     const nextToken = crypto.randomBytes(32).toString('hex');
+    this.pendingTouches.clear();
     this.settingsStore.update({
-      remoteAccess: { ...cur, authToken: nextToken },
+      remoteAccess: { ...cur, authToken: nextToken, deviceSessions: [] },
     });
     // Disconnect every currently connected device immediately
-    for (const c of this.clients.values()) {
-      try {
-        c.ws.close(4001, 'Token rotated');
-      } catch {
-        // ignore
-      }
-    }
+    this.closeSocketsForSession(null, 4001, 'Token rotated');
     this.clients.clear();
+    if (this.running) this.rotatePairingCode();
     await this.refreshQr();
-    this.pushLog('Pairing token rotated; all active remote sessions revoked.');
+    this.pushLog('Pairing token rotated; all paired devices revoked.');
     const st = await this.getStatus();
     this.emit('status', st);
     return st;
   }
 
+  /**
+   * deviceId:
+   *  - undefined      -> revoke every paired device session and close all sockets
+   *  - "ps-<hash16>"  -> revoke that paired device session (status.pairedDevices[].id)
+   *  - "dev-..."      -> live socket id (status.devices[].id): revokes the session it uses
+   */
   async disconnectDevice(deviceId?: string): Promise<RemoteAccessStatus> {
     if (!deviceId) {
-      for (const c of this.clients.values()) {
-        try {
-          c.ws.close(4002, 'Disconnected by host');
-        } catch {
-          // ignore
-        }
+      this.revokeAllDeviceSessions(4002, 'Disconnected by host');
+      this.pushLog('All remote devices disconnected and their pairings revoked.');
+    } else if (deviceId.startsWith('ps-')) {
+      const prefix = deviceId.slice(3);
+      const hit =
+        prefix.length >= 16
+          ? this.getDeviceSessions().find((s) => s.id.startsWith(prefix))
+          : undefined;
+      if (hit) {
+        this.revokeDeviceSession(hit.id);
+        this.pushLog(`Revoked paired device ${hit.userAgent} (${hit.ip}).`);
       }
-      this.clients.clear();
-      this.pushLog('All remote devices disconnected.');
     } else {
       const target = this.clients.get(deviceId);
       if (target) {
-        try {
-          target.ws.close(4002, 'Disconnected by host');
-        } catch {
-          // ignore
+        if (target.sessionHash) {
+          this.revokeDeviceSession(target.sessionHash);
+        } else {
+          try {
+            target.ws.close(4002, 'Disconnected by host');
+          } catch {
+            // ignore
+          }
         }
         this.clients.delete(deviceId);
-        this.pushLog(`Disconnected device ${target.userAgent} (${target.ip}).`);
+        this.pushLog(`Disconnected and revoked device ${target.userAgent} (${target.ip}).`);
       }
     }
     const st = await this.getStatus();
     this.emit('status', st);
     return st;
+  }
+
+  /** Get-AuthenticodeSignature must report Valid with a Cloudflare, Inc. signer. */
+  private verifyAuthenticode(filePath: string): Promise<void> {
+    const psExe = systemExe(path.join('WindowsPowerShell', 'v1.0', 'powershell.exe'));
+    const script =
+      "$ErrorActionPreference='Stop'; " +
+      '$s = Get-AuthenticodeSignature -LiteralPath $env:VICE_VERIFY_PATH; ' +
+      "[Console]::Out.Write(([string]$s.Status) + '|' + [string]$s.SignerCertificate.Subject)";
+    return new Promise((resolve, reject) => {
+      execFile(
+        psExe,
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        {
+          env: { ...process.env, VICE_VERIFY_PATH: filePath },
+          windowsHide: true,
+          timeout: 30000,
+          encoding: 'utf8',
+        },
+        (err, stdout) => {
+          if (err) {
+            reject(new Error(`Authenticode check failed: ${err.message}`));
+            return;
+          }
+          const out = String(stdout || '').trim();
+          const sep = out.indexOf('|');
+          const status = sep >= 0 ? out.slice(0, sep) : out;
+          const subject = sep >= 0 ? out.slice(sep + 1) : '';
+          if (status !== 'Valid') {
+            reject(new Error(`cloudflared signature is not valid (${status || 'unknown'}).`));
+            return;
+          }
+          if (!/(^|,\s*)(CN|O)="?Cloudflare, Inc\.?"?(,|$)/i.test(subject)) {
+            reject(new Error(`cloudflared is not signed by Cloudflare (signer: ${subject || 'none'}).`));
+            return;
+          }
+          resolve();
+        }
+      );
+    });
   }
 
   async installCloudflared(): Promise<{ ok: boolean; path?: string; error?: string }> {
     const targetPath = getManagedCloudflaredPath();
+    const tmpPath = `${targetPath}.${crypto.randomBytes(4).toString('hex')}.download`;
     try {
+      if (process.platform !== 'win32') {
+        throw new Error('Automatic cloudflared install is only supported on Windows.');
+      }
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-      this.pushLog('Downloading official cloudflared binary from GitHub Releases...');
+      this.pushLog(`Downloading cloudflared ${CLOUDFLARED_VERSION} from GitHub Releases...`);
       this.emitStatus();
 
       const res = await fetch(CLOUDFLARED_WIN_URL, { redirect: 'follow' });
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
         throw new Error(`HTTP ${res.status} downloading cloudflared`);
       }
-      const arrBuf = await res.arrayBuffer();
-      const tmpPath = `${targetPath}.download`;
-      fs.writeFileSync(tmpPath, Buffer.from(arrBuf));
+      const declared = Number(res.headers.get('content-length') || 0);
+      if (declared > CLOUDFLARED_MAX_BYTES) {
+        throw new Error('cloudflared download is larger than expected; aborting.');
+      }
+
+      // Stream to a temp file with a hard size cap; nothing lands at targetPath until verified.
+      const hash = crypto.createHash('sha256');
+      let total = 0;
+      const fd = fs.openSync(tmpPath, 'wx');
+      try {
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > CLOUDFLARED_MAX_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new Error('cloudflared download exceeded the size limit; aborting.');
+          }
+          hash.update(value);
+          fs.writeSync(fd, value);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      const digest = hash.digest('hex');
+      if (digest !== CLOUDFLARED_WIN_SHA256) {
+        throw new Error(
+          `SHA-256 mismatch for cloudflared ${CLOUDFLARED_VERSION} (got ${digest.slice(0, 16)}...).`
+        );
+      }
+      await this.verifyAuthenticode(tmpPath);
       fs.renameSync(tmpPath, targetPath);
 
-      this.pushLog(`cloudflared installed at ${targetPath}`);
+      this.pushLog(
+        `cloudflared ${CLOUDFLARED_VERSION} verified (SHA-256 + Cloudflare signature), installed at ${targetPath}`
+      );
       this.lastError = undefined;
       this.emitStatus();
       return { ok: true, path: targetPath };
     } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore
+      }
       const msg = (err as Error).message;
       this.lastError = `cloudflared download failed: ${msg}`;
       this.pushLog(this.lastError);
@@ -565,8 +976,14 @@ export class RemoteBridge extends EventEmitter {
     if (this.running || this.starting) {
       return this.getStatus();
     }
-    const cfg = this.getRemoteSettings();
     this.starting = true;
+    // Defensive: a previous run that died half-way (e.g. cloudflared crash) must not leave a
+    // listening server behind, otherwise the new listen() fails with EADDRINUSE.
+    if (this.server || this.wss || this.tunnelProc || this.heartbeatTimer) {
+      await this.stopInternal();
+      this.starting = true;
+    }
+    const cfg = this.getRemoteSettings();
     this.lastError = undefined;
     this.publicUrl = undefined;
     this.qrDataUrl = undefined;
@@ -589,13 +1006,20 @@ export class RemoteBridge extends EventEmitter {
       await this.startHttpServer(cfg);
 
       if (cfg.mode === 'lan') {
-        this.publicUrl = this.getLanUrl() || `http://127.0.0.1:${cfg.port}`;
+        this.publicUrl = this.boundHost
+          ? `http://${this.boundHost}:${cfg.port}`
+          : `http://127.0.0.1:${cfg.port}`;
+        this.rotatePairingCode();
         await this.refreshQr();
         this.running = true;
         this.starting = false;
-        this.pushLog(`Local LAN/Tailscale bridge ready at ${this.publicUrl}`);
+        this.pushLog(`Local LAN/Tailscale bridge ready at ${this.publicUrl} (plain HTTP, unencrypted)`);
       } else {
         await this.startCloudflaredTunnel(cfg);
+        if (!this.tunnelProc || !this.server) {
+          throw new Error('cloudflared exited during startup.');
+        }
+        this.rotatePairingCode();
         await this.refreshQr();
         this.running = true;
         this.starting = false;
@@ -626,6 +1050,13 @@ export class RemoteBridge extends EventEmitter {
     this.starting = false;
     this.publicUrl = undefined;
     this.qrDataUrl = undefined;
+    this.boundHost = undefined;
+    this.clearPairingCode();
+    try {
+      this.flushDeviceTouches();
+    } catch {
+      // ignore
+    }
 
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -637,13 +1068,7 @@ export class RemoteBridge extends EventEmitter {
     }
     this.ptyBatch.clear();
 
-    for (const c of this.clients.values()) {
-      try {
-        c.ws.close(1001, 'Remote access stopped');
-      } catch {
-        // ignore
-      }
-    }
+    this.closeSocketsForSession(null, 1001, 'Remote access stopped');
     this.clients.clear();
 
     if (this.tunnelProc) {
@@ -657,21 +1082,37 @@ export class RemoteBridge extends EventEmitter {
     }
 
     if (this.wss) {
+      const wss = this.wss;
+      this.wss = null;
       try {
-        this.wss.close();
+        for (const ws of wss.clients) {
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+        wss.close();
       } catch {
         // ignore
       }
-      this.wss = null;
     }
 
     if (this.server) {
       const srv = this.server;
       this.server = null;
       await new Promise<void>((resolve) => {
+        // close() stops listening immediately; the callback waits for open connections,
+        // so cap the wait and force-close lingering keep-alive sockets.
+        const cap = setTimeout(resolve, 3000);
         try {
-          srv.close(() => resolve());
+          srv.close(() => {
+            clearTimeout(cap);
+            resolve();
+          });
+          srv.closeAllConnections?.();
         } catch {
+          clearTimeout(cap);
           resolve();
         }
       });
@@ -699,27 +1140,57 @@ export class RemoteBridge extends EventEmitter {
     return candidates.find((p) => fs.existsSync(p));
   }
 
-  private isAuthenticatedRequest(req: http.IncomingMessage): boolean {
-    const cfg = this.getRemoteSettings();
-    const expectedCookie = computeSessionCookie(cfg.authToken);
-    const cookies = parseCookies(req.headers.cookie);
-    if (cookies.vice_session && safeEqual(cookies.vice_session, expectedCookie)) {
-      return true;
-    }
-    const authHeader = req.headers.authorization || '';
-    if (authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice(7).trim();
-      if (token && safeEqual(token, cfg.authToken)) return true;
-    }
-    return false;
+  /**
+   * A request made directly on this PC (loopback socket) and NOT relayed by cloudflared.
+   * Cloudflare's edge always adds these headers and a remote client cannot strip them.
+   */
+  private isDirectLoopback(req: http.IncomingMessage): boolean {
+    if (!isLoopbackAddress(req.socket.remoteAddress)) return false;
+    const h = req.headers;
+    return !(
+      h['cf-connecting-ip'] ||
+      h['cf-ray'] ||
+      h['x-forwarded-for'] ||
+      h['x-forwarded-proto'] ||
+      h['cdn-loop'] ||
+      h['cf-warp-tag-id']
+    );
   }
 
+  /**
+   * Returns the device-session hash for an authenticated request, '' for the loopback-only
+   * master-token Bearer, or null when unauthenticated.
+   */
+  private authenticate(req: http.IncomingMessage): string | null {
+    const hash = this.validateDeviceCookie(req);
+    if (hash) return hash;
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ') && this.isDirectLoopback(req)) {
+      const token = authHeader.slice(7).trim();
+      const cfg = this.getRemoteSettings();
+      if (token && safeEqual(token, cfg.authToken)) return '';
+    }
+    return null;
+  }
+
+  private isAuthenticatedRequest(req: http.IncomingMessage): boolean {
+    return this.authenticate(req) !== null;
+  }
+
+  /**
+   * Proxy headers are only trusted in tunnel modes when the socket comes from the local
+   * cloudflared (loopback). LAN mode always uses the real socket address.
+   */
   private getClientIp(req: http.IncomingMessage): string {
-    const cfIp = req.headers['cf-connecting-ip'];
-    if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
-    const xff = req.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim();
-    return req.socket.remoteAddress || 'unknown';
+    const remote = req.socket.remoteAddress || 'unknown';
+    const cfg = this.getRemoteSettings();
+    if (cfg.mode !== 'lan' && isLoopbackAddress(remote)) {
+      const cfIp = req.headers['cf-connecting-ip'];
+      if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim().slice(0, 64);
+      const xff = req.headers['x-forwarded-for'];
+      if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim().slice(0, 64);
+    }
+    return remote;
   }
 
   private isRateLimited(ip: string): boolean {
@@ -737,14 +1208,72 @@ export class RemoteBridge extends EventEmitter {
     const now = Date.now();
     const rec = this.failedAttempts.get(ip);
     if (!rec || now > rec.resetAt) {
+      this.failedAttempts.delete(ip);
       this.failedAttempts.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+      // Bounded map: evict oldest entries (insertion order) beyond the cap.
+      while (this.failedAttempts.size > MAX_FAILED_ATTEMPT_ENTRIES) {
+        const oldest = this.failedAttempts.keys().next().value;
+        if (oldest === undefined) break;
+        this.failedAttempts.delete(oldest);
+      }
     } else {
       rec.count += 1;
     }
   }
 
+  /**
+   * CSRF / cross-site WebSocket hijacking guard. Origin must match the request's own Host
+   * or a known bridge URL (public tunnel URL, LAN URL, loopback). 'null' origins (sandboxed
+   * documents such as /api/media responses) are always rejected.
+   */
+  private isAllowedOrigin(req: http.IncomingMessage, requireOrigin: boolean): boolean {
+    const origin = req.headers.origin;
+    if (origin === undefined || origin === '') return !requireOrigin;
+    if (typeof origin !== 'string' || origin === 'null') return false;
+    let originHost: string;
+    try {
+      originHost = new URL(origin).host.toLowerCase();
+    } catch {
+      return false;
+    }
+    if (!originHost) return false;
+    const reqHost = String(req.headers.host || '').toLowerCase();
+    if (reqHost && originHost === reqHost) return true;
+    const cfg = this.getRemoteSettings();
+    const known = [
+      this.publicUrl,
+      this.getLanUrl(),
+      `http://127.0.0.1:${cfg.port}`,
+      `http://localhost:${cfg.port}`,
+    ];
+    for (const u of known) {
+      if (!u) continue;
+      try {
+        if (new URL(u).host.toLowerCase() === originHost) return true;
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+
   private async startHttpServer(cfg: RemoteAccessSettings): Promise<void> {
-    const host = cfg.mode === 'lan' ? '0.0.0.0' : '127.0.0.1';
+    let host = '127.0.0.1';
+    if (cfg.mode === 'lan') {
+      const ip = resolveLanBindIp(cfg.lanBindAddress);
+      if (!ip) {
+        const available = listLanInterfaces()
+          .map((i) => `${i.address} (${i.name})`)
+          .join(', ');
+        throw new Error(
+          cfg.lanBindAddress
+            ? `LAN bind address ${cfg.lanBindAddress} is not a local Wi-Fi/LAN/Tailscale interface. Available: ${available || 'none'}.`
+            : 'No Wi-Fi/LAN or Tailscale IPv4 interface found to bind to.'
+        );
+      }
+      host = ip;
+    }
+    this.boundHost = cfg.mode === 'lan' ? host : undefined;
     const distDir = this.getRendererDistDir();
 
     const server = http.createServer((req, res) => {
@@ -752,26 +1281,65 @@ export class RemoteBridge extends EventEmitter {
         if (!res.headersSent) {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: (err as Error).message }));
+        } else {
+          try {
+            res.destroy();
+          } catch {
+            // ignore
+          }
         }
       });
     });
 
-    const wss = new WebSocketServer({ noServer: true });
+    // Malformed HTTP from a client must never surface as an uncaught error.
+    server.on('clientError', (_err, sock) => {
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+    });
+
+    const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
+    wss.on('error', (err) => {
+      this.pushLog(`WebSocket server error: ${(err as Error).message}`);
+    });
 
     server.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => {
+        try {
+          socket.destroy();
+        } catch {
+          // ignore
+        }
+      });
       try {
         const u = new URL(req.url || '/', 'http://127.0.0.1');
         if (u.pathname !== '/ws') {
           socket.destroy();
           return;
         }
-        if (!this.isAuthenticatedRequest(req)) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        // Browsers always send Origin on WebSocket handshakes; missing/foreign -> reject.
+        if (!this.isAllowedOrigin(req, true)) {
+          socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const ip = this.getClientIp(req);
+        if (this.isRateLimited(ip)) {
+          socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        const sessionHash = this.authenticate(req);
+        if (sessionHash === null) {
+          this.recordFailure(ip);
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
           socket.destroy();
           return;
         }
         wss.handleUpgrade(req, socket, head, (ws) => {
-          this.handleWsConnection(ws, req);
+          this.handleWsConnection(ws, req, sessionHash);
         });
       } catch {
         socket.destroy();
@@ -785,6 +1353,9 @@ export class RemoteBridge extends EventEmitter {
         resolve();
       });
     });
+    server.on('error', (err) => {
+      this.pushLog(`HTTP server error: ${(err as Error).message}`);
+    });
 
     this.server = server;
     this.wss = wss;
@@ -792,7 +1363,24 @@ export class RemoteBridge extends EventEmitter {
 
     // 25s heartbeat keeps Cloudflare Tunnel WebSockets alive indefinitely
     this.heartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      const validSessions = new Set(
+        this.getDeviceSessions()
+          .filter((s) => s.expiresAt > now)
+          .map((s) => s.id)
+      );
       for (const [id, client] of this.clients.entries()) {
+        // Expired/revoked pairing -> kick to the login page
+        if (client.sessionHash && !validSessions.has(client.sessionHash)) {
+          try {
+            client.ws.close(4002, 'Pairing expired');
+          } catch {
+            // ignore
+          }
+          this.clients.delete(id);
+          this.emitStatus();
+          continue;
+        }
         if (!client.alive) {
           try {
             client.ws.terminate();
@@ -819,9 +1407,11 @@ export class RemoteBridge extends EventEmitter {
 
     // Use HTTP/2 over TCP 443 instead of UDP QUIC (port 7844) which many ISPs/firewalls block,
     // causing Cloudflare Error 1033.
+    // Named tunnel token goes through the TUNNEL_TOKEN env var, never argv (visible to
+    // every local process via the command line).
     const args =
       cfg.mode === 'named'
-        ? ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run', '--token', cfg.namedTunnelToken]
+        ? ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run']
         : [
             'tunnel',
             '--no-autoupdate',
@@ -830,6 +1420,9 @@ export class RemoteBridge extends EventEmitter {
             '--url',
             `http://127.0.0.1:${cfg.port}`,
           ];
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.TUNNEL_TOKEN;
+    if (cfg.mode === 'named') env.TUNNEL_TOKEN = cfg.namedTunnelToken;
 
     this.pushLog(
       cfg.mode === 'named'
@@ -840,6 +1433,7 @@ export class RemoteBridge extends EventEmitter {
     const proc = spawn(cfBin, args, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      env,
     });
     this.tunnelProc = proc;
 
@@ -937,22 +1531,36 @@ export class RemoteBridge extends EventEmitter {
           settled = true;
           clearTimeout(timer);
           reject(new Error(`cloudflared exited unexpectedly (code ${code ?? -1}).`));
-        } else if (this.running) {
+        } else if (this.tunnelProc === proc) {
+          // Tunnel died while live: tear the whole bridge down (HTTP server, heartbeat,
+          // sockets) so a later Start can bind the port again.
+          this.tunnelProc = null;
           this.pushLog(`cloudflared exited (code ${code ?? -1}).`);
-          this.lastError = `Cloudflare tunnel disconnected (exit ${code ?? -1}).`;
-          this.running = false;
-          this.publicUrl = undefined;
-          this.emitStatus();
+          this.stopInternal()
+            .catch(() => {})
+            .finally(() => {
+              this.lastError = `Cloudflare tunnel disconnected (exit ${code ?? -1}).`;
+              this.emitStatus();
+            });
         }
       });
     });
   }
 
-  private handleWsConnection(ws: WebSocket, req: http.IncomingMessage): void {
+  private handleWsConnection(ws: WebSocket, req: http.IncomingMessage, sessionHash: string): void {
     const id = `dev-${crypto.randomBytes(6).toString('hex')}`;
     const ip = this.getClientIp(req);
     const userAgent = shortUserAgent(String(req.headers['user-agent'] || ''));
     const now = Date.now();
+
+    // Protocol errors (invalid UTF-8, bad opcode, oversize frame) must never crash main.
+    ws.on('error', () => {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    });
 
     const meta: ClientSocketMeta = {
       id,
@@ -962,19 +1570,27 @@ export class RemoteBridge extends EventEmitter {
       connectedAt: now,
       lastSeenAt: now,
       alive: true,
+      sessionHash,
     };
     this.clients.set(id, meta);
     this.pushLog(`Device connected: ${userAgent} (${ip})`);
     this.emitStatus();
 
+    const safeSend = (payload: unknown) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+    };
+
     const cfg = this.getRemoteSettings();
-    ws.send(
-      JSON.stringify({
-        type: 'remote:meta',
-        readOnly: cfg.readOnly,
-        deviceId: id,
-      })
-    );
+    safeSend({
+      type: 'remote:meta',
+      readOnly: cfg.readOnly,
+      deviceId: id,
+    });
 
     ws.on('pong', () => {
       meta.alive = true;
@@ -984,11 +1600,12 @@ export class RemoteBridge extends EventEmitter {
     ws.on('message', (raw) => {
       meta.alive = true;
       meta.lastSeenAt = Date.now();
+      if (sessionHash) this.touchDeviceSession(sessionHash, ip);
       try {
         const msg = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
         const curCfg = this.getRemoteSettings();
         if (msg.type === 'ping') {
-          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          safeSend({ type: 'pong', ts: Date.now() });
           return;
         }
         if (msg.type === 'pty:write') {
@@ -1014,7 +1631,7 @@ export class RemoteBridge extends EventEmitter {
     });
 
     ws.on('close', () => {
-      this.clients.delete(id);
+      if (this.clients.get(id) === meta) this.clients.delete(id);
       this.pushLog(`Device disconnected: ${userAgent} (${ip})`);
       this.emitStatus();
     });
@@ -1042,6 +1659,15 @@ export class RemoteBridge extends EventEmitter {
     const raw = JSON.stringify(payload);
     for (const c of this.clients.values()) {
       if (c.ws.readyState === WebSocket.OPEN) {
+        // Backpressure: a phone that can't keep up must not grow main-process memory forever.
+        if (c.ws.bufferedAmount > MAX_WS_BUFFERED) {
+          try {
+            c.ws.terminate();
+          } catch {
+            // ignore
+          }
+          continue;
+        }
         try {
           c.ws.send(raw);
         } catch {
@@ -1067,7 +1693,12 @@ export class RemoteBridge extends EventEmitter {
       req.on('end', () => {
         try {
           const text = Buffer.concat(chunks).toString('utf8');
-          resolve(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+          const parsed = text ? (JSON.parse(text) as unknown) : {};
+          resolve(
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : {}
+          );
         } catch {
           reject(new Error('Invalid JSON body'));
         }
@@ -1076,14 +1707,25 @@ export class RemoteBridge extends EventEmitter {
     });
   }
 
-  private makeSetCookieHeader(req: http.IncomingMessage, authToken: string): string {
-    const val = computeSessionCookie(authToken);
+  private makeSetCookieHeader(req: http.IncomingMessage, sessionId: string, maxAgeSec: number): string {
+    // Forwarded-proto headers only count when the request really came through local cloudflared.
+    const cfg = this.getRemoteSettings();
+    const viaTunnel = cfg.mode !== 'lan' && isLoopbackAddress(req.socket.remoteAddress);
     const isHttps =
-      req.headers['x-forwarded-proto'] === 'https' ||
-      Boolean(req.headers['cf-ray']);
-    return `vice_session=${val}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${
+      viaTunnel && (req.headers['x-forwarded-proto'] === 'https' || Boolean(req.headers['cf-ray']));
+    return `vice_session=${sessionId}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSec}${
       isHttps ? '; Secure' : ''
     }`;
+  }
+
+  private isJsonRequest(req: http.IncomingMessage): boolean {
+    const ct = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    return ct === 'application/json';
+  }
+
+  private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
   }
 
   private async handleHttpRequest(
@@ -1095,6 +1737,16 @@ export class RemoteBridge extends EventEmitter {
     const pathname = urlObj.pathname;
     const ip = this.getClientIp(req);
     const cfg = this.getRemoteSettings();
+    const method = req.method || 'GET';
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+
+    // CSRF guard for every state-changing request (rpc, upload, pairing/login).
+    if (method !== 'GET' && method !== 'HEAD' && !this.isAllowedOrigin(req, false)) {
+      this.sendJson(res, 403, { ok: false, error: 'Cross-origin request rejected.' });
+      return;
+    }
 
     // Public PWA assets (non-sensitive icons/manifest)
     if (pathname === '/manifest.json') {
@@ -1117,7 +1769,7 @@ export class RemoteBridge extends EventEmitter {
       const iconPath = this.getIconPngPath();
       if (iconPath) {
         res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
-        fs.createReadStream(iconPath).pipe(res);
+        pipeFile(res, iconPath);
         return;
       }
       res.writeHead(404);
@@ -1126,12 +1778,12 @@ export class RemoteBridge extends EventEmitter {
     }
 
     if (pathname === '/api/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, app: 'vice' }));
+      this.sendJson(res, 200, { ok: true, app: 'vice' });
       return;
     }
 
-    // Pairing via QR code query param: GET /?pair=<token>
+    // Pairing via QR code query param: GET /?pair=<one-time code>.
+    // The permanent master token is only accepted here from a direct loopback request.
     const pairParam = urlObj.searchParams.get('pair');
     if (pathname === '/' && pairParam) {
       if (this.isRateLimited(ip)) {
@@ -1139,113 +1791,172 @@ export class RemoteBridge extends EventEmitter {
         res.end(renderLoginHtml('Too many attempts. Wait 5 minutes and try again.'));
         return;
       }
-      if (safeEqual(pairParam.trim(), cfg.authToken)) {
+      const ok =
+        this.consumePairingCode(pairParam) ||
+        (this.isDirectLoopback(req) && safeEqual(pairParam.trim(), cfg.authToken));
+      if (ok) {
+        const { rawId, maxAgeSec } = this.createDeviceSession(req);
         res.writeHead(302, {
-          'Set-Cookie': this.makeSetCookieHeader(req, cfg.authToken),
+          'Set-Cookie': this.makeSetCookieHeader(req, rawId, maxAgeSec),
+          'Cache-Control': 'no-store',
           Location: '/',
         });
         res.end();
         return;
       }
       this.recordFailure(ip);
-      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(renderLoginHtml('Invalid or expired pairing QR code.'));
+      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(renderLoginHtml('This pairing QR code was already used or has expired. Show a fresh QR in Vice on your PC.'));
       return;
     }
 
-    // Manual token pairing: POST /api/pair
-    if (pathname === '/api/pair' && req.method === 'POST') {
+    // Manual pairing from the login form: POST /api/pair { token: <one-time code> }.
+    // (Master token only from a direct loopback request.) Rate-limited per client IP.
+    if (pathname === '/api/pair' && method === 'POST') {
       if (this.isRateLimited(ip)) {
-        res.writeHead(429, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Too many failed attempts. Wait 5 minutes.' }));
+        this.sendJson(res, 429, { ok: false, error: 'Too many failed attempts. Wait 5 minutes.' });
+        return;
+      }
+      if (!this.isJsonRequest(req)) {
+        this.sendJson(res, 415, { ok: false, error: 'Expected application/json.' });
         return;
       }
       const body = await this.readJsonBody(req);
       const token = typeof body.token === 'string' ? body.token.trim() : '';
-      if (token && safeEqual(token, cfg.authToken)) {
+      const ok =
+        Boolean(token) &&
+        (this.consumePairingCode(token) ||
+          (this.isDirectLoopback(req) && safeEqual(token, cfg.authToken)));
+      if (ok) {
+        const { rawId, maxAgeSec } = this.createDeviceSession(req);
         res.writeHead(200, {
           'Content-Type': 'application/json',
-          'Set-Cookie': this.makeSetCookieHeader(req, cfg.authToken),
+          'Cache-Control': 'no-store',
+          'Set-Cookie': this.makeSetCookieHeader(req, rawId, maxAgeSec),
         });
         res.end(JSON.stringify({ ok: true }));
         return;
       }
       this.recordFailure(ip);
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: false, error: 'Invalid pairing token.' }));
+      this.sendJson(res, 401, { ok: false, error: 'Invalid or expired pairing code.' });
       return;
     }
 
     if (pathname === '/api/auth/status') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          authenticated: this.isAuthenticatedRequest(req),
-          readOnly: cfg.readOnly,
-        })
-      );
+      this.sendJson(res, 200, {
+        authenticated: this.isAuthenticatedRequest(req),
+        readOnly: cfg.readOnly,
+      });
       return;
     }
 
     // Everything below requires authentication!
     if (!this.isAuthenticatedRequest(req)) {
+      if (req.headers.authorization) {
+        // Count Bearer guesses like pairing failures
+        if (this.isRateLimited(ip)) {
+          this.sendJson(res, 429, { ok: false, error: 'Too many failed attempts. Wait 5 minutes.' });
+          return;
+        }
+        this.recordFailure(ip);
+      }
       if (pathname.startsWith('/api/')) {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+        this.sendJson(res, 401, { ok: false, error: 'Unauthorized' });
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(renderLoginHtml());
       return;
     }
 
-    // Authenticated media streaming for mobile Preview Tabs (images, video, audio, PDF)
+    // Authenticated media streaming for mobile Preview Tabs (images, video, audio, PDF).
+    // Only paths inside the shared roots (session cwds, pinned folders, screenshot dir).
     if (pathname === '/api/media') {
-      const target = urlObj.searchParams.get('path') || '';
-      if (!target || !path.isAbsolute(target) || !fs.existsSync(target)) {
-        res.writeHead(404);
+      const target = pathPolicy.resolveAllowed(urlObj.searchParams.get('path') || '');
+      let stat: fs.Stats | undefined;
+      try {
+        stat = target ? fs.statSync(target) : undefined;
+      } catch {
+        stat = undefined;
+      }
+      if (!target || !stat) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('File not found');
         return;
       }
-      const stat = fs.statSync(target);
       if (!stat.isFile()) {
-        res.writeHead(400);
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not a file');
         return;
       }
       const ext = path.extname(target).toLowerCase();
-      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      // Markup is never rendered in the bridge origin; everything else runs sandboxed
+      // (opaque origin, no scripts) if navigated to directly. <img>/<video>/<audio> still work.
+      const contentType = MEDIA_TEXT_EXTS.has(ext)
+        ? 'text/plain; charset=utf-8'
+        : MIME_TYPES[ext] || 'application/octet-stream';
+      const mediaHeaders: Record<string, string> = {
+        'Content-Type': contentType,
+        'X-Content-Type-Options': 'nosniff',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Cache-Control': 'no-store',
+        'Accept-Ranges': 'bytes',
+      };
+      // PDF viewers refuse to render inside a CSP-sandboxed document; PDFs can't script the origin.
+      if (ext !== '.pdf') mediaHeaders['Content-Security-Policy'] = 'sandbox';
+      if (contentType === 'application/octet-stream') {
+        mediaHeaders['Content-Disposition'] = 'attachment';
+      }
+      const size = stat.size;
       const rangeHeader = req.headers.range;
       if (rangeHeader) {
-        const m = rangeHeader.match(/bytes=(\d+)-(\d*)/);
-        if (m) {
-          const start = Number(m[1]);
-          const end = m[2] ? Math.min(Number(m[2]), stat.size - 1) : stat.size - 1;
+        const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+        if (m && (m[1] || m[2])) {
+          let start: number;
+          let end: number;
+          if (!m[1]) {
+            // suffix range: last N bytes
+            const suffix = Number(m[2]);
+            start = Math.max(0, size - suffix);
+            end = size - 1;
+            if (!suffix) start = size; // force 416
+          } else {
+            start = Number(m[1]);
+            end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+          }
+          if (
+            !Number.isSafeInteger(start) ||
+            !Number.isSafeInteger(end) ||
+            start >= size ||
+            start > end
+          ) {
+            res.writeHead(416, { ...mediaHeaders, 'Content-Range': `bytes */${size}` });
+            res.end();
+            return;
+          }
           res.writeHead(206, {
-            'Content-Type': contentType,
-            'Accept-Ranges': 'bytes',
-            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+            ...mediaHeaders,
+            'Content-Range': `bytes ${start}-${end}/${size}`,
             'Content-Length': String(end - start + 1),
           });
-          fs.createReadStream(target, { start, end }).pipe(res);
+          pipeFile(res, target, { start, end });
           return;
         }
       }
-      res.writeHead(200, {
-        'Content-Type': contentType,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': String(stat.size),
-        'Cache-Control': 'no-store',
-      });
-      fs.createReadStream(target).pipe(res);
+      res.writeHead(200, { ...mediaHeaders, 'Content-Length': String(size) });
+      pipeFile(res, target);
       return;
     }
 
     // Authenticated mobile image upload -> saves into %TEMP%\vice-screenshots so agent can read it
-    if (pathname === '/api/upload' && req.method === 'POST') {
+    if (pathname === '/api/upload' && method === 'POST') {
       if (cfg.readOnly) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Remote Access is in Read-Only mode.' }));
+        this.sendJson(res, 403, { ok: false, error: 'Remote Access is in Read-Only mode.' });
+        return;
+      }
+      const uploadType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!/^image\//.test(uploadType) && !uploadType.startsWith('application/octet-stream')) {
+        this.sendJson(res, 415, { ok: false, error: 'Only image uploads are accepted.' });
         return;
       }
       const chunks: Buffer[] = [];
@@ -1267,11 +1978,15 @@ export class RemoteBridge extends EventEmitter {
         req.on('error', reject);
       });
       if (tooBig) {
-        res.writeHead(413, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: 'Image too large (max 15 MB).' }));
+        this.sendJson(res, 413, { ok: false, error: 'Image too large (max 15 MB).' });
         return;
       }
-      const rawName = String(req.headers['x-file-name'] || 'mobile-upload.png');
+      let rawName = String(req.headers['x-file-name'] || 'mobile-upload.png');
+      try {
+        rawName = decodeURIComponent(rawName);
+      } catch {
+        // keep raw header
+      }
       const extMatch = rawName.toLowerCase().match(/\.(png|jpg|jpeg|webp|gif|bmp)$/);
       const ext = extMatch ? extMatch[0] : '.png';
       const dir = path.join(os.tmpdir(), 'vice-screenshots');
@@ -1281,35 +1996,35 @@ export class RemoteBridge extends EventEmitter {
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(
         d.getHours()
       )}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-      const fileName = `mobile-${stamp}${ext}`;
+      const fileName = `mobile-${stamp}-${crypto.randomBytes(4).toString('hex')}${ext}`;
       const filePath = path.join(dir, fileName);
-      fs.writeFileSync(filePath, Buffer.concat(chunks));
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          ok: true,
-          path: filePath,
-          name: fileName,
-          mediaUrl: `/api/media?path=${encodeURIComponent(filePath)}`,
-        })
-      );
+      // 'wx' = never overwrite an existing file (or follow a planted link at that name)
+      fs.writeFileSync(filePath, Buffer.concat(chunks), { flag: 'wx' });
+      this.sendJson(res, 200, {
+        ok: true,
+        path: filePath,
+        name: fileName,
+        mediaUrl: `/api/media?path=${encodeURIComponent(filePath)}`,
+      });
       return;
     }
 
     // Authenticated RPC endpoint mirroring TermDeskAPI
-    if (pathname === '/api/rpc' && req.method === 'POST') {
+    if (pathname === '/api/rpc' && method === 'POST') {
+      if (!this.isJsonRequest(req)) {
+        this.sendJson(res, 415, { ok: false, error: 'Expected application/json.' });
+        return;
+      }
       const body = await this.readJsonBody(req);
-      const method = String(body.method || '');
+      const rpcMethod = String(body.method || '');
       const args = Array.isArray(body.args) ? body.args : [];
       try {
-        const result = await this.handleRpc(method, args, cfg.readOnly);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, result }));
+        const result = await this.handleRpc(rpcMethod, args, cfg.readOnly);
+        this.sendJson(res, 200, { ok: true, result });
       } catch (err) {
         const msg = (err as Error).message || 'RPC error';
-        const status = /read-only/i.test(msg) ? 403 : 400;
-        res.writeHead(status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, error: msg }));
+        const status = /read-only|access denied/i.test(msg) ? 403 : 400;
+        this.sendJson(res, status, { ok: false, error: msg });
       }
       return;
     }
@@ -1330,12 +2045,38 @@ export class RemoteBridge extends EventEmitter {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
     });
-    fs.createReadStream(filePath).pipe(res);
+    pipeFile(res, filePath);
   }
 
   private sanitizeSettingsForRemote(s: AppSettings): AppSettings {
     const { remoteAccess: _stripped, ...safe } = s;
-    return safe;
+    return { ...safe, webhookUrl: maskSecret(safe.webhookUrl) };
+  }
+
+  /** Path argument of a remote RPC must resolve inside the shared roots (see pathPolicy). */
+  private requireAllowedPath(raw: unknown): string {
+    const p = typeof raw === 'string' ? raw : '';
+    if (!pathPolicy.resolveAllowed(p)) {
+      throw new Error('Access denied: path is outside the folders shared with Remote Access.');
+    }
+    return p;
+  }
+
+  private requireSafeRepoRelPath(cwd: string, raw: unknown): string {
+    const rel = typeof raw === 'string' ? raw : '';
+    const normalized = path.normalize(rel);
+    if (
+      !rel ||
+      rel.includes('\0') ||
+      path.isAbsolute(rel) ||
+      /^[\\/]/.test(rel) ||
+      normalized === '..' ||
+      normalized.startsWith(`..${path.sep}`) ||
+      isSecretPath(path.join(cwd, normalized))
+    ) {
+      throw new Error('Access denied: invalid file path.');
+    }
+    return rel;
   }
 
   private async handleRpc(method: string, args: unknown[], readOnly: boolean): Promise<unknown> {
@@ -1363,8 +2104,11 @@ export class RemoteBridge extends EventEmitter {
         );
       case 'scanHistory':
         return scanAllHistory(this.settingsStore.get());
-      case 'getGitStatus':
-        return getGitStatus(String(args[0] || ''), Boolean(args[1]));
+      case 'getGitStatus': {
+        const cwd = String(args[0] || '');
+        if (!pathPolicy.resolveAllowed(cwd)) return { isRepo: false };
+        return getGitStatus(cwd, Boolean(args[1]));
+      }
       case 'checkTools':
         return this.ptyManager.checkTools();
       case 'listSessions':
@@ -1394,22 +2138,30 @@ export class RemoteBridge extends EventEmitter {
           typeof args[1] === 'string' ? args[1] : undefined
         );
       case 'getGitDiffSummary':
-        return getGitDiffSummary(String(args[0] || ''));
-      case 'getGitFileDiff':
-        return getGitFileDiff(String(args[0] || ''), String(args[1] || ''), Boolean(args[2]));
+        return getGitDiffSummary(this.requireAllowedPath(String(args[0] || '')));
+      case 'getGitFileDiff': {
+        const cwd = this.requireAllowedPath(String(args[0] || ''));
+        const rel = this.requireSafeRepoRelPath(cwd, String(args[1] || ''));
+        return getGitFileDiff(cwd, rel, Boolean(args[2]));
+      }
       case 'gitListWorktrees':
-        return gitListWorktrees(String(args[0] || ''));
+        return gitListWorktrees(this.requireAllowedPath(String(args[0] || '')));
       case 'getSessionContextUsage':
         return getSessionContextUsage(String(args[0] || ''), this.ptyManager, this.settingsStore);
       case 'getDailyUsageSummary':
         return getDailyUsageSummary(this.settingsStore, Boolean(args[0]));
-      case 'listProjectDir':
-        return listProjectDir(
-          String(args[0] || ''),
-          typeof args[1] === 'string' ? args[1] : undefined
-        );
-      case 'searchProjectFiles':
-        return searchProjectFiles(String(args[0] || ''), String(args[1] || ''));
+      case 'listProjectDir': {
+        const dir = String(args[0] || '');
+        if (!pathPolicy.resolveAllowed(dir)) return [];
+        const root =
+          typeof args[1] === 'string' && pathPolicy.resolveAllowed(args[1]) ? args[1] : undefined;
+        return listProjectDir(dir, root);
+      }
+      case 'searchProjectFiles': {
+        const root = String(args[0] || '');
+        if (!pathPolicy.resolveAllowed(root)) return [];
+        return searchProjectFiles(root, String(args[1] || ''));
+      }
       case 'searchHistoryFullText':
         return searchHistoryFullText(
           this.settingsStore.get(),
@@ -1430,7 +2182,23 @@ export class RemoteBridge extends EventEmitter {
       resolved = path.normalize(resolved);
     }
 
-    if (!resolved || !fs.existsSync(resolved)) {
+    // Only files inside the shared roots (session cwds, pinned folders, screenshot dir);
+    // secrets (credentials, Vice settings, ssh keys) and UNC/device paths are refused.
+    const allowed = resolved ? pathPolicy.resolveAllowed(resolved) : null;
+    if (resolved && !allowed && fs.existsSync(resolved)) {
+      return {
+        ok: false,
+        error: `Access denied: ${resolved} is outside the folders shared with Remote Access.`,
+        path: resolved,
+        name: path.basename(resolved),
+        ext: getFileExtension(resolved),
+        kind: 'unsupported',
+        size: 0,
+        mtimeMs: 0,
+        line,
+      };
+    }
+    if (!resolved || !allowed || !fs.existsSync(allowed)) {
       return {
         ok: false,
         error: `File not found: ${resolved || rawPath}`,
@@ -1444,7 +2212,7 @@ export class RemoteBridge extends EventEmitter {
       };
     }
 
-    const stat = fs.statSync(resolved);
+    const stat = fs.statSync(allowed);
     const name = path.basename(resolved);
     const ext = getFileExtension(resolved);
     const kind = classifyFileKind(resolved, stat.isDirectory());
@@ -1464,10 +2232,10 @@ export class RemoteBridge extends EventEmitter {
       result.mediaUrl = `/api/media?path=${encodeURIComponent(resolved)}&v=${Math.round(stat.mtimeMs)}`;
     } else if (kind === 'markdown' || kind === 'code' || kind === 'text') {
       if (stat.size <= MAX_TEXT_PREVIEW_BYTES) {
-        result.textContent = fs.readFileSync(resolved, 'utf8');
+        result.textContent = fs.readFileSync(allowed, 'utf8');
         result.truncated = false;
       } else {
-        const fd = fs.openSync(resolved, 'r');
+        const fd = fs.openSync(allowed, 'r');
         try {
           const buf = Buffer.alloc(MAX_TEXT_PREVIEW_BYTES);
           const bytesRead = fs.readSync(fd, buf, 0, MAX_TEXT_PREVIEW_BYTES, 0);

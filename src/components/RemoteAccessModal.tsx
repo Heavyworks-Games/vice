@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  KeyRound,
   Loader2,
   Power,
   RefreshCw,
@@ -18,7 +20,16 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import type { RemoteAccessStatus, RemoteTunnelMode } from '../shared/types';
+import { isMaskedSecret, type RemoteAccessStatus, type RemoteTunnelMode } from '../shared/types';
+
+/**
+ * Extra status fields sent by electron/services/remoteBridge.ts (RemoteAccessStatusExt)
+ * that are not part of the shared RemoteAccessStatus type yet.
+ */
+type RemoteStatusWithLan = RemoteAccessStatus & {
+  lanInterfaces?: Array<{ name: string; address: string; tailscale: boolean }>;
+  lanBindAddress?: string;
+};
 
 interface RemoteAccessModalProps {
   status: RemoteAccessStatus;
@@ -33,7 +44,28 @@ function formatConnectedAgo(ts: number): string {
   if (sec < 60) return `${sec}s ago`;
   const min = Math.floor(sec / 60);
   if (min < 60) return `${min}m ago`;
-  return `${Math.floor(min / 60)}h ago`;
+  const hours = Math.floor(min / 60);
+  if (hours < 48) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+/** One-time pairing code from the pairing URL (?pair=...), shown as XXXX-XXXX-XXXX. */
+function extractPairingCode(pairingUrl?: string): string {
+  if (!pairingUrl) return '';
+  try {
+    return new URL(pairingUrl).searchParams.get('pair') || '';
+  } catch {
+    return '';
+  }
+}
+
+function formatPairingCode(code: string): string {
+  return code.replace(/(.{4})(?=.)/g, '$1-');
+}
+
+function formatCountdown(ms: number): string {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 }
 
 export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
@@ -45,17 +77,39 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
 }) => {
   const [mode, setMode] = useState<RemoteTunnelMode>(status.mode);
   const [port, setPort] = useState<string>(String(status.port || 4789));
-  const [cfToken, setCfToken] = useState<string>(namedTunnelToken);
+  // The renderer only ever receives the tunnel token masked ("••••••••abcd"); keep the input
+  // empty in that case and only send a token when the user pastes a new one.
+  const cfTokenSaved = isMaskedSecret(namedTunnelToken);
+  const [cfToken, setCfToken] = useState<string>(cfTokenSaved ? '' : namedTunnelToken);
   const [cfUrl, setCfUrl] = useState<string>(namedPublicUrl);
   const [readOnly, setReadOnly] = useState<boolean>(status.readOnly);
   const [autoStart, setAutoStart] = useState<boolean>(status.autoStart);
 
-  const [showAuthToken, setShowAuthToken] = useState(false);
+  const [showPairCode, setShowPairCode] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [showCfToken, setShowCfToken] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [installingCf, setInstallingCf] = useState(false);
   const [busy, setBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+
+  const lanStatus = status as RemoteStatusWithLan;
+  const lanInterfaces = lanStatus.lanInterfaces || [];
+  const [lanBind, setLanBind] = useState<string>(lanStatus.lanBindAddress || '');
+  useEffect(() => {
+    setLanBind(lanStatus.lanBindAddress || '');
+  }, [lanStatus.lanBindAddress]);
+
+  // Tick once a second while a pairing code is shown so the expiry countdown stays live.
+  useEffect(() => {
+    if (!status.pairingExpiresAt) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [status.pairingExpiresAt]);
+
+  const pairingCode = extractPairingCode(status.pairingUrl);
+  const pairingMsLeft = status.pairingExpiresAt ? status.pairingExpiresAt - now : 0;
+  const pairedDevices = status.pairedDevices || [];
 
   useEffect(() => {
     setMode(status.mode);
@@ -75,14 +129,18 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     mode?: RemoteTunnelMode;
     readOnly?: boolean;
     autoStart?: boolean;
+    lanBindAddress?: string;
   }) => {
+    const tokenInput = cfToken.trim();
     await window.termdesk.updateRemoteSettings({
       mode: overrides?.mode ?? mode,
       port: Number(port) || 4789,
-      namedTunnelToken: cfToken.trim(),
+      // Empty input + saved (masked) token = keep the stored token.
+      ...(tokenInput || !cfTokenSaved ? { namedTunnelToken: tokenInput } : {}),
       namedPublicUrl: cfUrl.trim(),
       readOnly: overrides?.readOnly ?? readOnly,
       autoStart: overrides?.autoStart ?? autoStart,
+      lanBindAddress: overrides?.lanBindAddress ?? lanBind,
     });
   };
 
@@ -116,6 +174,18 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     try {
       await window.termdesk.rotateRemoteToken();
       await onRefreshStatus();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshPairingCode = async () => {
+    setBusy(true);
+    try {
+      await window.termdesk.refreshRemotePairingCode();
+      await onRefreshStatus();
+    } catch {
+      /* status poll will recover */
     } finally {
       setBusy(false);
     }
@@ -232,7 +302,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     <code className="remote-copy-val">{status.pairingUrl}</code>
                     <button
                       className="mini-action-btn"
-                      title="Copy 1-tap pairing link (keep secret!)"
+                      title="Copy one-time pairing link (single use, expires in ~5 min)"
                       onClick={() => copyText('pair', status.pairingUrl || '')}
                     >
                       {copiedField === 'pair' ? <Check size={12} /> : <Copy size={12} />}
@@ -240,28 +310,48 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </div>
                 )}
 
-                <div className="remote-copy-row">
-                  <span className="remote-copy-label">Token</span>
-                  <code className="remote-copy-val">
-                    {showAuthToken
-                      ? status.authToken
-                      : `${(status.authToken || '').slice(0, 8)}••••••••••••••••••••`}
-                  </code>
-                  <button
-                    className="mini-action-btn"
-                    title={showAuthToken ? 'Hide token' : 'Show token'}
-                    onClick={() => setShowAuthToken((v) => !v)}
-                  >
-                    {showAuthToken ? <EyeOff size={12} /> : <Eye size={12} />}
-                  </button>
-                  <button
-                    className="mini-action-btn"
-                    title="Copy pairing token"
-                    onClick={() => copyText('token', status.authToken || '')}
-                  >
-                    {copiedField === 'token' ? <Check size={12} /> : <Copy size={12} />}
-                  </button>
-                </div>
+                {pairingCode && (
+                  <div className="remote-copy-row">
+                    <span className="remote-copy-label">
+                      <KeyRound size={11} style={{ verticalAlign: '-1px' }} /> Code
+                    </span>
+                    <code className="remote-copy-val">
+                      {showPairCode ? formatPairingCode(pairingCode) : '••••-••••-••••'}
+                    </code>
+                    <button
+                      className="mini-action-btn"
+                      title={showPairCode ? 'Hide pairing code' : 'Show pairing code'}
+                      onClick={() => setShowPairCode((v) => !v)}
+                    >
+                      {showPairCode ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                    <button
+                      className="mini-action-btn"
+                      title="Copy one-time pairing code"
+                      onClick={() => copyText('code', formatPairingCode(pairingCode))}
+                    >
+                      {copiedField === 'code' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                )}
+                {pairingCode && (
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    One-time code for a single device,{' '}
+                    {pairingMsLeft > 0
+                      ? `expires in ${formatCountdown(pairingMsLeft)}`
+                      : 'renewing...'}
+                    . A fresh QR appears automatically after each pairing or expiry.{' '}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      style={{ background: 'none', border: 'none', padding: 0, color: 'var(--accent)', cursor: 'pointer', fontSize: 11 }}
+                      onClick={handleRefreshPairingCode}
+                      disabled={busy}
+                    >
+                      New code
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -317,6 +407,58 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
             </div>
           </div>
 
+          {/* LAN mode: plain HTTP warning + interface picker */}
+          {mode === 'lan' && (
+            <div
+              className="remote-install-banner"
+              style={{
+                flexDirection: 'column',
+                alignItems: 'stretch',
+                border: '1px solid color-mix(in srgb, var(--accent-danger) 40%, transparent)',
+                background: 'color-mix(in srgb, var(--accent-danger) 8%, transparent)',
+              }}
+            >
+              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <AlertTriangle
+                  size={15}
+                  color="var(--accent-danger)"
+                  style={{ flexShrink: 0, marginTop: 1 }}
+                />
+                <div style={{ fontSize: 12, lineHeight: 1.45 }}>
+                  <b>Unencrypted HTTP.</b> Terminal output, keystrokes and the session cookie travel
+                  in clear text on this network. Use only on a trusted network, ideally your{' '}
+                  <b>Tailscale</b> (100.x) interface, which is end-to-end encrypted. Otherwise use a
+                  Cloudflare tunnel (HTTPS).
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  Bind to:
+                </span>
+                <select
+                  style={{ flex: 1, padding: '4px 8px', fontSize: 12 }}
+                  value={lanBind}
+                  disabled={status.running}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setLanBind(next);
+                    persistConfig({ lanBindAddress: next }).catch(() => {});
+                  }}
+                >
+                  <option value="">Auto (Tailscale preferred)</option>
+                  {lanInterfaces.map((i) => (
+                    <option key={`${i.name}-${i.address}`} value={i.address}>
+                      {i.address} ({i.name}){i.tailscale ? ' · Tailscale, encrypted' : ''}
+                    </option>
+                  ))}
+                  {lanBind && !lanInterfaces.some((i) => i.address === lanBind) && (
+                    <option value={lanBind}>{lanBind} (not available)</option>
+                  )}
+                </select>
+              </div>
+            </div>
+          )}
+
           {/* cloudflared Auto-Download Helper */}
           {needsCloudflared && (
             <div className="remote-install-banner">
@@ -370,7 +512,11 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     disabled={status.running}
                     onChange={(e) => setCfToken(e.target.value)}
                     onBlur={() => persistConfig().catch(() => {})}
-                    placeholder="eyJhIjoi..."
+                    placeholder={
+                      cfTokenSaved
+                        ? `Saved (${namedTunnelToken}). Paste a new token to replace it`
+                        : 'eyJhIjoi...'
+                    }
                   />
                   <button
                     className="btn sm"
@@ -440,7 +586,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 className="btn sm"
                 disabled={busy}
                 onClick={handleRotateToken}
-                title="Generate a brand-new 256-bit secret token and log out all previously paired devices"
+                title="Generate a brand-new 256-bit master secret, revoke every paired device and issue a new pairing code"
               >
                 <RefreshCw size={12} /> Rotate Token &amp; Revoke All
               </button>
@@ -457,9 +603,10 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
               {status.devices.length > 0 && (
                 <button
                   className="btn sm danger"
+                  title="Disconnect every device and revoke all pairings (they must scan a new QR)"
                   onClick={() => window.termdesk.disconnectRemoteDevice()}
                 >
-                  Disconnect All
+                  Revoke All
                 </button>
               )}
             </div>
@@ -478,9 +625,56 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     </div>
                     <button
                       className="btn sm"
+                      title="Disconnect and revoke this device's pairing"
                       onClick={() => window.termdesk.disconnectRemoteDevice(d.id)}
                     >
-                      Kick
+                      Revoke
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Paired Devices (persisted pairings, connected or not) */}
+          <div className="remote-devices-box">
+            <div className="remote-section-head">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <KeyRound size={13} color="var(--accent-shell)" />
+                Paired Devices ({pairedDevices.length})
+              </span>
+              {pairedDevices.length > 0 && status.devices.length === 0 && (
+                <button
+                  className="btn sm danger"
+                  title="Revoke every paired device (they must scan a new QR)"
+                  onClick={() => window.termdesk.disconnectRemoteDevice()}
+                >
+                  Revoke All
+                </button>
+              )}
+            </div>
+
+            {pairedDevices.length === 0 ? (
+              <div className="remote-empty-devices">
+                No paired devices. Pairings last 30 days and can be revoked here anytime.
+              </div>
+            ) : (
+              <div className="remote-device-list">
+                {pairedDevices.map((d) => (
+                  <div key={d.id} className="remote-device-row">
+                    <div>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>{d.userAgent}</div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {d.ip} · paired {formatConnectedAgo(d.createdAt)} · last seen{' '}
+                        {formatConnectedAgo(d.lastSeenAt)}
+                      </div>
+                    </div>
+                    <button
+                      className="btn sm"
+                      title="Revoke this pairing and disconnect the device"
+                      onClick={() => window.termdesk.disconnectRemoteDevice(d.id)}
+                    >
+                      Revoke
                     </button>
                   </div>
                 ))}
