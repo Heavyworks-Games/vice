@@ -1,58 +1,145 @@
 # Vice Terminal
 
-Windows desktop terminal for running Claude Code (`claude`), Antigravity (`agy`), and OpenAI Codex (`codex`) together in one window.
+**A Windows desktop terminal for AI coding agents.** Run Claude Code (`claude`), OpenAI Codex
+(`codex`), Antigravity (`agy`) and PowerShell side by side, with per-pane tabs, your full chat
+history, git review, phone remote access, and installable modules — all local, with zero extra
+tokens.
 
-Spawns the real native CLI binaries inside Windows ConPTY (`node-pty` + `@xterm/xterm`) — zero proxy, zero extra token usage.
+Vice spawns the real CLI binaries inside Windows ConPTY (`node-pty` + `xterm.js`). There is no
+proxy between you and the agent, and nothing is sent anywhere except what the CLIs themselves send.
 
 ## Features
 
-- **Ghostty / Warp-inspired minimal workspace** — calm single-column sidebar (`Chats`, `Active`, `Trash`, inline folder switcher), streamlined `36px` titlebar with Vice app menu, tabbed Settings, and **23 full-UI & terminal themes** (Modern Minimal, Rich Dark, Clean Light) with live switching
-- **Native ConPTY terminals** for `claude`, `agy`, `codex`, and PowerShell — with native Claude shortcuts (`Ctrl+O`, `Ctrl+T`, `Ctrl+B`) passed straight through
-- **Drag-and-drop docking & Saved Workspace Presets** — drag any tab or pane header onto any edge to arrange 2, 3, 4+ resizable splits with instant snap on close, or save and relaunch multi-pane workspace presets via `Ctrl+K`
-- **On-demand Git Diff Review Tab** — click any branch badge or run via `Ctrl+K` to open a color-coded diff viewer with stage, unstage, commit, push, and 1-click **Review with Claude / AGY / Codex** (zero IDE sidebar clutter)
-- **Live Context Usage & 5-Hour Limit Tracker (0 extra LLM tokens)** — reads local `.jsonl` & account config to show real context usage in the pane header and per-account 5-hour rolling quota + reset countdown in the bottom status bar
-- **1-Click Agent Handoff** — transfer a session's clean recent transcript into a split pane running AGY, Codex, or another Claude account with zero extra API calls
-- **Quick File Open (`Ctrl+Shift+P`) & In-App Preview Tabs** — open any project file or hover terminal paths to preview images (zoom/pan), video, audio, PDF, Markdown, and code (`:line` highlight) side-by-side inside dockable tabs
-- **Unified History, Pin, Aliases, Full-Text Search & 14-Day Trash** — browse `Any` or per-folder Claude + AGY + Codex chats, pin important chats to top, assign searchable custom aliases, search inside past transcripts, resume any Claude chat under a different account, and move unwanted chats to **Trash** (14-day retention with 1-click Restore or Permanent Disk Delete)
-- **Clipboard Screenshot Paste (`Ctrl+V`) & Mobile Photo Upload** — paste screenshots on PC or upload photos from your phone to `%TEMP%\vice-screenshots` and insert `[Image: <path>]` directly for Claude/AGY
-- **Remote Access & Mobile PWA** — self-hosted local HTTP/WS bridge with Cloudflare Tunnel (Quick Tunnel, permanent Named Tunnel, or LAN/Tailscale), QR pairing, 256-bit auth, read-only mode, device management, and Mobile Chat Reader + raw Terminal views
-- **Global Quake Hotkey (`Alt+Space`), Windows Autostart & Webhooks** — summon or hide Vice from anywhere on Windows, optionally launch minimized to System Tray at sign-in, play subtle audio chimes, and send Discord / Telegram / Slack / custom webhook alerts when agents need approval or finish
+### Terminals and agents
+- **Native terminals** for `claude`, `codex`, `agy` and your shell. The CLIs' own shortcuts
+  (`Ctrl+O`, `Ctrl+T`, `Ctrl+B`, …) pass straight through.
+- **Multiple Claude accounts:** each profile has its own config folder. Resume any chat under
+  another account, and see per-account 5-hour / weekly usage in the status bar.
+- **Status-aware tabs:** every tab shows its tool and whether it is working, idle or **waiting for
+  you**. `Alt+W` jumps to the next session that needs input.
+- **1-click handoff:** send a session's recent transcript to Claude, Codex or AGY in a new pane.
 
-## Install (Windows)
+### Workspace
+- **Per-pane tab groups (VS Code-style):** every pane has its own tab strip. Drag a tab onto
+  another strip to move it, onto an edge to split, onto the centre to join. Terminals keep their
+  scrollback when you switch, zoom or move them.
+- **Start page:** tool cards, recent projects, recent chats and a shortcut cheat-sheet.
+- **Workspace restore and presets:** reopen your last panes and tabs, or save multi-pane layouts.
+- **Previews in tabs:** images (zoom/pan), video, audio, PDF, Markdown and code with `:line`
+  highlighting. Click a path printed in the terminal to open it.
+- **Git review tab:** colour-coded diffs with stage, unstage, discard (with confirmation), commit,
+  push, and "Review with Claude / Codex / AGY".
 
-Requirements: Windows 10/11, Node.js 20+, Git.
+### History
+- **One history for all agents:** Claude, Codex and AGY chats grouped by Today / Yesterday /
+  This week, with pins, custom names, full-text search and a 14-day Trash.
+- **Moved projects:** folders that no longer exist are marked, and Vice offers to switch to the
+  folder's new location.
+
+### Modules
+- **Install apps into Vice as tabs.** A module is a public GitHub repo with a `vice-module.json`.
+  It can ship a UI (shown as a tab), a Node.js backend (its own process), and an optional
+  title-bar button.
+- **Existing Electron apps run almost unchanged:** `require('electron')` maps to a compatibility
+  layer (`ipcMain`, dialogs, notifications, `safeStorage`, …).
+- **Module Library** (🧩 in the title bar): browse, install, update, enable/disable, or load a
+  local folder while developing.
+  - **Trusted** modules come from [`modules/registry.json`](modules/registry.json).
+  - **Community** modules are found automatically through the GitHub topic `vice-module`.
+- Example: [Buhar](https://github.com/TaskStudios/buhar), a SteamPipe uploader.
+- See the [module guide](docs/modules.md) to build or publish one.
+
+### Windows integration
+- **Explorer right-click menu:** right-click a folder → **Vice ▸** Open here / Claude / Codex /
+  AGY / Shell. It shows in the Windows 11 menu (see Install) and brings the running tray instance
+  to the front.
+- **Interface scale for 4K:** Auto picks a larger UI on high-resolution screens; you can also set
+  it from 90% to 150%. Terminal font size is set separately.
+- **Tray, quake hotkey and autostart:** `Alt+Space` summons or hides Vice from anywhere; it can
+  start with Windows minimized to the tray.
+- **Notifications and webhooks:** desktop alerts, sounds, and Discord / Slack / Telegram / custom
+  webhooks when an agent needs approval or finishes.
+
+### Phone remote access
+- Use Vice from your phone through Cloudflare Tunnel (quick or named) or LAN/Tailscale.
+  - Mobile chat reader and raw terminal.
+  - Photo upload straight into the prompt as `[Image: <path>]`.
+- Pairing uses **one-time QR codes** (5-minute expiry). Each phone gets its own session that you
+  can revoke.
+- Read-only mode is available. Phones can only open files inside your project folders.
+
+### Looks
+- **31 themes** (modern, dark and light) for both the UI and the terminal, switched live.
+- Terminal font picker and size.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Command palette |
+| `Ctrl+Shift+T` | New tab |
+| `Ctrl+Shift+P` | Find file |
+| `Ctrl+Tab` / `Ctrl+1…9` | Next tab / jump to tab in the focused pane |
+| `Alt+W` | Next session waiting for input |
+| `Ctrl+Shift+Z` | Maximize pane |
+| `Ctrl+Shift+B` | Broadcast a prompt to several sessions |
+| `Ctrl+\` | Toggle sidebar |
+| `Ctrl` `+` / `−` | Terminal font size |
+| `Alt+Space` | Show / hide Vice (global, configurable) |
+
+## Install (Windows 10/11)
+
+Requirements: **Node.js 20+** and **Git**.
 
 ```powershell
 irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
 ```
 
-This builds and installs `Vice.exe` to `%LOCALAPPDATA%\Programs\Vice`, creates **Vice Terminal** Start Menu & Desktop shortcuts, and registers the `vice` command in your user `PATH`.
+The installer:
+- builds `Vice.exe` into `%LOCALAPPDATA%\Programs\Vice`;
+- adds **Vice Terminal** to the Start Menu and Desktop;
+- registers the `vice` command (`vice`, `vice .`, `vice <folder>`).
 
-After install:
-- Search **Vice Terminal** in the Windows Start Menu
-- Press `Alt+Space` anytime to summon or hide Vice Terminal (configurable in Settings)
-- Run `vice` or `vice .` from any terminal
-- Update anytime via the top-right **Check Update → Update Now** button inside the app
+**Windows 11 right-click menu (optional).** Vice appears in the new Windows 11 context menu only
+when [Rust](https://rustup.rs) and the Windows SDK are installed (`winget install
+Microsoft.WindowsSDK.10.0.26100`).
+- The installer then builds a small signed shell extension. The first time, Windows asks once for
+  permission (UAC) to trust its local certificate.
+- Without these, Vice still appears under *Show more options* (Shift + right-click).
 
-## Local Development
+**Updating:** use the **Update** button in the title bar. Vice installs the exact commit it
+checked and asks before closing running sessions. Modules update from the Module Library.
+
+## Development
 
 ```powershell
 npm install
-npm start
+npm start          # build + run
+npm run typecheck  # TypeScript
+npm run build      # electron + renderer bundles
+npm run dist       # NSIS installer in release/
 ```
 
-Build a standalone Windows NSIS installer (`release/Vice Setup 0.1.0.exe`):
+Module development: Module Library → **Load local folder** (live), or **New module…** to scaffold
+one. See [docs/modules.md](docs/modules.md) and [`sdk/vice-module.d.ts`](sdk/vice-module.d.ts).
 
-```powershell
-npm run dist
-```
+## Privacy and security
+
+- Everything runs locally. Chats, usage numbers and history are read from the CLIs' own files on
+  disk; Vice adds no telemetry.
+- Webhook URLs and remote-access tokens are encrypted with Windows DPAPI (`safeStorage`).
+- The UI runs sandboxed with a strict Content Security Policy.
+- Modules run with your Windows user's permissions. Install only modules from people you trust;
+  community modules are marked "not reviewed".
 
 ## Uninstall
 
-Remove **Vice Terminal** from Windows **Apps & Features**, or run:
+Remove **Vice Terminal** from *Apps & Features*, or run:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Vice\uninstall.ps1"
 ```
 
-User data in `~/.vice` and `~/.claude` is left untouched.
+This also removes the Explorer menu entries. Settings and installed modules in
+`%APPDATA%\Vice Terminal`, Claude profiles in `~/.vice` and your `~/.claude` data are left
+untouched.
