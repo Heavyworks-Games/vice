@@ -1,16 +1,25 @@
 # Vice Terminal - Single-Command Windows Installer
 # Local:  .\install.ps1
 # Remote: irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
+# Pinned: .\install.ps1 -Sha <40-hex commit>   (used by the in-app updater)
 
 [CmdletBinding()]
 param(
   [string]$RepoUrl = $(if ($env:VICE_REPO_URL) { $env:VICE_REPO_URL } else { 'https://github.com/OxygenButBeta/vice.git' }),
   [string]$Branch = $(if ($env:VICE_BRANCH) { $env:VICE_BRANCH } else { 'main' }),
+  # Exact commit to install. When set, the source is fetched and checked out at this commit
+  # (detached) instead of the moving branch tip.
+  [string]$Sha = $(if ($env:VICE_SHA) { $env:VICE_SHA } else { '' }),
   [switch]$NoDesktopShortcut,
   [switch]$LaunchAfterInstall = $true
 )
 
 $ErrorActionPreference = 'Stop'
+
+$Sha = ([string]$Sha).Trim().ToLowerInvariant()
+if ($Sha -and ($Sha -notmatch '^[0-9a-f]{40}$')) {
+  throw "Invalid -Sha '$Sha' (expected a full 40-character commit SHA)."
+}
 
 function Write-Step([string]$msg) {
   Write-Host "`n==> $msg" -ForegroundColor Cyan
@@ -49,7 +58,8 @@ $SourceDir = $null
 $CandidateDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 $PkgJson = Join-Path $CandidateDir 'package.json'
 
-if (Test-Path $PkgJson) {
+# A pinned -Sha always installs from the fetched source cache, never from a local checkout.
+if ((-not $Sha) -and (Test-Path $PkgJson)) {
   try {
     $pkg = Get-Content $PkgJson -Raw | ConvertFrom-Json
     if ($pkg.name -eq 'vice') {
@@ -60,26 +70,51 @@ if (Test-Path $PkgJson) {
 
 if (-not $SourceDir) {
   Require-Command 'git' 'Git is required for remote install: https://git-scm.com'
-  Write-Step "Fetching source ($RepoUrl)..."
+  $FetchRef = if ($Sha) { $Sha } else { $Branch }
+  Write-Step "Fetching source ($RepoUrl @ $FetchRef)..."
   New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
   if (Test-Path (Join-Path $SrcCacheDir '.git')) {
     Push-Location $SrcCacheDir
     try {
-      git fetch --depth 1 origin $Branch
+      git remote set-url origin $RepoUrl
+      if ($LASTEXITCODE -ne 0) { throw "git remote set-url failed." }
+      git fetch --depth 1 origin $FetchRef
       if ($LASTEXITCODE -ne 0) { throw "git fetch failed." }
       git reset --hard FETCH_HEAD
       if ($LASTEXITCODE -ne 0) { throw "git reset failed." }
-      git checkout -f -B $Branch FETCH_HEAD
+      if ($Sha) {
+        git checkout -f --detach FETCH_HEAD
+      } else {
+        git checkout -f -B $Branch FETCH_HEAD
+      }
       if ($LASTEXITCODE -ne 0) { throw "git checkout failed." }
     } finally {
       Pop-Location
     }
   } else {
     if (Test-Path $SrcCacheDir) { Remove-Item -Recurse -Force $SrcCacheDir }
-    git clone --depth 1 --branch $Branch $RepoUrl $SrcCacheDir
-    if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
+    if ($Sha) {
+      git init --quiet $SrcCacheDir
+      if ($LASTEXITCODE -ne 0) { throw "git init failed." }
+      git -C $SrcCacheDir remote add origin $RepoUrl
+      if ($LASTEXITCODE -ne 0) { throw "git remote add failed." }
+      git -C $SrcCacheDir fetch --depth 1 origin $Sha
+      if ($LASTEXITCODE -ne 0) { throw "git fetch of commit $Sha failed." }
+      git -C $SrcCacheDir checkout -f --detach FETCH_HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git checkout failed." }
+    } else {
+      git clone --depth 1 --branch $Branch $RepoUrl $SrcCacheDir
+      if ($LASTEXITCODE -ne 0) { throw "git clone failed." }
+    }
   }
   $SourceDir = $SrcCacheDir
+  if ($Sha) {
+    $ActualSha = ''
+    try { $ActualSha = ([string](git -C $SourceDir rev-parse HEAD)).Trim().ToLowerInvariant() } catch {}
+    if ($ActualSha -ne $Sha) {
+      throw "Checked out commit '$ActualSha' does not match the requested commit '$Sha'."
+    }
+  }
   $HeadSha = ''
   try { $HeadSha = (git -C $SourceDir rev-parse --short HEAD).Trim() } catch {}
   Write-Ok "Source ready: $SourceDir ($HeadSha)"
@@ -100,9 +135,16 @@ try {
   $NeedsInstall = (-not (Test-Path (Join-Path $SourceDir 'node_modules\electron\dist\electron.exe'))) -or ($ExpectedHash -and ($CurrentHash -ne $ExpectedHash))
 
   if ($NeedsInstall) {
-    Write-Step "Installing dependencies (npm install)..."
-    npm install
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+    if (Test-Path $LockFile) {
+      # Exact, lockfile-pinned dependency tree (no silent upgrades of transitive deps)
+      Write-Step "Installing dependencies (npm ci)..."
+      npm ci
+      if ($LASTEXITCODE -ne 0) { throw "npm ci failed." }
+    } else {
+      Write-Step "Installing dependencies (npm install)..."
+      npm install
+      if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+    }
     if ($ExpectedHash) {
       Set-Content -Path $HashMarker -Value $ExpectedHash -Encoding ASCII
     }
@@ -125,7 +167,15 @@ try {
     $_.Name -eq 'Vice' -or ($_.Path -and $_.Path.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase))
   })
   if ($running.Count -gt 0) {
-    Write-Step "Closing running Vice instance for update..."
+    if (-not $Sha) {
+      # Manual run: the in-app updater (which passes -Sha) already asked the user to confirm.
+      Write-Host ""
+      Write-Host "  Vice is running. Continuing will close Vice and ALL its open terminal sessions" -ForegroundColor Yellow
+      Write-Host "  (Claude / Codex / shell processes in those tabs will be terminated)." -ForegroundColor Yellow
+      Write-Host "  Press Ctrl+C within 8 seconds to cancel..." -ForegroundColor Yellow
+      Start-Sleep -Seconds 8
+    }
+    Write-Step "Closing running Vice instance and its terminal sessions for update..."
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 1100
   }
@@ -156,25 +206,29 @@ try {
 
   # 6) Create detached CLI launcher shims (`vice` / `vice .`)
   Write-Step "Registering 'vice' terminal command..."
+  # Vice is started with the home folder as its process cwd (so nothing is ever resolved from a
+  # project folder); the caller's folder is passed as --launch-cwd for `vice .` / relative args.
   $ViceCmd = Join-Path $BinDir 'vice.cmd'
   @"
 @echo off
 set ELECTRON_RUN_AS_NODE=
-start "" /D "%CD%" "$InstalledExe" %*
+start "" /D "%USERPROFILE%" "$InstalledExe" "--launch-cwd=%CD%\." %*
 exit /b 0
 "@ | Set-Content -Path $ViceCmd -Encoding ASCII
 
   $VicePs1 = Join-Path $BinDir 'vice.ps1'
   @"
 `$env:ELECTRON_RUN_AS_NODE = `$null
+`$launchCwd = (Get-Location -PSProvider FileSystem).ProviderPath
 `$psi = New-Object System.Diagnostics.ProcessStartInfo
 `$psi.FileName = "$InstalledExe"
-`$psi.WorkingDirectory = (Get-Location).Path
+`$psi.WorkingDirectory = `$env:USERPROFILE
 `$psi.UseShellExecute = `$true
+`$parts = @('"--launch-cwd=' + `$launchCwd.TrimEnd('\') + '\."')
 if (`$args.Count -gt 0) {
-  `$escaped = `$args | ForEach-Object { if (`$_ -match '\s') { '"' + (`$_ -replace '"','\"') + '"' } else { `$_ } }
-  `$psi.Arguments = (`$escaped -join ' ')
+  `$parts += @(`$args | ForEach-Object { if (`$_ -match '\s') { '"' + (`$_ -replace '"','\"') + '"' } else { `$_ } })
 }
+`$psi.Arguments = (`$parts -join ' ')
 [System.Diagnostics.Process]::Start(`$psi) | Out-Null
 "@ | Set-Content -Path $VicePs1 -Encoding ASCII
 

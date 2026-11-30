@@ -31,6 +31,11 @@ const IGNORED_DIRS = new Set([
 export function listProjectDir(dirPath: string, rootPath?: string): ProjectFileEntry[] {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
   const baseRoot = rootPath || dirPath;
+  if (rootPath) {
+    // The listed directory must stay inside the explorer root
+    const rel = path.relative(path.resolve(rootPath), path.resolve(dirPath));
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return [];
+  }
   const out: ProjectFileEntry[] = [];
 
   try {

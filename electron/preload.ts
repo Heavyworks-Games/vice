@@ -49,7 +49,10 @@ const api: TermDeskAPI = {
   quitApp: () => ipcRenderer.send('window:quitApp'),
   getPathForFile: (file: File) => {
     try {
-      return webUtils.getPathForFile(file);
+      const p = webUtils.getPathForFile(file);
+      // A real dropped/picked File: let main allow previewing it (path policy root)
+      if (p) ipcRenderer.send('workspace:registerDroppedPath', p);
+      return p;
     } catch {
       return '';
     }
@@ -61,6 +64,7 @@ const api: TermDeskAPI = {
   startRemoteAccess: () => ipcRenderer.invoke('remote:start'),
   stopRemoteAccess: () => ipcRenderer.invoke('remote:stop'),
   rotateRemoteToken: () => ipcRenderer.invoke('remote:rotateToken'),
+  refreshRemotePairingCode: () => ipcRenderer.invoke('remote:refreshPairingCode'),
   disconnectRemoteDevice: (deviceId) => ipcRenderer.invoke('remote:disconnectDevice', deviceId),
   installCloudflared: () => ipcRenderer.invoke('remote:installCloudflared'),
   onRemoteStatus: (cb) => {

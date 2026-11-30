@@ -19,7 +19,9 @@ import {
   shell,
   Tray,
 } from 'electron';
-import { SettingsStore } from './services/settingsStore';
+import { SettingsStore, sanitizeRendererSettingsPatch } from './services/settingsStore';
+import { pathPolicy } from './services/pathPolicy';
+import { writeFileAtomicSync } from './services/fsUtil';
 import {
   permanentlyDeleteHistoryItem,
   purgeExpiredTrashedChats,
@@ -29,7 +31,7 @@ import {
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
 import { buildSessionFeed } from './services/sessionFeed';
-import { applyUpdate, checkForUpdates } from './services/updater';
+import { applyUpdate, checkForUpdates, resolveUpdateTargetSha } from './services/updater';
 import {
   getGitDiffSummary,
   getGitFileDiff,
@@ -51,10 +53,12 @@ import {
   getFileExtension,
   parsePathAndLine,
 } from '../src/shared/filePreview';
+import { isMaskedSecret, maskSecret } from '../src/shared/types';
 import type {
   AppSettings,
   CreateSessionRequest,
   FileInspectResult,
+  HistoryScanResult,
   RemoteAccessSettings,
 } from '../src/shared/types';
 
@@ -67,7 +71,7 @@ protocol.registerSchemesAsPrivileged([
       secure: true,
       supportFetchAPI: true,
       stream: true,
-      bypassCSP: true,
+      // no bypassCSP: the renderer CSP explicitly allows vice-file: for img/media/frame
     },
   },
 ]);
@@ -96,14 +100,29 @@ interface WindowBoundsState {
   maximized?: boolean;
 }
 
+/**
+ * Launchers (vice.cmd / vice.ps1 / Start-Vice.cmd) start Vice with the user's home folder as the
+ * process cwd and pass the shell's current folder as `--launch-cwd=<dir>`, so relative folder
+ * args (`vice .`) still resolve while executables are never looked up from a project folder.
+ */
+function extractLaunchCwd(argv: string[]): string | undefined {
+  for (const arg of argv) {
+    if (typeof arg !== 'string' || !arg.toLowerCase().startsWith('--launch-cwd=')) continue;
+    const value = arg.slice('--launch-cwd='.length).replace(/^"+|"+$/g, '').trim();
+    if (value && path.isAbsolute(value) && !value.startsWith('\\\\')) return path.resolve(value);
+  }
+  return undefined;
+}
+
 function extractFolderArg(argv: string[], workingDir?: string): string | null {
   const startIdx = app.isPackaged ? 1 : 2;
+  const baseDir = extractLaunchCwd(argv) || workingDir || process.cwd();
   for (let i = startIdx; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg || arg.startsWith('-')) continue;
     const candidate = path.isAbsolute(arg)
       ? arg
-      : path.resolve(workingDir || process.cwd(), arg);
+      : path.resolve(baseDir, arg);
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
         return candidate;
@@ -113,6 +132,15 @@ function extractFolderArg(argv: string[], workingDir?: string): string | null {
     }
   }
   return null;
+}
+
+// Resolve the launch folder before leaving the launch cwd, then never run with a project folder
+// as the process cwd (Windows resolves bare executable names from the cwd first).
+const initialLaunchFolder = extractFolderArg(process.argv);
+try {
+  process.chdir(os.homedir());
+} catch {
+  // non-fatal
 }
 
 function resolveAppIcon(): Electron.NativeImage | undefined {
@@ -163,7 +191,7 @@ function saveWindowBounds(win: BrowserWindow): void {
       y: bounds.y,
       maximized,
     };
-    fs.writeFileSync(getBoundsPath(), JSON.stringify(state, null, 2), 'utf8');
+    writeFileAtomicSync(getBoundsPath(), JSON.stringify(state, null, 2));
   } catch {
     // non-fatal
   }
@@ -189,11 +217,13 @@ function isPositionVisible(x: number, y: number, width: number, height: number):
 function spawnNewViceInstance(): void {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const args = app.isPackaged ? [] : [app.getAppPath()];
+  // --new-window bypasses the single-instance lock (otherwise the child just focuses us and exits)
+  const args = app.isPackaged ? ['--new-window'] : [app.getAppPath(), '--new-window'];
   const child = spawn(process.execPath, args, {
     detached: true,
     stdio: 'ignore',
     env,
+    cwd: os.homedir(),
   });
   child.unref();
 }
@@ -310,7 +340,9 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // preload only uses contextBridge / ipcRenderer / webUtils -> works sandboxed
+      sandbox: true,
+      webviewTag: false,
     },
   });
 
@@ -358,6 +390,24 @@ function createWindow(): void {
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || (isDev ? 'http://localhost:5173' : '');
+
+  // Never let the app window navigate away (e.g. a file dropped outside a drop zone would load
+  // it with the same preload/IPC bridge). Only the Vite dev server origin is allowed in dev.
+  const isAllowedNavigation = (url: string): boolean => {
+    if (!devUrl) return false;
+    try {
+      return new URL(url).origin === new URL(devUrl).origin;
+    } catch {
+      return false;
+    }
+  };
+  const blockNavigation = (e: Electron.Event, url: string) => {
+    if (!isAllowedNavigation(url)) e.preventDefault();
+  };
+  mainWindow.webContents.on('will-navigate', blockNavigation);
+  mainWindow.webContents.on('will-redirect', blockNavigation);
+  mainWindow.webContents.on('will-attach-webview', (e) => e.preventDefault());
+
   if (devUrl) {
     mainWindow.loadURL(devUrl);
   } else {
@@ -383,13 +433,103 @@ function resolveLocalPathTarget(raw: string, baseCwd?: string): { cleanPath: str
 
 const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB cap for snappy in-app rendering
 
+/** Secrets never reach the renderer in clear text (see SECRET_MASK in shared/types). */
+function maskSettingsForRenderer(s: AppSettings): AppSettings {
+  return {
+    ...s,
+    webhookUrl: maskSecret(s.webhookUrl),
+    remoteAccess: s.remoteAccess
+      ? {
+          ...s.remoteAccess,
+          authToken: maskSecret(s.remoteAccess.authToken),
+          namedTunnelToken: maskSecret(s.remoteAccess.namedTunnelToken),
+          // per-device cookie ids are bearer secrets too; the renderer uses status.pairedDevices
+          deviceSessions: undefined,
+        }
+      : s.remoteAccess,
+  };
+}
+
+const ACCESS_DENIED_MSG = 'Access denied: network (UNC) paths and credential/settings files cannot be opened.';
+
+/** Resolve a renderer-supplied directory (git/file explorer) through the shared path policy. */
+function allowedDir(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  return pathPolicy.resolveLocal(raw);
+}
+
+// Folders from the last history scan (sidebar) are valid workspace roots for file/git IPC.
+let lastHistoryRoots: string[] = [];
+function captureHistoryRoots(result: HistoryScanResult | null | undefined): void {
+  if (!result) return;
+  const set = new Set<string>();
+  for (const f of result.folders || []) if (f?.path) set.add(f.path);
+  for (const it of result.items || []) if (it?.cwd) set.add(it.cwd);
+  lastHistoryRoots = Array.from(set);
+}
+
+function registerPathPolicyProviders(): void {
+  pathPolicy.addProvider(() => (ptyManager ? ptyManager.listSessions().map((s) => s.cwd) : []));
+  pathPolicy.addProvider(() => {
+    if (!settingsStore) return [];
+    const s = settingsStore.peek();
+    const out: string[] = [...(s.pinnedFolders || [])];
+    const ws = s.savedWorkspace;
+    if (ws) {
+      if (ws.selectedFolder) out.push(ws.selectedFolder);
+      for (const sess of ws.sessions || []) if (sess?.cwd) out.push(sess.cwd);
+    }
+    for (const preset of s.workspacePresets || []) {
+      for (const pane of preset?.panes || []) if (pane?.cwd) out.push(pane.cwd);
+    }
+    return out;
+  });
+  pathPolicy.addProvider(() => lastHistoryRoots);
+  pathPolicy.addProvider(() => (pendingLaunchFolder ? [pendingLaunchFolder] : []));
+  pathPolicy.addSecretFile(settingsStore.getFilePath());
+  pathPolicy.addSecretFile(getBoundsPath());
+}
+
+// Extensions that ShellExecute would *run* rather than open as a document.
+const EXECUTABLE_EXTENSIONS = new Set([
+  '.exe', '.com', '.bat', '.cmd', '.lnk', '.hta', '.msi', '.msp', '.scr', '.url', '.pif',
+  '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.reg', '.cpl', '.msc',
+  '.jar', '.appref-ms', '.settingcontent-ms', '.application', '.gadget', '.inf', '.scf',
+]);
+
+function isExecutableLike(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  if (!ext) return false;
+  if (EXECUTABLE_EXTENSIONS.has(ext)) return true;
+  const pathExt = (process.env.PATHEXT || '')
+    .split(';')
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  return pathExt.includes(ext);
+}
+
+function isUncPath(p: string): boolean {
+  return p.startsWith('\\\\') || p.startsWith('//');
+}
+
+async function showDialog(opts: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
+  return mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showMessageBox(mainWindow, opts)
+    : dialog.showMessageBox(opts);
+}
+
 function registerIpc(): void {
   // Settings & Profiles
-  ipcMain.handle('settings:get', () => settingsStore.get());
-  ipcMain.handle('settings:update', (_e, patch: Partial<AppSettings>) => {
+  ipcMain.handle('settings:get', () => maskSettingsForRenderer(settingsStore.get()));
+  ipcMain.handle('settings:update', (_e, rawPatch: Partial<AppSettings>) => {
+    // Whitelisted keys only; launch commands must be bare names or existing absolute files.
+    const { patch, rejected } = sanitizeRendererSettingsPatch(rawPatch);
+    if (rejected.length > 0) {
+      console.warn('[settings:update] ignored keys:', rejected.join(', '));
+    }
     const updated = settingsStore.update(patch);
     applySystemIntegrationSettings(updated);
-    return updated;
+    return maskSettingsForRenderer(updated);
   });
   ipcMain.handle(
     'profiles:add',
@@ -401,14 +541,18 @@ function registerIpc(): void {
         customDir?: string;
         shareConfigFromDefault: boolean;
       }
-    ) => settingsStore.addProfile(input)
+    ) => maskSettingsForRenderer(settingsStore.addProfile(input))
   );
-  ipcMain.handle('profiles:update', (_e, id: string, patch) => settingsStore.updateProfile(id, patch));
+  ipcMain.handle('profiles:update', (_e, id: string, patch) =>
+    maskSettingsForRenderer(settingsStore.updateProfile(id, patch))
+  );
   ipcMain.handle('profiles:delete', (_e, id: string, removeFiles?: boolean) =>
-    settingsStore.deleteProfile(id, removeFiles)
+    maskSettingsForRenderer(settingsStore.deleteProfile(id, Boolean(removeFiles)))
   );
   ipcMain.handle('profiles:sync', (_e, id: string) => settingsStore.syncProfileConfig(id));
-  ipcMain.handle('profiles:setActive', (_e, id: string) => settingsStore.setActiveProfile(id));
+  ipcMain.handle('profiles:setActive', (_e, id: string) =>
+    maskSettingsForRenderer(settingsStore.setActiveProfile(id))
+  );
 
   // Workspaces, Git & History
   ipcMain.handle('workspace:pickFolder', async () => {
@@ -420,6 +564,7 @@ function registerIpc(): void {
       ? await dialog.showOpenDialog(mainWindow, opts)
       : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
+    pathPolicy.addRoot(res.filePaths[0]);
     return res.filePaths[0];
   });
   ipcMain.handle('workspace:pickFile', async () => {
@@ -442,26 +587,69 @@ function registerIpc(): void {
       ? await dialog.showOpenDialog(mainWindow, opts)
       : await dialog.showOpenDialog(opts);
     if (res.canceled || res.filePaths.length === 0) return null;
+    pathPolicy.addRoot(path.dirname(res.filePaths[0]));
     return res.filePaths[0];
   });
-  ipcMain.handle('workspace:pinFolder', (_e, folderPath: string) => settingsStore.pinFolder(folderPath));
+  // Paths of files the user dragged in (resolved by preload via webUtils.getPathForFile)
+  ipcMain.on('workspace:registerDroppedPath', (_e, droppedPath: unknown) => {
+    if (typeof droppedPath !== 'string' || !path.isAbsolute(droppedPath) || isUncPath(droppedPath)) return;
+    try {
+      if (fs.existsSync(droppedPath)) pathPolicy.addRoot(droppedPath);
+    } catch {
+      // ignore
+    }
+  });
+  ipcMain.handle('workspace:pinFolder', (_e, folderPath: string) =>
+    maskSettingsForRenderer(settingsStore.pinFolder(folderPath))
+  );
   ipcMain.handle('workspace:unpinFolder', (_e, folderPath: string) =>
-    settingsStore.unpinFolder(folderPath)
+    maskSettingsForRenderer(settingsStore.unpinFolder(folderPath))
   );
   ipcMain.handle('workspace:openInExplorer', async (_e, folderPath: string) => {
-    if (folderPath) await shell.openPath(folderPath);
+    if (typeof folderPath !== 'string' || !folderPath || !path.isAbsolute(folderPath)) return;
+    if (isUncPath(folderPath)) return;
+    try {
+      const st = fs.statSync(folderPath);
+      // Only folders are opened (Explorer); a file is revealed, never executed.
+      if (st.isDirectory()) await shell.openPath(folderPath);
+      else shell.showItemInFolder(folderPath);
+    } catch {
+      // missing path: ignore
+    }
   });
   ipcMain.handle(
     'workspace:openLocalPath',
     async (_e, targetPath: string, reveal?: boolean, baseCwd?: string) => {
       const { cleanPath: cleaned } = resolveLocalPathTarget(targetPath, baseCwd);
-      if (!cleaned || !fs.existsSync(cleaned)) {
+      if (!cleaned || isUncPath(cleaned) || !path.isAbsolute(cleaned)) {
+        return { ok: false, error: `Unsupported path: ${cleaned || targetPath}` };
+      }
+      if (!fs.existsSync(cleaned)) {
         return { ok: false, error: `Path not found: ${cleaned}` };
       }
       try {
         if (reveal) {
           shell.showItemInFolder(cleaned);
           return { ok: true };
+        }
+        const isDir = fs.statSync(cleaned).isDirectory();
+        if (!isDir && isExecutableLike(cleaned)) {
+          // ShellExecute would *run* this file: ask first, default to just revealing it.
+          const choice = await showDialog({
+            type: 'warning',
+            title: 'Run file?',
+            message: `"${path.basename(cleaned)}" is a program or script.`,
+            detail: `Opening it will run it on your PC:\n${cleaned}\n\nOnly run files you trust.`,
+            buttons: ['Run', 'Show in folder', 'Cancel'],
+            defaultId: 1,
+            cancelId: 2,
+            noLink: true,
+          });
+          if (choice.response === 1) {
+            shell.showItemInFolder(cleaned);
+            return { ok: true };
+          }
+          if (choice.response !== 0) return { ok: true };
         }
         const errMsg = await shell.openPath(cleaned);
         return errMsg ? { ok: false, error: errMsg } : { ok: true };
@@ -473,7 +661,26 @@ function registerIpc(): void {
   ipcMain.handle(
     'workspace:inspectFile',
     async (_e, targetPath: string, baseCwd?: string): Promise<FileInspectResult> => {
-      const { cleanPath, line } = resolveLocalPathTarget(targetPath, baseCwd);
+      const resolvedTarget = resolveLocalPathTarget(targetPath, baseCwd);
+      const line = resolvedTarget.line;
+      let cleanPath = resolvedTarget.cleanPath;
+      if (cleanPath && fs.existsSync(cleanPath)) {
+        const allowed = pathPolicy.resolveLocal(cleanPath);
+        if (!allowed) {
+          return {
+            ok: false,
+            error: `${ACCESS_DENIED_MSG} (${cleanPath})`,
+            path: cleanPath,
+            name: path.basename(cleanPath),
+            ext: getFileExtension(cleanPath),
+            kind: 'unsupported',
+            size: 0,
+            mtimeMs: 0,
+            line,
+          };
+        }
+        cleanPath = allowed;
+      }
       if (!cleanPath || !fs.existsSync(cleanPath)) {
         return {
           ok: false,
@@ -543,10 +750,17 @@ function registerIpc(): void {
       await shell.openExternal(url.trim());
     }
   });
-  ipcMain.handle('git:status', (_e, cwd: string, force?: boolean) => getGitStatus(cwd, Boolean(force)));
-  ipcMain.handle('history:scan', () => {
-    purgeExpiredTrashedChats(settingsStore);
-    return scanAllHistory(settingsStore.get());
+  ipcMain.handle('git:status', async (_e, cwd: string, force?: boolean) => {
+    const dir = allowedDir(cwd);
+    if (!dir) return { isRepo: false };
+    return getGitStatus(dir, Boolean(force));
+  });
+  ipcMain.handle('history:scan', async () => {
+    await purgeExpiredTrashedChats(settingsStore);
+    // scanAllHistory may be sync or async depending on the history backend
+    const result = (await scanAllHistory(settingsStore.get())) as HistoryScanResult;
+    captureHistoryRoots(result);
+    return result;
   });
   ipcMain.handle(
     'history:deletePermanent',
@@ -611,14 +825,7 @@ function registerIpc(): void {
       mainWindow?.close();
     }
   });
-  ipcMain.on('window:newInstance', () => {
-    const args = app.isPackaged ? ['--new-window'] : [app.getAppPath(), '--new-window'];
-    const child = spawn(process.execPath, args, {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-  });
+  ipcMain.on('window:newInstance', () => spawnNewViceInstance());
   ipcMain.on('window:quitApp', () => {
     isQuitting = true;
     app.quit();
@@ -626,12 +833,18 @@ function registerIpc(): void {
 
   // Remote Access (Cloudflare Tunnel + Local HTTP/WS Bridge)
   ipcMain.handle('remote:status', () => remoteBridge.getStatus());
-  ipcMain.handle('remote:updateSettings', (_e, patch: Partial<RemoteAccessSettings>) =>
-    remoteBridge.updateSettings(patch)
-  );
+  ipcMain.handle('remote:updateSettings', (_e, patch: Partial<RemoteAccessSettings>) => {
+    const p: Partial<RemoteAccessSettings> = { ...(patch || {}) };
+    if (isMaskedSecret(p.namedTunnelToken)) delete p.namedTunnelToken;
+    // authToken / deviceSessions are owned by rotateToken() and pairing, never set from the UI
+    delete p.authToken;
+    delete p.deviceSessions;
+    return remoteBridge.updateSettings(p);
+  });
   ipcMain.handle('remote:start', () => remoteBridge.start());
   ipcMain.handle('remote:stop', () => remoteBridge.stop());
   ipcMain.handle('remote:rotateToken', () => remoteBridge.rotateToken());
+  ipcMain.handle('remote:refreshPairingCode', () => remoteBridge.refreshPairingCode());
   ipcMain.handle('remote:disconnectDevice', (_e, deviceId?: string) =>
     remoteBridge.disconnectDevice(deviceId)
   );
@@ -642,7 +855,28 @@ function registerIpc(): void {
 
   // Self-Updater (GitHub main branch)
   ipcMain.handle('updater:check', () => checkForUpdates());
-  ipcMain.handle('updater:apply', (_e, targetSha?: string) => applyUpdate(targetSha));
+  ipcMain.handle('updater:apply', async (_e, targetSha?: string) => {
+    const target = await resolveUpdateTargetSha(targetSha);
+    if (!target.ok) return { ok: false, error: target.error };
+    const running = ptyManager.listSessions().filter((s) => s.status !== 'exited').length;
+    const choice = await showDialog({
+      type: 'warning',
+      title: 'Update Vice Terminal',
+      message: `Update Vice to ${target.sha.slice(0, 7)}?`,
+      detail:
+        'The updater downloads and builds this exact commit in a separate window, then CLOSES Vice ' +
+        'and ALL running terminal sessions' +
+        (running > 0 ? ` (${running} open)` : '') +
+        ': Claude / Codex / Antigravity / shell processes in those tabs are terminated and any ' +
+        'unsaved work in them is lost. Vice restarts when the update finishes.',
+      buttons: ['Update and close sessions', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (choice.response !== 0) return { ok: false, error: 'Update cancelled.' };
+    return applyUpdate(target.sha);
+  });
 
   // Clipboard screenshot saver (%TEMP%\vice-screenshots\screenshot-YYYYMMDD-HHMMSS.png)
   ipcMain.handle('clipboard:saveImage', () => {
@@ -701,26 +935,51 @@ function registerIpc(): void {
   });
 
   // Git Diff & Worktree Manager
-  ipcMain.handle('git:diffSummary', (_e, cwd: string) => getGitDiffSummary(cwd));
-  ipcMain.handle('git:fileDiff', (_e, cwd: string, filePath: string, staged?: boolean) =>
-    getGitFileDiff(cwd, filePath, Boolean(staged))
-  );
-  ipcMain.handle('git:stage', (_e, cwd: string, filePath: string) => gitStageFile(cwd, filePath));
-  ipcMain.handle('git:unstage', (_e, cwd: string, filePath: string) =>
-    gitUnstageFile(cwd, filePath)
-  );
-  ipcMain.handle('git:discard', (_e, cwd: string, filePath: string) =>
-    gitDiscardFile(cwd, filePath)
-  );
-  ipcMain.handle('git:commit', (_e, cwd: string, message: string) => gitCommit(cwd, message));
-  ipcMain.handle('git:push', (_e, cwd: string) => gitPush(cwd));
-  ipcMain.handle('git:listWorktrees', (_e, cwd: string) => gitListWorktrees(cwd));
-  ipcMain.handle('git:createWorktree', (_e, cwd: string, branchName: string) =>
-    gitCreateWorktree(cwd, branchName)
-  );
-  ipcMain.handle('git:removeWorktree', (_e, cwd: string, worktreePath: string, force?: boolean) =>
-    gitRemoveWorktree(cwd, worktreePath, Boolean(force))
-  );
+  // Every git IPC is limited to folders from the shared path policy (sessions, pinned, history...)
+  const denied = { ok: false, error: ACCESS_DENIED_MSG };
+  ipcMain.handle('git:diffSummary', async (_e, cwd: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? getGitDiffSummary(dir) : { isRepo: false, files: [], error: ACCESS_DENIED_MSG };
+  });
+  ipcMain.handle('git:fileDiff', async (_e, cwd: string, filePath: string, staged?: boolean) => {
+    const dir = allowedDir(cwd);
+    return dir ? getGitFileDiff(dir, filePath, Boolean(staged)) : `Error reading diff: ${ACCESS_DENIED_MSG}`;
+  });
+  ipcMain.handle('git:stage', async (_e, cwd: string, filePath: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitStageFile(dir, filePath) : denied;
+  });
+  ipcMain.handle('git:unstage', async (_e, cwd: string, filePath: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitUnstageFile(dir, filePath) : denied;
+  });
+  ipcMain.handle('git:discard', async (_e, cwd: string, filePath: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitDiscardFile(dir, filePath) : denied;
+  });
+  ipcMain.handle('git:commit', async (_e, cwd: string, message: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitCommit(dir, String(message ?? '')) : denied;
+  });
+  ipcMain.handle('git:push', async (_e, cwd: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitPush(dir) : denied;
+  });
+  ipcMain.handle('git:listWorktrees', async (_e, cwd: string) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitListWorktrees(dir) : [];
+  });
+  ipcMain.handle('git:createWorktree', async (_e, cwd: string, branchName: string) => {
+    const dir = allowedDir(cwd);
+    if (!dir) return denied;
+    const res = await gitCreateWorktree(dir, String(branchName ?? ''));
+    if (res.ok && res.path) pathPolicy.addRoot(res.path);
+    return res;
+  });
+  ipcMain.handle('git:removeWorktree', async (_e, cwd: string, worktreePath: string, force?: boolean) => {
+    const dir = allowedDir(cwd);
+    return dir ? gitRemoveWorktree(dir, worktreePath, Boolean(force)) : denied;
+  });
 
   // Live Context Meter & Daily Usage (0 extra tokens — local JSONL)
   ipcMain.handle('usage:sessionContext', (_e, sessionId: string) =>
@@ -731,12 +990,23 @@ function registerIpc(): void {
   );
 
   // Project File Explorer & Quick Open (Ctrl+P)
-  ipcMain.handle('files:listDir', (_e, dirPath: string, rootPath?: string) =>
-    listProjectDir(dirPath, rootPath)
-  );
-  ipcMain.handle('files:search', (_e, rootPath: string, query: string) =>
-    searchProjectFiles(rootPath, query)
-  );
+  ipcMain.handle('files:listDir', (_e, dirPath: string, rootPath?: string) => {
+    const dir = allowedDir(dirPath);
+    const root = rootPath ? allowedDir(rootPath) : dir;
+    if (!dir || !root) {
+      console.warn(`[files:listDir] ${ACCESS_DENIED_MSG} (${dirPath})`);
+      return [];
+    }
+    return listProjectDir(dir, root);
+  });
+  ipcMain.handle('files:search', (_e, rootPath: string, query: string) => {
+    const root = allowedDir(rootPath);
+    if (!root) {
+      console.warn(`[files:search] ${ACCESS_DENIED_MSG} (${rootPath})`);
+      return [];
+    }
+    return searchProjectFiles(root, String(query ?? ''));
+  });
 
   // Full-Text History Search
   ipcMain.handle('history:searchFullText', (_e, query: string, folderFilter?: string | null) =>
@@ -745,11 +1015,17 @@ function registerIpc(): void {
 
   // Webhook Notifications Test
   ipcMain.handle('notify:testWebhook', (_e, url: string) =>
-    sendWebhookNotification(url, {
+    // The renderer only has the masked URL: masked/empty means "test the stored one"
+    sendWebhookNotification(
+      typeof url === 'string' && url.trim() && !isMaskedSecret(url.trim())
+        ? url
+        : settingsStore.get().webhookUrl,
+      {
       kind: 'test',
       title: 'Vice Terminal — Test Notification',
       body: 'Webhook notifications are connected and ready.',
-    })
+      }
+    )
   );
 
   // Forward PTY events to renderer
@@ -815,6 +1091,7 @@ if (!gotSingleInstanceLock) {
 } else {
   app.on('second-instance', (_event, commandLine, workingDirectory) => {
     const folderArg = extractFolderArg(commandLine, workingDirectory);
+    if (folderArg) pathPolicy.addRoot(folderArg);
     if (folderArg && settingsStore) {
       settingsStore.pinFolder(folderArg);
     }
@@ -838,7 +1115,12 @@ if (!gotSingleInstanceLock) {
       if (!rawPath || !path.isAbsolute(rawPath) || !fs.existsSync(rawPath)) {
         return new Response('File not found', { status: 404 });
       }
-      const fileUrl = pathToFileURL(rawPath).toString();
+      // Only files inside allowed workspace roots (never secrets / UNC paths)
+      const allowed = pathPolicy.resolveLocal(rawPath);
+      if (!allowed || !fs.statSync(allowed).isFile()) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const fileUrl = pathToFileURL(allowed).toString();
       return net.fetch(fileUrl, { headers: request.headers });
     } catch {
       return new Response('Invalid file request', { status: 400 });
@@ -848,14 +1130,33 @@ if (!gotSingleInstanceLock) {
   settingsStore = new SettingsStore();
   ptyManager = new PtyManager(settingsStore);
   remoteBridge = new RemoteBridge(settingsStore, ptyManager);
-  pendingLaunchFolder = extractFolderArg(process.argv);
+  pendingLaunchFolder = initialLaunchFolder;
+  registerPathPolicyProviders();
   if (pendingLaunchFolder) {
+    pathPolicy.addRoot(pendingLaunchFolder);
     settingsStore.pinFolder(pendingLaunchFolder);
   }
   registerIpc();
   createTray();
   createWindow();
   applySystemIntegrationSettings(settingsStore.get());
+
+  // C4: the settings file was unreadable at startup -> it was moved aside; tell the user once.
+  const corruptBackup = settingsStore.consumeCorruptionNotice();
+  if (corruptBackup) {
+    const notify = () => {
+      showDialog({
+        type: 'warning',
+        title: 'Vice settings were reset',
+        message: 'Your Vice settings file could not be read, so default settings were loaded.',
+        detail: `The unreadable file was kept as:\n${corruptBackup}\n\nYou can inspect or restore it manually while Vice is closed.`,
+        buttons: ['OK'],
+        noLink: true,
+      }).catch(() => {});
+    };
+    if (mainWindow && !mainWindow.webContents.isLoading()) notify();
+    else mainWindow?.webContents.once('did-finish-load', notify);
+  }
 
   if (settingsStore.get().remoteAccess?.autoStart) {
     remoteBridge.start().catch(() => {});

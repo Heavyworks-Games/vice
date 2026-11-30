@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { systemExe } from './fsUtil';
 import type {
   GitChangedFile,
   GitDiffSummary,
@@ -19,14 +21,110 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 4000;
 
+// ---------------------------------------------------------------------------
+// Git executable resolution (binary-planting safe)
+//
+// `execFile('git', ..., { cwd })` on Windows searches the *cwd* before PATH, so a repo that
+// ships its own `git.exe` would run as soon as the folder is selected (git:status is automatic).
+// Resolve git once to an absolute path from PATH via System32\where.exe (run from a trusted
+// directory) and only accept absolute, local .exe hits.
+// ---------------------------------------------------------------------------
+
+let resolvedGitPath: string | null = null;
+let lastGitResolveFailAt = 0;
+const GIT_RESOLVE_RETRY_MS = 60_000;
+
+function isUsableGitExe(candidate: string): boolean {
+  if (!candidate || !path.isAbsolute(candidate)) return false;
+  if (candidate.startsWith('\\\\') || candidate.startsWith('//')) return false;
+  if (path.extname(candidate).toLowerCase() !== '.exe') return false;
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Absolute path to git.exe (Windows) or 'git' elsewhere; null when git is not installed. */
+export function resolveGitExecutable(): string | null {
+  if (process.platform !== 'win32') return 'git';
+  if (resolvedGitPath) return resolvedGitPath;
+  if (lastGitResolveFailAt && Date.now() - lastGitResolveFailAt < GIT_RESOLVE_RETRY_MS) return null;
+
+  const candidates: string[] = [];
+  const whereExe = systemExe('where.exe');
+  try {
+    // Run from System32 so where.exe's implicit "current directory first" lookup can't hit a
+    // planted git.exe in a project folder.
+    const out = execFileSync(whereExe, ['git'], {
+      cwd: path.dirname(whereExe),
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const t = line.trim();
+      if (t) candidates.push(t);
+    }
+  } catch {
+    // where.exe exits non-zero when git is not on PATH
+  }
+
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const pfw = process.env.ProgramW6432 || pf;
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  candidates.push(
+    path.join(pfw, 'Git', 'cmd', 'git.exe'),
+    path.join(pf, 'Git', 'cmd', 'git.exe'),
+    path.join(pf86, 'Git', 'cmd', 'git.exe'),
+    path.join(localAppData, 'Programs', 'Git', 'cmd', 'git.exe'),
+    path.join(os.homedir(), 'scoop', 'shims', 'git.exe')
+  );
+
+  for (const c of candidates) {
+    if (isUsableGitExe(c)) {
+      resolvedGitPath = path.resolve(c);
+      return resolvedGitPath;
+    }
+  }
+  lastGitResolveFailAt = Date.now();
+  return null;
+}
+
 async function runGit(cwd: string, args: string[], timeout = 8000): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const gitExe = resolveGitExecutable();
+  if (!gitExe) {
+    throw new Error('Git executable not found. Install Git for Windows (https://git-scm.com).');
+  }
+  const { stdout } = await execFileAsync(gitExe, args, {
     cwd,
     timeout,
     windowsHide: true,
     maxBuffer: 8 * 1024 * 1024,
   });
   return stdout;
+}
+
+/** Common `-c` overrides: raw (unquoted) UTF-8 paths, and never run a repo-configured fsmonitor hook. */
+const GIT_SAFE_CONFIG = ['-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false'];
+
+/**
+ * Resolve a repo-relative file path coming from the renderer and make sure it stays inside
+ * the repository root. Returns the normalized relative path (forward slashes) or throws.
+ */
+function toRepoRelative(root: string, filePath: string): string {
+  if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) {
+    throw new Error('Invalid file path.');
+  }
+  const rootAbs = path.resolve(root);
+  const abs = path.resolve(rootAbs, filePath);
+  const rel = path.relative(rootAbs, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('File path is outside the repository.');
+  }
+  return rel.split(path.sep).join('/');
 }
 
 export function invalidateGitCache(cwd: string): void {
@@ -45,7 +143,7 @@ export async function getGitStatus(cwd: string, force = false): Promise<GitFolde
   }
 
   try {
-    const stdout = await runGit(cwd, ['status', '--porcelain=2', '--branch'], 2500);
+    const stdout = await runGit(cwd, [...GIT_SAFE_CONFIG, 'status', '--porcelain=2', '--branch'], 2500);
 
     let branch = '';
     let ahead = 0;
@@ -95,6 +193,28 @@ export async function getGitStatus(cwd: string, force = false): Promise<GitFolde
   }
 }
 
+/**
+ * Parse `git status --porcelain=1 -z` output. Entries are NUL separated ("XY path");
+ * rename/copy entries are followed by an extra NUL-terminated field holding the original path.
+ * With -z git never C-quotes paths, so non-ASCII names (e.g. Turkish) come through verbatim.
+ */
+function parsePorcelainV1Z(stdout: string): Array<{ x: string; y: string; path: string }> {
+  const out: Array<{ x: string; y: string; path: string }> = [];
+  const parts = stdout.split('\0');
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry || entry.length < 4) continue;
+    const x = entry[0];
+    const y = entry[1];
+    const filePath = entry.slice(3);
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      i++; // skip the "from" path field
+    }
+    out.push({ x, y, path: filePath });
+  }
+  return out;
+}
+
 export async function getGitDiffSummary(cwd: string): Promise<GitDiffSummary> {
   if (!cwd || !fs.existsSync(cwd)) {
     return { isRepo: false, files: [] };
@@ -103,24 +223,19 @@ export async function getGitDiffSummary(cwd: string): Promise<GitDiffSummary> {
     const status = await getGitStatus(cwd, true);
     if (!status.isRepo) return { isRepo: false, files: [] };
 
-    const stdout = await runGit(cwd, ['status', '--porcelain=1', '-uall'], 5000);
+    const stdout = await runGit(
+      cwd,
+      [...GIT_SAFE_CONFIG, 'status', '--porcelain=1', '-z', '-uall'],
+      5000
+    );
     const files: GitChangedFile[] = [];
 
-    for (const rawLine of stdout.split(/\r?\n/)) {
-      if (!rawLine || rawLine.length < 4) continue;
-      const x = rawLine[0];
-      const y = rawLine[1];
-      let filePath = rawLine.slice(3).trim();
-      // Handle renamed format: old -> new
-      if (filePath.includes(' -> ')) {
-        filePath = filePath.split(' -> ').pop()!.trim();
-      }
-      filePath = filePath.replace(/^"|"$/g, '');
-
+    for (const { x, y, path: filePath } of parsePorcelainV1Z(stdout)) {
       if (x === '?' && y === '?') {
         files.push({ path: filePath, status: '?', staged: false, unstaged: true });
         continue;
       }
+      if (x === '!' && y === '!') continue;
 
       const staged = x !== ' ' && x !== '?';
       const unstaged = y !== ' ' && y !== '?';
@@ -152,7 +267,7 @@ export async function getGitDiffSummary(cwd: string): Promise<GitDiffSummary> {
 async function getRepoRoot(cwd: string): Promise<string> {
   try {
     const out = await runGit(cwd, ['rev-parse', '--show-toplevel'], 3000);
-    return out.trim() || cwd;
+    return path.resolve(out.trim() || cwd);
   } catch {
     return cwd;
   }
@@ -166,27 +281,31 @@ export async function getGitFileDiff(
   if (!cwd || !filePath) return '';
   try {
     const root = await getRepoRoot(cwd);
+    const rel = toRepoRelative(root, filePath);
     const args = staged
-      ? ['diff', '--cached', '--no-color', '--', filePath]
-      : ['diff', '--no-color', '--', filePath];
+      ? [...GIT_SAFE_CONFIG, 'diff', '--cached', '--no-color', '--', rel]
+      : [...GIT_SAFE_CONFIG, 'diff', '--no-color', '--', rel];
     const diff = await runGit(root, args, 6000);
     if (diff.trim()) return diff;
 
     // If diff is empty, check if it's an untracked new file and synthesize a clean + diff
-    const abs = path.join(root, filePath);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      const stat = fs.statSync(abs);
+    const abs = path.join(root, rel);
+    if (fs.existsSync(abs)) {
+      const lst = fs.lstatSync(abs);
+      // Never follow a symlink/junction out of the repo
+      if (!lst.isFile()) return '';
+      const stat = lst;
       if (stat.size > 512 * 1024) {
-        return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,1 @@\n+[Binary or large file (${Math.round(stat.size / 1024)} KB)]`;
+        return `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,1 @@\n+[Binary or large file (${Math.round(stat.size / 1024)} KB)]`;
       }
       const raw = fs.readFileSync(abs, 'utf8');
       if (raw.includes('\u0000')) {
-        return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,1 @@\n+[Binary file]`;
+        return `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,1 @@\n+[Binary file]`;
       }
       const lines = raw.replace(/\r\n/g, '\n').split('\n');
       return [
         `--- /dev/null`,
-        `+++ b/${filePath}`,
+        `+++ b/${rel}`,
         `@@ -0,0 +1,${lines.length} @@`,
         ...lines.map((l) => `+${l}`),
       ].join('\n');
@@ -203,8 +322,9 @@ export async function gitStageFile(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const root = await getRepoRoot(cwd);
-    const args = filePath === 'ALL' ? ['add', '-A'] : ['add', '--', filePath];
-    await runGit(root, args, 6000);
+    const args =
+      filePath === 'ALL' ? ['add', '-A'] : ['add', '--', toRepoRelative(root, filePath)];
+    await runGit(root, [...GIT_SAFE_CONFIG, ...args], 6000);
     invalidateGitCache(cwd);
     return { ok: true };
   } catch (err) {
@@ -219,8 +339,10 @@ export async function gitUnstageFile(
   try {
     const root = await getRepoRoot(cwd);
     const args =
-      filePath === 'ALL' ? ['reset', 'HEAD'] : ['reset', 'HEAD', '--', filePath];
-    await runGit(root, args, 6000);
+      filePath === 'ALL'
+        ? ['reset', 'HEAD']
+        : ['reset', 'HEAD', '--', toRepoRelative(root, filePath)];
+    await runGit(root, [...GIT_SAFE_CONFIG, ...args], 6000);
     invalidateGitCache(cwd);
     return { ok: true };
   } catch (err) {
@@ -234,13 +356,19 @@ export async function gitDiscardFile(
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const root = await getRepoRoot(cwd);
-    // Check if untracked -> delete file; else git checkout -- file
-    const st = await runGit(root, ['status', '--porcelain=1', '--', filePath], 4000);
-    if (st.startsWith('??')) {
-      const abs = path.join(root, filePath);
-      if (fs.existsSync(abs)) fs.rmSync(abs, { recursive: true, force: true });
+    const rel = toRepoRelative(root, filePath);
+    // Untracked -> `git clean -f` (single file, never recursive); tracked -> `git checkout --`
+    const st = await runGit(
+      root,
+      [...GIT_SAFE_CONFIG, 'status', '--porcelain=1', '-z', '--', rel],
+      4000
+    );
+    const entries = parsePorcelainV1Z(st);
+    const isUntracked = entries.length > 0 && entries.every((e) => e.x === '?' && e.y === '?');
+    if (isUntracked) {
+      await runGit(root, [...GIT_SAFE_CONFIG, 'clean', '-f', '--', rel], 6000);
     } else {
-      await runGit(root, ['checkout', '--', filePath], 6000);
+      await runGit(root, [...GIT_SAFE_CONFIG, 'checkout', '--', rel], 6000);
     }
     invalidateGitCache(cwd);
     return { ok: true };
@@ -320,8 +448,9 @@ export async function gitCreateWorktree(
   cwd: string,
   branchName: string
 ): Promise<{ ok: boolean; path?: string; branch?: string; error?: string }> {
-  const cleanBranch = branchName.trim().replace(/\s+/g, '-');
+  const cleanBranch = String(branchName || '').trim().replace(/\s+/g, '-');
   if (!cleanBranch) return { ok: false, error: 'Branch name is required.' };
+  if (cleanBranch.startsWith('-')) return { ok: false, error: 'Branch name cannot start with "-".' };
 
   try {
     const repoTop = (await runGit(cwd, ['rev-parse', '--show-toplevel'], 3000)).trim();
@@ -358,9 +487,16 @@ export async function gitRemoveWorktree(
   force = false
 ): Promise<{ ok: boolean; error?: string }> {
   try {
+    // Only remove a (non-main) worktree that git itself reports for this repository
+    const known = await gitListWorktrees(cwd);
+    const target = path.resolve(String(worktreePath || '')).toLowerCase();
+    const match = known.find((w) => !w.isMain && path.resolve(w.path).toLowerCase() === target);
+    if (!match) {
+      return { ok: false, error: 'Not a linked worktree of this repository.' };
+    }
     const args = force
-      ? ['worktree', 'remove', '--force', worktreePath]
-      : ['worktree', 'remove', worktreePath];
+      ? ['worktree', 'remove', '--force', match.path]
+      : ['worktree', 'remove', match.path];
     await runGit(cwd, args, 10000);
     invalidateGitCache(cwd);
     return { ok: true };

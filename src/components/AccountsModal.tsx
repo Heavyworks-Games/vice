@@ -93,6 +93,8 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
       setCustomDir('');
       setColor(SWATCH_COLORS[(profiles.length + 1) % SWATCH_COLORS.length]);
       setStatusMsg('Profile created! Click "Login / Open" to sign into this Claude account.');
+    } catch (err) {
+      setStatusMsg(`Could not create profile: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)}`);
     } finally {
       setBusy(false);
     }
