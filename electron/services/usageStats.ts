@@ -38,31 +38,39 @@ function readJsonSafe(filePath: string): Record<string, unknown> | null {
   }
 }
 
-/**
- * Detects an explicit context window limit ONLY when declared by the session model,
- * CLI args, local Claude settings.json, or when live usage already exceeded 200k.
- * Never hardcodes an assumed 200k cap when the real limit is unknown.
- */
 function detectMaxContext(opts: {
   model?: string;
   extraArgs?: string[];
   profileConfigDir: string;
+  planHint?: string;
+  ptyTail?: string;
   cwd?: string;
   lastContext: number;
-}): number | undefined {
+}): { maxContextTokens: number; limitEstimated: boolean } {
   // 1) Explicit model string from .jsonl (e.g. claude-opus-4-6[1m])
   const fromModel = parseContextLimitFromText(opts.model);
-  if (fromModel) return fromModel;
+  if (fromModel) return { maxContextTokens: fromModel, limitEstimated: false };
 
   // 2) Explicit --model CLI arg passed when launching session
   if (opts.extraArgs && opts.extraArgs.length > 0) {
     for (const arg of opts.extraArgs) {
       const fromArg = parseContextLimitFromText(arg);
-      if (fromArg) return fromArg;
+      if (fromArg) return { maxContextTokens: fromArg, limitEstimated: false };
     }
   }
 
-  // 3) Local Claude Code config files (project-level overrides profile-level)
+  // 3) Live PTY transcript clues (e.g. Claude Code header/statusline showing "[1m]", "1M context", etc.)
+  if (opts.ptyTail) {
+    const tailEnd = opts.ptyTail.slice(-2400);
+    if (/\[1m\]|\b1m\s+context\b|\/1m\b|\/1000k\b/i.test(tailEnd)) {
+      return { maxContextTokens: 1_000_000, limitEstimated: false };
+    }
+    if (/\[200k\]|\/200k\b|\b200k\s+context\b/i.test(tailEnd)) {
+      return { maxContextTokens: 200_000, limitEstimated: false };
+    }
+  }
+
+  // 4) Local Claude Code config files (project-level overrides profile-level)
   const configCandidates: string[] = [];
   if (opts.cwd) {
     configCandidates.push(
@@ -84,22 +92,27 @@ function detectMaxContext(opts: {
       Number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ||
       Number(env.MAX_CONTEXT_TOKENS) ||
       0;
-    if (explicitNum >= 32_000) return explicitNum;
+    if (explicitNum >= 32_000) return { maxContextTokens: explicitNum, limitEstimated: false };
 
     const cfgModel =
       (typeof cfg.model === 'string' && cfg.model) ||
       (typeof env.ANTHROPIC_MODEL === 'string' && env.ANTHROPIC_MODEL) ||
       '';
     const fromCfgModel = parseContextLimitFromText(cfgModel);
-    if (fromCfgModel) return fromCfgModel;
+    if (fromCfgModel) return { maxContextTokens: fromCfgModel, limitEstimated: false };
   }
 
-  // 4) If live context already exceeded 200k, the session is clearly using a 1M context window
+  // 5) If live context already exceeded 200k, the session is definitely using 1M context
   if (opts.lastContext > 200_000) {
-    return 1_000_000;
+    return { maxContextTokens: 1_000_000, limitEstimated: false };
   }
 
-  return undefined;
+  // 6) Smart default based on model & plan (user can also 1-click toggle 200k <-> 1M on the pill)
+  if (opts.model && /opus-4-6|sonnet-4-6/i.test(opts.model) && opts.planHint && /max/i.test(opts.planHint)) {
+    return { maxContextTokens: 1_000_000, limitEstimated: true };
+  }
+
+  return { maxContextTokens: 200_000, limitEstimated: true };
 }
 
 function locateClaudeSessionJsonl(
@@ -184,6 +197,8 @@ export function getSessionContextUsage(
   const empty: SessionContextUsage = {
     available: false,
     contextTokens: 0,
+    maxContextTokens: 200_000,
+    pct: 0,
     outputTokens: 0,
     turns: 0,
   };
@@ -232,22 +247,23 @@ export function getSessionContextUsage(
     }
 
     if (lastContext <= 0) return empty;
-    const maxContextTokens = detectMaxContext({
+    const ptyTail = ptyManager.getCleanTranscript(sessionId);
+    const { maxContextTokens, limitEstimated } = detectMaxContext({
       model,
       extraArgs: session.extraArgs,
       profileConfigDir: profile.configDir,
+      planHint: profile.planHint,
+      ptyTail,
       cwd: session.cwd,
       lastContext,
     });
-    const pct =
-      maxContextTokens && maxContextTokens > 0
-        ? Math.min(100, Math.round((lastContext / maxContextTokens) * 100))
-        : undefined;
+    const pct = Math.min(100, Math.round((lastContext / maxContextTokens) * 100));
     return {
       available: true,
       contextTokens: lastContext,
       maxContextTokens,
       pct,
+      limitEstimated,
       outputTokens: totalOutput,
       turns,
       model,
@@ -262,13 +278,14 @@ interface OAuthUsageResult {
   fiveHourResetsAt?: number;
   sevenDayPct?: number;
   sevenDayResetsAt?: number;
+  oauthStatus?: string;
 }
 
 const oauthCache = new Map<string, { data: OAuthUsageResult | null; fetchedAt: number }>();
 const OAUTH_CACHE_TTL_MS = 90_000;
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
-function readOAuthAccessToken(configDir: string): string | null {
+function readOAuthAccessToken(configDir: string): { token: string | null; reason?: string } {
   const candidates = [
     path.join(configDir, '.credentials.json'),
     path.join(configDir, 'credentials.json'),
@@ -282,10 +299,10 @@ function readOAuthAccessToken(configDir: string): string | null {
       (typeof parsed.accessToken === 'string' && parsed.accessToken) ||
       '';
     if (token && token.length > 20) {
-      return token;
+      return { token };
     }
   }
-  return null;
+  return { token: null, reason: 'No Claude OAuth token in profile' };
 }
 
 async function fetchOAuthUsage(
@@ -299,10 +316,11 @@ async function fetchOAuthUsage(
     return cached.data;
   }
 
-  const token = readOAuthAccessToken(configDir);
+  const { token, reason } = readOAuthAccessToken(configDir);
   if (!token) {
-    oauthCache.set(key, { data: null, fetchedAt: Date.now() });
-    return null;
+    const res: OAuthUsageResult = { oauthStatus: reason };
+    oauthCache.set(key, { data: res, fetchedAt: Date.now() });
+    return res;
   }
 
   try {
@@ -312,13 +330,21 @@ async function fetchOAuthUsage(
         Authorization: `Bearer ${token}`,
         'anthropic-beta': 'oauth-2025-04-20',
         Accept: 'application/json',
-        'User-Agent': 'claude-code/2.0',
+        'User-Agent': 'claude-code/2.1',
       },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(4000),
     });
     if (!resp.ok) {
-      // Keep previous good value briefly if rate-limited (429), else cache null
-      const fallback = resp.status === 429 && cached?.data ? cached.data : null;
+      const statusText =
+        resp.status === 401
+          ? 'OAuth token expired — send 1 turn in Claude to refresh'
+          : resp.status === 429
+            ? 'Quota endpoint throttled — showing cached/local'
+            : `HTTP ${resp.status}`;
+      const fallback: OAuthUsageResult =
+        resp.status === 429 && cached?.data?.fiveHourPct !== undefined
+          ? { ...cached.data, oauthStatus: statusText }
+          : { oauthStatus: statusText };
       oauthCache.set(key, { data: fallback, fetchedAt: Date.now() });
       return fallback;
     }
@@ -344,14 +370,12 @@ async function fetchOAuthUsage(
       sevenDayResetsAt: parseIso(seven?.resets_at),
     };
 
-    if (result.fiveHourPct === undefined && result.sevenDayPct === undefined) {
-      oauthCache.set(key, { data: null, fetchedAt: Date.now() });
-      return null;
-    }
     oauthCache.set(key, { data: result, fetchedAt: Date.now() });
     return result;
-  } catch {
-    const fallback = cached?.data || null;
+  } catch (err) {
+    const fallback: OAuthUsageResult = cached?.data?.fiveHourPct !== undefined
+      ? cached.data
+      : { oauthStatus: err instanceof Error ? err.message : 'Network error' };
     oauthCache.set(key, { data: fallback, fetchedAt: Date.now() });
     return fallback;
   }
@@ -500,6 +524,7 @@ export async function getDailyUsageSummary(
       window5hTokens,
       window5hMessages,
       limitSource: oauthUsage?.fiveHourPct !== undefined ? 'oauth' : 'local',
+      oauthStatus: oauthUsage?.oauthStatus,
     });
   }
 

@@ -246,6 +246,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
+  const [ctxCapOverride, setCtxCapOverride] = useState<number | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
@@ -991,44 +992,49 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             </button>
           )}
           {ctxUsage?.available && (() => {
+            const effectiveMax = ctxCapOverride || ctxUsage.maxContextTokens || 200_000;
+            const effectivePct = Math.min(100, Math.round((ctxUsage.contextTokens / effectiveMax) * 100));
             const ctxLabel =
               ctxUsage.contextTokens >= 1_000_000
                 ? `${(ctxUsage.contextTokens / 1_000_000).toFixed(2)}M`
                 : ctxUsage.contextTokens >= 1_000
                   ? `${Math.round(ctxUsage.contextTokens / 1_000)}k`
                   : String(ctxUsage.contextTokens);
-            const hasLimit = typeof ctxUsage.pct === 'number' && Boolean(ctxUsage.maxContextTokens);
-            const limitLabel = ctxUsage.maxContextTokens
-              ? ctxUsage.maxContextTokens >= 1_000_000
-                ? `${ctxUsage.maxContextTokens / 1_000_000}M`
-                : `${Math.round(ctxUsage.maxContextTokens / 1_000)}k`
-              : '';
-            const levelClass = hasLimit
-              ? ctxUsage.pct! >= 85
-                ? 'critical'
-                : ctxUsage.pct! >= 65
-                  ? 'warn'
-                  : ''
-              : '';
+            const limitLabel =
+              effectiveMax >= 1_000_000
+                ? `${effectiveMax / 1_000_000}M`
+                : `${Math.round(effectiveMax / 1_000)}k`;
+            const levelClass =
+              effectivePct >= 85 ? 'critical' : effectivePct >= 65 ? 'warn' : '';
+            const cycleCap = (e: React.MouseEvent) => {
+              e.stopPropagation();
+              setCtxCapOverride((prev) => {
+                if (prev === null) return ctxUsage.maxContextTokens >= 1_000_000 ? 200_000 : 1_000_000;
+                if (prev === 1_000_000) return 200_000;
+                return null;
+              });
+            };
             return (
-              <span
+              <button
+                type="button"
                 className={`ctx-usage-pill ${levelClass}`}
-                title={`Context: ${ctxUsage.contextTokens.toLocaleString()} tokens${
-                  hasLimit ? ` / ${limitLabel} (${ctxUsage.pct}%)` : ''
-                }\nModel: ${ctxUsage.model || 'Claude'}\nOutput: ${Math.round(
-                  ctxUsage.outputTokens / 1000
-                )}k · ${ctxUsage.turns} turns · 0 extra tokens`}
+                onClick={cycleCap}
+                title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\nModel: ${
+                  ctxUsage.model || 'Claude'
+                }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${
+                  ctxUsage.turns
+                } turns · 0 extra tokens\n(Click to toggle 200k / 1M / Auto cap)`}
               >
-                {hasLimit && (
-                  <span className="ctx-usage-bar">
-                    <span
-                      className="ctx-usage-fill"
-                      style={{ width: `${Math.min(100, ctxUsage.pct!)}%` }}
-                    />
-                  </span>
-                )}
-                <span>{hasLimit ? `${ctxLabel} · ${ctxUsage.pct}%` : `${ctxLabel} ctx`}</span>
-              </span>
+                <span className="ctx-usage-bar">
+                  <span
+                    className="ctx-usage-fill"
+                    style={{ width: `${Math.max(2, Math.min(100, effectivePct))}%` }}
+                  />
+                </span>
+                <span>
+                  {effectivePct}% · {ctxLabel}/{limitLabel}
+                </span>
+              </button>
             );
           })()}
           <span

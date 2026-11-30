@@ -179,8 +179,9 @@ export interface GitWorktreeInfo {
 export interface SessionContextUsage {
   available: boolean;
   contextTokens: number;
-  maxContextTokens?: number;
-  pct?: number;
+  maxContextTokens: number;
+  pct: number;
+  limitEstimated?: boolean;
   outputTokens: number;
   turns: number;
   model?: string;
@@ -202,6 +203,7 @@ export interface ProfileDailyUsage {
   window5hTokens: number;
   window5hMessages: number;
   limitSource?: 'oauth' | 'local';
+  oauthStatus?: string;
 }
 
 export interface DailyUsageSummary {

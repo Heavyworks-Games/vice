@@ -209,14 +209,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           run: () => onLaunchNew('codex', selectedFolder),
         },
         {
-          id: 'new-dual',
-          group: 'Quick Launch',
-          label: 'Launch Claude + AGY Side-by-Side',
-          sublabel: selectedFolder,
-          icon: <Zap size={14} color="var(--accent-primary)" />,
-          run: () => onLaunchDual(selectedFolder),
-        },
-        {
           id: 'new-shell',
           group: 'Quick Launch',
           label: 'New PowerShell Terminal',

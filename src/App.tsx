@@ -1740,12 +1740,6 @@ export default function App() {
                 Codex
               </button>
               <button
-                className="launch-btn mono-dual"
-                onClick={() => handleLaunchDual(selectedFolder || '')}
-              >
-                <Zap size={13} color="var(--text-secondary)" /> Claude + AGY Side-by-Side
-              </button>
-              <button
                 className="launch-btn"
                 onClick={() =>
                   handleLaunchNew({
@@ -2758,13 +2752,22 @@ export default function App() {
                 const activeUsage =
                   dailyUsage.profiles.find((p) => p.profileId === activeProfile.id) ||
                   dailyUsage.profiles[0];
-                const hasOAuthPct = typeof activeUsage?.fiveHourPct === 'number';
-                const pct = activeUsage?.fiveHourPct ?? 0;
-                const resetStr = formatResetCountdown(activeUsage?.fiveHourResetsAt);
-                const levelCls = hasOAuthPct
-                  ? pct >= 90
+                const hasOAuth5h = typeof activeUsage?.fiveHourPct === 'number';
+                const hasOAuth7d = typeof activeUsage?.sevenDayPct === 'number';
+                const pct5 = activeUsage?.fiveHourPct ?? 0;
+                const pct7 = activeUsage?.sevenDayPct ?? 0;
+                const reset5 = formatResetCountdown(activeUsage?.fiveHourResetsAt);
+                const level5 = hasOAuth5h
+                  ? pct5 >= 90
                     ? 'critical'
-                    : pct >= 70
+                    : pct5 >= 70
+                      ? 'warning'
+                      : ''
+                  : '';
+                const level7 = hasOAuth7d
+                  ? pct7 >= 90
+                    ? 'critical'
+                    : pct7 >= 70
                       ? 'warning'
                       : ''
                   : '';
@@ -2772,34 +2775,48 @@ export default function App() {
                 return (
                   <div className="usage-menu-wrap" ref={usageMenuRef}>
                     <button
-                      className={`status-chip ${usagePopoverOpen ? 'active' : ''} ${levelCls}`}
+                      className={`status-chip status-quota-chip ${usagePopoverOpen ? 'active' : ''}`}
                       onClick={() => {
                         refreshDailyUsage(true);
                         setUsagePopoverOpen((v) => !v);
                       }}
-                      title="5-hour rolling limit & daily Claude usage across accounts (click for breakdown)"
+                      title="5-hour & 7-day Claude quota across accounts (click for full breakdown)"
                     >
-                      {hasOAuthPct ? (
+                      {hasOAuth5h ? (
                         <>
-                          <span className="status-5h-bar">
-                            <span
-                              className="status-5h-fill"
-                              style={{ width: `${Math.min(100, pct)}%` }}
-                            />
+                          <span className={`quota-seg ${level5}`}>
+                            <span className="status-5h-bar">
+                              <span
+                                className="status-5h-fill"
+                                style={{ width: `${Math.max(2, Math.min(100, pct5))}%` }}
+                              />
+                            </span>
+                            <span>5h {pct5}%</span>
+                            {reset5 && <span className="usage-muted">({reset5})</span>}
                           </span>
-                          <span>5h: {pct}%</span>
-                          {resetStr && <span className="usage-muted">· {resetStr}</span>}
+                          {hasOAuth7d && (
+                            <span className={`quota-seg ${level7}`}>
+                              <span className="quota-sep">·</span>
+                              <span className="status-5h-bar">
+                                <span
+                                  className="status-5h-fill"
+                                  style={{ width: `${Math.max(2, Math.min(100, pct7))}%` }}
+                                />
+                              </span>
+                              <span>7d {pct7}%</span>
+                            </span>
+                          )}
                         </>
                       ) : activeUsage && activeUsage.window5hTokens > 0 ? (
                         <>
                           <Activity size={11} />
                           <span>5h: {formatCompactTokens(activeUsage.window5hTokens)}</span>
-                          {resetStr && <span className="usage-muted">· ~{resetStr}</span>}
+                          {reset5 && <span className="usage-muted">· ~{reset5}</span>}
                         </>
                       ) : (
                         <>
                           <Activity size={11} />
-                          <span>Today: {formatCompactTokens(dailyUsage.totalTokensToday)}</span>
+                          <span>5h / 7d Limits</span>
                         </>
                       )}
                     </button>
@@ -2808,11 +2825,11 @@ export default function App() {
                       <div className="dropdown-menu usage-popover">
                         <div className="usage-popover-head">
                           <span className="dropdown-header" style={{ padding: 0 }}>
-                            5h Limits &amp; Daily Usage
+                            5-Hour &amp; Weekly Limits
                           </span>
                           <button
                             className="icon-btn sm"
-                            title="Refresh usage now"
+                            title="Refresh limits now"
                             disabled={usageRefreshing}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -2825,11 +2842,14 @@ export default function App() {
 
                         <div className="usage-popover-body">
                           {dailyUsage.profiles.map((p) => {
-                            const pHasPct = typeof p.fiveHourPct === 'number';
-                            const pPct = p.fiveHourPct ?? 0;
-                            const pReset = formatResetCountdown(p.fiveHourResetsAt);
-                            const pBarCls =
-                              pPct >= 90 ? 'critical' : pPct >= 70 ? 'warn' : '';
+                            const pHas5 = typeof p.fiveHourPct === 'number';
+                            const pHas7 = typeof p.sevenDayPct === 'number';
+                            const pPct5 = p.fiveHourPct ?? 0;
+                            const pPct7 = p.sevenDayPct ?? 0;
+                            const pReset5 = formatResetCountdown(p.fiveHourResetsAt);
+                            const pReset7 = formatResetCountdown(p.sevenDayResetsAt);
+                            const pCls5 = pPct5 >= 90 ? 'critical' : pPct5 >= 70 ? 'warn' : '';
+                            const pCls7 = pPct7 >= 90 ? 'critical' : pPct7 >= 70 ? 'warn' : '';
                             const pTodayTok =
                               p.inputTokens + p.cacheReadTokens + p.outputTokens;
                             return (
@@ -2846,45 +2866,62 @@ export default function App() {
                                   </div>
                                 </div>
 
-                                {pHasPct ? (
+                                {pHas5 ? (
                                   <div className="usage-limit-block">
                                     <div className="usage-limit-line">
                                       <span>5-hour limit</span>
-                                      <span className={`usage-limit-val ${pBarCls}`}>
-                                        {pPct}%
-                                        {pReset ? ` · resets ${pReset}` : ''}
+                                      <span className={`usage-limit-val ${pCls5}`}>
+                                        {pPct5}%
+                                        {pReset5 ? ` · resets ${pReset5}` : ''}
                                       </span>
                                     </div>
                                     <div className="usage-limit-track">
                                       <div
-                                        className={`usage-limit-fill ${pBarCls}`}
-                                        style={{ width: `${Math.min(100, pPct)}%` }}
+                                        className={`usage-limit-fill ${pCls5}`}
+                                        style={{ width: `${Math.max(2, Math.min(100, pPct5))}%` }}
                                       />
                                     </div>
-                                    {typeof p.sevenDayPct === 'number' && (
-                                      <div className="usage-limit-sub">
-                                        <span>7-day limit</span>
-                                        <span>{p.sevenDayPct}%</span>
-                                      </div>
+
+                                    {pHas7 && (
+                                      <>
+                                        <div className="usage-limit-line" style={{ marginTop: 4 }}>
+                                          <span>Weekly (7d)</span>
+                                          <span className={`usage-limit-val ${pCls7}`}>
+                                            {pPct7}%
+                                            {pReset7 ? ` · resets ${pReset7}` : ''}
+                                          </span>
+                                        </div>
+                                        <div className="usage-limit-track">
+                                          <div
+                                            className={`usage-limit-fill ${pCls7}`}
+                                            style={{ width: `${Math.max(2, Math.min(100, pPct7))}%` }}
+                                          />
+                                        </div>
+                                      </>
                                     )}
                                   </div>
                                 ) : (
-                                  <div className="usage-limit-sub">
-                                    <span>5h window</span>
-                                    <span>
-                                      {p.window5hTokens > 0
-                                        ? `${formatCompactTokens(p.window5hTokens)} tok (${p.window5hMessages}m)${
-                                            pReset ? ` · ~${pReset}` : ''
-                                          }`
-                                        : 'Idle in last 5h'}
-                                    </span>
+                                  <div className="usage-limit-block">
+                                    <div className="usage-limit-sub">
+                                      <span>5h local</span>
+                                      <span>
+                                        {p.window5hTokens > 0
+                                          ? `${formatCompactTokens(p.window5hTokens)} tok (${p.window5hMessages}m)${
+                                              pReset5 ? ` · ~${pReset5}` : ''
+                                            }`
+                                          : 'Idle in last 5h'}
+                                      </span>
+                                    </div>
+                                    {p.oauthStatus && (
+                                      <div className="usage-oauth-note">{p.oauthStatus}</div>
+                                    )}
                                   </div>
                                 )}
                               </div>
                             );
                           })}
                           <div className="usage-foot-note">
-                            0 extra LLM tokens · live 5h quota + local logs
+                            0 extra LLM tokens · live 5h/7d quota + local logs
                           </div>
                         </div>
                       </div>

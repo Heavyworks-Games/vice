@@ -533,14 +533,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             className="launch-btn icon-compact"
-            title="Launch Claude + AGY Side-by-Side"
-            onClick={() => onLaunchDual(launchCwd)}
-          >
-            <Zap size={12} />
-          </button>
-
-          <button
-            className="launch-btn icon-compact"
             title="New PowerShell Terminal"
             onClick={() => onLaunchNew({ tool: 'shell', cwd: launchCwd })}
           >

@@ -182,22 +182,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
 
             <button
               type="button"
-              className="newtab-card dual"
-              onClick={launchDual}
-            >
-              <div className="newtab-card-icon dual">
-                <Zap size={18} />
-              </div>
-              <div className="newtab-card-body">
-                <div className="newtab-card-title">Claude + AGY Side-by-Side</div>
-                <div className="newtab-card-sub">Instant 2-column split layout</div>
-              </div>
-            </button>
-
-            <button
-              type="button"
               className="newtab-card shell"
-              style={{ gridColumn: '1 / -1' }}
               onClick={() => launch('shell')}
             >
               <div className="newtab-card-icon shell">
