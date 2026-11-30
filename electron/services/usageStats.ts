@@ -6,12 +6,80 @@ import type {
   DailyUsageSummary,
   ProfileDailyUsage,
   SessionContextUsage,
-  TerminalSession,
 } from '../../src/shared/types';
+import { IncrementalJsonlReader } from './jsonlIncremental';
 
-function encodeClaudeProjectDir(cwd: string): string {
-  return cwd.replace(/[:\\/ ]/g, '-');
+/**
+ * One deduplicated API response. Claude Code writes one JSONL line per content block and repeats
+ * the same message.id / requestId / usage on each, so counting lines inflates usage 2-3x (D3).
+ */
+interface UsageEntry {
+  ts: number;
+  inp: number;
+  cRead: number;
+  cCreate: number;
+  out: number;
+  sidechain: boolean;
 }
+
+interface UsageFileState {
+  /** keyed by `${message.id}|${requestId}` */
+  entries: Map<string, UsageEntry>;
+  /** latest main-chain (non-sidechain) context size */
+  lastContext: number;
+  model?: string;
+  anon: number;
+}
+
+function usageLine(line: string, s: UsageFileState): void {
+  if (!line.startsWith('{') || !line.includes('"usage"')) return;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const msg = obj.message as Record<string, unknown> | undefined;
+  const usage = msg?.usage as Record<string, unknown> | undefined;
+  if (!usage || typeof usage !== 'object') return;
+
+  const inp = Number(usage.input_tokens) || 0;
+  const cRead = Number(usage.cache_read_input_tokens) || 0;
+  const cCreate = Number(usage.cache_creation_input_tokens) || 0;
+  const out = Number(usage.output_tokens) || 0;
+  const sidechain = obj.isSidechain === true;
+  const parsedTs = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+  const ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+
+  const msgId = typeof msg?.id === 'string' ? msg.id : '';
+  const reqId = typeof obj.requestId === 'string' ? obj.requestId : '';
+  const key = msgId || reqId ? `${msgId}|${reqId}` : `anon:${s.anon++}`;
+
+  const prev = s.entries.get(key);
+  if (prev) {
+    // Same API response repeated per content block: keep the most complete numbers
+    prev.inp = Math.max(prev.inp, inp);
+    prev.cRead = Math.max(prev.cRead, cRead);
+    prev.cCreate = Math.max(prev.cCreate, cCreate);
+    prev.out = Math.max(prev.out, out);
+    if (!prev.ts) prev.ts = ts;
+  } else {
+    s.entries.set(key, { ts, inp, cRead, cCreate, out, sidechain });
+  }
+
+  if (!sidechain) {
+    const ctx = inp + cRead + cCreate;
+    if (ctx > 0) s.lastContext = ctx;
+    if (typeof msg?.model === 'string' && msg.model) s.model = msg.model;
+  }
+}
+
+/** Per-file incremental cache: only appended bytes are parsed on each poll (D3). */
+const usageReader = new IncrementalJsonlReader<UsageFileState>({
+  init: () => ({ entries: new Map(), lastContext: 0, anon: 0 }),
+  onLine: usageLine,
+  maxEntries: 3000,
+});
 
 function parseContextLimitFromText(value?: string): number | undefined {
   if (!value) return undefined;
@@ -126,85 +194,11 @@ function detectMaxContext(opts: {
   return { maxContextTokens: 200_000, limitEstimated: true };
 }
 
-function locateClaudeSessionJsonl(
-  session: TerminalSession,
-  settingsStore: SettingsStore
-): string | null {
-  const profile = settingsStore.getProfileById(session.profileId);
-  const projectsRoot = path.join(profile.configDir, 'projects');
-  if (!fs.existsSync(projectsRoot)) return null;
-
-  const encoded = session.cwd ? encodeClaudeProjectDir(session.cwd) : '';
-  const dirs: string[] = [];
-  if (encoded) {
-    const exact = path.join(projectsRoot, encoded);
-    if (fs.existsSync(exact)) dirs.push(exact);
-  }
-  try {
-    for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
-      if (!d.isDirectory()) continue;
-      const full = path.join(projectsRoot, d.name);
-      if (dirs.includes(full)) continue;
-      if (encoded && d.name.toLowerCase() === encoded.toLowerCase()) {
-        dirs.unshift(full);
-      } else if (session.resumeId) {
-        dirs.push(full);
-      }
-    }
-  } catch {
-    return null;
-  }
-
-  if (session.resumeId) {
-    for (const dir of dirs) {
-      const candidate = path.join(dir, `${session.resumeId}.jsonl`);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-
-  const targetDir = dirs[0];
-  if (!targetDir) return null;
-
-  let best: string | null = null;
-  let bestMtime = 0;
-  try {
-    for (const entry of fs.readdirSync(targetDir)) {
-      if (!entry.endsWith('.jsonl') || entry.startsWith('agent-')) continue;
-      const full = path.join(targetDir, entry);
-      const st = fs.statSync(full);
-      if (st.mtimeMs >= session.createdAt - 15_000 && st.mtimeMs > bestMtime) {
-        bestMtime = st.mtimeMs;
-        best = full;
-      }
-    }
-  } catch {
-    return null;
-  }
-  return best;
-}
-
-function readTailUtf8(filePath: string, maxBytes: number): string {
-  const stat = fs.statSync(filePath);
-  if (stat.size <= maxBytes) {
-    return fs.readFileSync(filePath, 'utf8');
-  }
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
-    const text = buf.toString('utf8');
-    const nl = text.indexOf('\n');
-    return nl === -1 ? text : text.slice(nl + 1);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-export function getSessionContextUsage(
+export async function getSessionContextUsage(
   sessionId: string,
   ptyManager: PtyManager,
   settingsStore: SettingsStore
-): SessionContextUsage {
+): Promise<SessionContextUsage> {
   const empty: SessionContextUsage = {
     available: false,
     contextTokens: 0,
@@ -218,44 +212,22 @@ export function getSessionContextUsage(
   if (!session || session.tool !== 'claude') return empty;
 
   const profile = settingsStore.getProfileById(session.profileId);
-  const jsonlPath = locateClaudeSessionJsonl(session, settingsStore);
+  // D2: the exact jsonl latched for this pty (falls back to freshest unclaimed file before detection)
+  const jsonlPath = ptyManager.resolveClaudeSessionFile(sessionId);
   if (!jsonlPath) return empty;
 
   try {
-    const raw = readTailUtf8(jsonlPath, 384 * 1024);
-    let lastContext = 0;
+    const state = await usageReader.read(jsonlPath);
+    if (!state) return empty;
+    const lastContext = state.lastContext;
     let totalOutput = 0;
     let turns = 0;
-    let model: string | undefined;
-
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.startsWith('{') || !line.includes('"usage"')) continue;
-      let obj: Record<string, unknown>;
-      try {
-        obj = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      if (obj.isSidechain === true) continue;
-      const msg = obj.message as Record<string, unknown> | undefined;
-      const usage = msg?.usage as Record<string, unknown> | undefined;
-      if (!usage || typeof usage !== 'object') continue;
-
-      const inp = Number(usage.input_tokens) || 0;
-      const cacheRead = Number(usage.cache_read_input_tokens) || 0;
-      const cacheCreate = Number(usage.cache_creation_input_tokens) || 0;
-      const out = Number(usage.output_tokens) || 0;
-
-      const ctx = inp + cacheRead + cacheCreate;
-      if (ctx > 0) {
-        lastContext = ctx;
-        turns += 1;
-      }
-      totalOutput += out;
-      if (typeof msg?.model === 'string' && msg.model) {
-        model = msg.model;
-      }
+    for (const e of state.entries.values()) {
+      if (e.sidechain) continue;
+      totalOutput += e.out;
+      if (e.inp + e.cRead + e.cCreate > 0) turns += 1;
     }
+    const model = state.model;
 
     if (lastContext <= 0) return empty;
     const ptyFull = ptyManager.getCleanTranscript(sessionId);
@@ -297,6 +269,7 @@ interface OAuthUsageResult {
 const oauthCache = new Map<string, { data: OAuthUsageResult | null; fetchedAt: number }>();
 const OAUTH_CACHE_TTL_MS = 90_000;
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+const BLOCK_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 function readOAuthAccessToken(configDir: string): { token: string | null; reason?: string } {
   const candidates = [
@@ -396,6 +369,7 @@ async function fetchOAuthUsage(
 
 let cachedDaily: DailyUsageSummary | null = null;
 let cachedDailyAt = 0;
+let dailyInflight: Promise<DailyUsageSummary> | null = null;
 
 export async function getDailyUsageSummary(
   settingsStore: SettingsStore,
@@ -404,12 +378,25 @@ export async function getDailyUsageSummary(
   if (!force && cachedDaily && Date.now() - cachedDailyAt < 15_000) {
     return cachedDaily;
   }
+  // Many panes poll at once: share one in-flight computation
+  if (dailyInflight) return dailyInflight;
+  dailyInflight = computeDailyUsageSummary(settingsStore, force).finally(() => {
+    dailyInflight = null;
+  });
+  return dailyInflight;
+}
+
+async function computeDailyUsageSummary(
+  settingsStore: SettingsStore,
+  force: boolean
+): Promise<DailyUsageSummary> {
 
   const nowMs = Date.now();
   const now = new Date(nowMs);
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const window5hCutoff = nowMs - FIVE_HOURS_MS;
-  const scanCutoff = Math.min(startOfDay, window5hCutoff);
+  // Look back far enough to reconstruct back-to-back 5h blocks (D4)
+  const blockLookback = nowMs - BLOCK_LOOKBACK_MS;
+  const scanCutoff = Math.min(startOfDay, blockLookback);
   const profiles = settingsStore.get().profiles;
 
   // Fetch official 0-token OAuth 5h/7d utilization for all profiles in parallel
@@ -429,94 +416,88 @@ export async function getDailyUsageSummary(
     let cacheReadTokens = 0;
     let outputTokens = 0;
     let messagesToday = 0;
-    let sessionsToday = 0;
 
-    let window5hTokens = 0;
-    let window5hMessages = 0;
-    let earliest5hTs = 0;
-
+    // Dedupe API responses across all of this profile's files (resumed / copied sessions
+    // repeat earlier messages with the same message.id + requestId)
+    const merged = new Map<string, { e: UsageEntry; file: string }>();
     const projRoot = path.join(prof.configDir, 'projects');
-    if (fs.existsSync(projRoot)) {
+    let dirs: fs.Dirent[] = [];
+    try {
+      dirs = await fs.promises.readdir(projRoot, { withFileTypes: true });
+    } catch {
+      dirs = [];
+    }
+    for (const dir of dirs) {
+      if (!dir.isDirectory()) continue;
+      const dirPath = path.join(projRoot, dir.name);
+      let entries: string[];
       try {
-        for (const dir of fs.readdirSync(projRoot, { withFileTypes: true })) {
-          if (!dir.isDirectory()) continue;
-          const dirPath = path.join(projRoot, dir.name);
-          let entries: string[];
-          try {
-            entries = fs.readdirSync(dirPath);
-          } catch {
-            continue;
-          }
-          for (const file of entries) {
-            if (!file.endsWith('.jsonl')) continue;
-            const full = path.join(dirPath, file);
-            let st: fs.Stats;
-            try {
-              st = fs.statSync(full);
-            } catch {
-              continue;
-            }
-            if (st.mtimeMs < scanCutoff) continue;
-
-            let countedSession = false;
-            try {
-              const raw = readTailUtf8(full, 512 * 1024);
-              for (const line of raw.split(/\r?\n/)) {
-                if (!line.startsWith('{') || !line.includes('"usage"')) continue;
-                let obj: Record<string, unknown>;
-                try {
-                  obj = JSON.parse(line) as Record<string, unknown>;
-                } catch {
-                  continue;
-                }
-                const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : st.mtimeMs;
-                if (!Number.isFinite(ts) || ts < scanCutoff) continue;
-
-                const msg = obj.message as Record<string, unknown> | undefined;
-                const usage = msg?.usage as Record<string, unknown> | undefined;
-                if (!usage) continue;
-
-                const inp = Number(usage.input_tokens) || 0;
-                const cRead = Number(usage.cache_read_input_tokens) || 0;
-                const cCreate = Number(usage.cache_creation_input_tokens) || 0;
-                const out = Number(usage.output_tokens) || 0;
-                const sumTok = inp + cRead + cCreate + out;
-                if (sumTok === 0) continue;
-
-                if (ts >= startOfDay) {
-                  inputTokens += inp + cCreate;
-                  cacheReadTokens += cRead;
-                  outputTokens += out;
-                  messagesToday += 1;
-                  if (!countedSession) {
-                    sessionsToday += 1;
-                    countedSession = true;
-                  }
-                }
-
-                if (ts >= window5hCutoff) {
-                  window5hTokens += sumTok;
-                  window5hMessages += 1;
-                  if (earliest5hTs === 0 || ts < earliest5hTs) {
-                    earliest5hTs = ts;
-                  }
-                }
-              }
-            } catch {
-              // ignore unreadable file
-            }
-          }
-        }
+        entries = await fs.promises.readdir(dirPath);
       } catch {
-        // ignore
+        continue;
+      }
+      for (const file of entries) {
+        if (!file.endsWith('.jsonl')) continue;
+        const full = path.join(dirPath, file);
+        let st: fs.Stats;
+        try {
+          st = await fs.promises.stat(full);
+        } catch {
+          continue;
+        }
+        if (st.mtimeMs < scanCutoff) continue;
+        const state = await usageReader.read(full);
+        if (!state) continue;
+        for (const [key, e] of state.entries) {
+          const ts = e.ts || st.mtimeMs;
+          if (ts < scanCutoff) continue;
+          const k = key.startsWith('anon:') ? `${full}#${key}` : key;
+          const prev = merged.get(k);
+          if (!prev) merged.set(k, { e: { ...e, ts }, file: full });
+          else if (e.out > prev.e.out) merged.set(k, { e: { ...e, ts }, file: prev.file });
+        }
       }
     }
 
-    // Approximate local 5h block reset: earliest activity in window rounded down to the hour + 5h
-    const localFiveHourResetsAt =
-      earliest5hTs > 0
-        ? Math.floor(earliest5hTs / 3_600_000) * 3_600_000 + FIVE_HOURS_MS
-        : undefined;
+    const sessionFilesToday = new Set<string>();
+    const blockTimestamps: number[] = [];
+    for (const { e, file } of merged.values()) {
+      const sumTok = e.inp + e.cRead + e.cCreate + e.out;
+      if (sumTok === 0) continue;
+      if (e.ts >= startOfDay) {
+        inputTokens += e.inp + e.cCreate;
+        cacheReadTokens += e.cRead;
+        outputTokens += e.out;
+        messagesToday += 1;
+        sessionFilesToday.add(file);
+      }
+      if (e.ts >= blockLookback) blockTimestamps.push(e.ts);
+    }
+    const sessionsToday = sessionFilesToday.size;
+
+    // D4: model Claude's 5h blocks. A block starts at the first message (floored to the hour)
+    // after the previous block ended; the active block resets at its start + 5h.
+    blockTimestamps.sort((a, b) => a - b);
+    let blockStart = -1;
+    for (const ts of blockTimestamps) {
+      if (blockStart < 0 || ts >= blockStart + FIVE_HOURS_MS) {
+        blockStart = Math.floor(ts / 3_600_000) * 3_600_000;
+      }
+    }
+    const activeBlock = blockStart >= 0 && nowMs < blockStart + FIVE_HOURS_MS;
+    const localFiveHourResetsAt = activeBlock ? blockStart + FIVE_HOURS_MS : undefined;
+
+    let window5hTokens = 0;
+    let window5hMessages = 0;
+    if (activeBlock) {
+      for (const { e } of merged.values()) {
+        if (e.ts < blockStart) continue;
+        const sumTok = e.inp + e.cRead + e.cCreate + e.out;
+        if (sumTok === 0) continue;
+        window5hTokens += sumTok;
+        window5hMessages += 1;
+      }
+    }
 
     totalTokensToday += inputTokens + cacheReadTokens + outputTokens;
     totalMessagesToday += messagesToday;

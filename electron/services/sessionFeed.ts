@@ -14,6 +14,8 @@ import type {
   SessionFeedSnapshot,
   TerminalSession,
 } from '../../src/shared/types';
+import { FileStatCache } from './fsUtil';
+import { IncrementalJsonlReader } from './jsonlIncremental';
 
 function stripInjectedTags(raw: string): string {
   return raw
@@ -24,11 +26,6 @@ function stripInjectedTags(raw: string): string {
     .replace(/<command-name>([\s\S]*?)<\/command-name>/gi, '$1 ')
     .replace(/<local-command-stdout>[\s\S]*?<\/local-command-stdout>/gi, '')
     .trim();
-}
-
-function encodeClaudeProjectDir(cwd: string): string {
-  // Claude encodes C:\Users\foo\bar as C--Users-foo-bar (replacing :, \, /, spaces with -)
-  return cwd.replace(/[:\\/ ]/g, '-');
 }
 
 function extractFileRefsFromText(text: string, baseCwd: string, forRemote: boolean): FeedFileRef[] {
@@ -126,191 +123,174 @@ function summarizeToolUse(name: string, input: Record<string, unknown>): FeedToo
   return { name, summary, detail: detail || undefined };
 }
 
-function findClaudeSessionJsonl(
-  session: TerminalSession,
-  settingsStore: SettingsStore
-): string | null {
-  const profile = settingsStore.getProfileById(session.profileId);
-  const projectsRoot = path.join(profile.configDir, 'projects');
-  if (!fs.existsSync(projectsRoot)) return null;
+interface RawFeedMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  timestamp?: number;
+  tools?: FeedToolCall[];
+}
 
-  // 1) If resumed, try direct match across project folders (fast path: encoded cwd first)
-  const encodedGuess = session.cwd ? encodeClaudeProjectDir(session.cwd) : '';
-  const dirCandidates: string[] = [];
+interface FeedFileState {
+  messages: RawFeedMessage[];
+  lineNo: number;
+}
 
-  if (encodedGuess) {
-    const exactDir = path.join(projectsRoot, encodedGuess);
-    if (fs.existsSync(exactDir)) dirCandidates.push(exactDir);
+const FEED_MAX_MESSAGES = 60;
+const FEED_KEEP_MESSAGES = 120;
+
+function feedLine(rawLine: string, s: FeedFileState): void {
+  const i = s.lineNo++;
+  const line = rawLine.trim();
+  if (!line.startsWith('{')) return;
+
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return;
   }
 
-  try {
-    const allDirs = fs.readdirSync(projectsRoot, { withFileTypes: true });
-    for (const d of allDirs) {
-      if (!d.isDirectory()) continue;
-      const full = path.join(projectsRoot, d.name);
-      if (!dirCandidates.includes(full)) {
-        // Prioritize case-insensitive match on encoded cwd
-        if (encodedGuess && d.name.toLowerCase() === encodedGuess.toLowerCase()) {
-          dirCandidates.unshift(full);
-        } else if (session.resumeId) {
-          dirCandidates.push(full);
+  if (obj.isSidechain === true || obj.isMeta === true) return;
+
+  const parsedTs = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN;
+  const ts = Number.isFinite(parsedTs) ? parsedTs : undefined;
+  const msg = obj.message as Record<string, unknown> | undefined;
+  const content = msg?.content;
+
+  if (obj.type === 'user') {
+    let text = '';
+    if (typeof content === 'string') {
+      text = stripInjectedTags(content);
+    } else if (Array.isArray(content)) {
+      const parts: string[] = [];
+      for (const blk of content) {
+        if (typeof blk === 'string') {
+          parts.push(blk);
+        } else if (blk && typeof blk === 'object') {
+          const b = blk as Record<string, unknown>;
+          if (b.type === 'text' && typeof b.text === 'string') {
+            parts.push(b.text);
+          }
+        }
+      }
+      text = stripInjectedTags(parts.join('\n'));
+    }
+    if (!text) return;
+    s.messages.push({ id: String(obj.uuid || `u-${i}`), role: 'user', text, timestamp: ts });
+  } else if (obj.type === 'assistant') {
+    const textParts: string[] = [];
+    const tools: FeedToolCall[] = [];
+
+    if (typeof content === 'string') {
+      textParts.push(content);
+    } else if (Array.isArray(content)) {
+      for (const blk of content) {
+        if (!blk || typeof blk !== 'object') continue;
+        const b = blk as Record<string, unknown>;
+        if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+          textParts.push(b.text.trim());
+        } else if (b.type === 'tool_use' && typeof b.name === 'string') {
+          const inp =
+            b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {};
+          tools.push(summarizeToolUse(b.name, inp));
         }
       }
     }
-  } catch {
-    return null;
-  }
 
-  if (session.resumeId) {
-    for (const dir of dirCandidates) {
-      const candidate = path.join(dir, `${session.resumeId}.jsonl`);
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
+    const combinedText = textParts.join('\n\n').trim();
+    if (!combinedText && tools.length === 0) return;
 
-  // 2) For brand-new Claude sessions, pick the freshest non-agent JSONL inside this cwd's project dir
-  const targetDir = dirCandidates[0];
-  if (!targetDir) return null;
-
-  let bestFile: string | null = null;
-  let bestMtime = 0;
-  try {
-    for (const entry of fs.readdirSync(targetDir)) {
-      if (!entry.endsWith('.jsonl') || entry.startsWith('agent-')) continue;
-      const full = path.join(targetDir, entry);
-      const stat = fs.statSync(full);
-      if (stat.mtimeMs >= session.createdAt - 15000 && stat.mtimeMs > bestMtime) {
-        bestMtime = stat.mtimeMs;
-        bestFile = full;
+    // Merge consecutive assistant events into one clean card (file refs are computed later,
+    // once, on the final messages only — no O(n²) rescans of the growing text)
+    const prev = s.messages[s.messages.length - 1];
+    if (prev && prev.role === 'assistant') {
+      if (combinedText) {
+        prev.text = prev.text ? `${prev.text}\n\n${combinedText}` : combinedText;
       }
+      if (tools.length > 0) {
+        prev.tools = [...(prev.tools || []), ...tools];
+      }
+      prev.timestamp = ts ?? prev.timestamp;
+    } else {
+      s.messages.push({
+        id: String(obj.uuid || `a-${i}`),
+        role: 'assistant',
+        text: combinedText,
+        timestamp: ts,
+        tools: tools.length > 0 ? tools : undefined,
+      });
     }
-  } catch {
-    return null;
+  } else {
+    return;
   }
-  return bestFile;
+
+  if (s.messages.length > FEED_KEEP_MESSAGES * 2) {
+    s.messages.splice(0, s.messages.length - FEED_KEEP_MESSAGES);
+  }
 }
 
+/**
+ * Per-file incremental feed state: first read covers the latest 512 KB (snappy mobile load),
+ * afterwards only appended bytes are parsed while the agent streams.
+ */
+const feedReader = new IncrementalJsonlReader<FeedFileState>({
+  init: () => ({ messages: [], lineNo: 0 }),
+  onLine: feedLine,
+  initialTailBytes: 512 * 1024,
+  maxEntries: 64,
+});
+
+/**
+ * File refs per (message id, text length, remote flag): a finished message is scanned once
+ * (short TTL so newly created / overwritten files and their media `v=` stamps refresh).
+ */
+const fileRefsMemo = new Map<string, { refs: FeedFileRef[]; at: number }>();
+const FILE_REFS_TTL_MS = 20_000;
+
+function fileRefsFor(msg: RawFeedMessage, baseCwd: string, forRemote: boolean): FeedFileRef[] {
+  const key = `${forRemote ? 'r' : 'l'}|${msg.id}|${msg.text.length}`;
+  const now = Date.now();
+  const hit = fileRefsMemo.get(key);
+  if (hit && now - hit.at < FILE_REFS_TTL_MS) return hit.refs;
+  const refs = extractFileRefsFromText(msg.text, baseCwd, forRemote);
+  fileRefsMemo.delete(key);
+  fileRefsMemo.set(key, { refs, at: now });
+  while (fileRefsMemo.size > 1500) {
+    const oldest = fileRefsMemo.keys().next().value;
+    if (oldest === undefined) break;
+    fileRefsMemo.delete(oldest);
+  }
+  return refs;
+}
+
+/** Built feed per (session, file, remote flag), valid while the file's (mtime,size) is unchanged. */
+const builtFeedCache = new FileStatCache<FeedMessage[]>(64);
+
 function parseClaudeJsonlFeed(
+  sessionId: string,
   filePath: string,
   baseCwd: string,
   forRemote: boolean
 ): FeedMessage[] {
-  const MAX_READ_BYTES = 512 * 1024; // Read up to the latest 512 KB for snappy mobile load
   const stat = fs.statSync(filePath);
-  let rawText = '';
+  const cacheKey = `${sessionId}|${forRemote ? 'r' : 'l'}|${filePath}`;
+  const cached = builtFeedCache.get(cacheKey, stat);
+  if (cached) return cached;
 
-  if (stat.size <= MAX_READ_BYTES) {
-    rawText = fs.readFileSync(filePath, 'utf8');
-  } else {
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      const buf = Buffer.alloc(MAX_READ_BYTES);
-      fs.readSync(fd, buf, 0, MAX_READ_BYTES, stat.size - MAX_READ_BYTES);
-      rawText = buf.toString('utf8');
-      const nl = rawText.indexOf('\n');
-      if (nl !== -1) rawText = rawText.slice(nl + 1);
-    } finally {
-      fs.closeSync(fd);
-    }
-  }
-
-  const messages: FeedMessage[] = [];
-  const lines = rawText.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line.startsWith('{')) continue;
-
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-
-    if (obj.isSidechain === true || obj.isMeta === true) continue;
-
-    const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : undefined;
-    const msg = obj.message as Record<string, unknown> | undefined;
-    const content = msg?.content;
-
-    if (obj.type === 'user') {
-      let text = '';
-      if (typeof content === 'string') {
-        text = stripInjectedTags(content);
-      } else if (Array.isArray(content)) {
-        const parts: string[] = [];
-        for (const blk of content) {
-          if (typeof blk === 'string') {
-            parts.push(blk);
-          } else if (blk && typeof blk === 'object') {
-            const b = blk as Record<string, unknown>;
-            if (b.type === 'text' && typeof b.text === 'string') {
-              parts.push(b.text);
-            }
-          }
-        }
-        text = stripInjectedTags(parts.join('\n'));
-      }
-      if (!text) continue;
-      messages.push({
-        id: String(obj.uuid || `u-${i}`),
-        role: 'user',
-        text,
-        timestamp: Number.isFinite(ts) ? ts : undefined,
-        files: extractFileRefsFromText(text, baseCwd, forRemote),
-      });
-      continue;
-    }
-
-    if (obj.type === 'assistant') {
-      const textParts: string[] = [];
-      const tools: FeedToolCall[] = [];
-
-      if (typeof content === 'string') {
-        textParts.push(content);
-      } else if (Array.isArray(content)) {
-        for (const blk of content) {
-          if (!blk || typeof blk !== 'object') continue;
-          const b = blk as Record<string, unknown>;
-          if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
-            textParts.push(b.text.trim());
-          } else if (b.type === 'tool_use' && typeof b.name === 'string') {
-            const inp =
-              b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {};
-            tools.push(summarizeToolUse(b.name, inp));
-          }
-        }
-      }
-
-      const combinedText = textParts.join('\n\n').trim();
-      if (!combinedText && tools.length === 0) continue;
-
-      // Merge consecutive assistant events into one clean card
-      const prev = messages[messages.length - 1];
-      if (prev && prev.role === 'assistant') {
-        if (combinedText) {
-          prev.text = prev.text ? `${prev.text}\n\n${combinedText}` : combinedText;
-        }
-        if (tools.length > 0) {
-          prev.tools = [...(prev.tools || []), ...tools];
-        }
-        prev.timestamp = Number.isFinite(ts) ? ts : prev.timestamp;
-        prev.files = extractFileRefsFromText(prev.text, baseCwd, forRemote);
-      } else {
-        messages.push({
-          id: String(obj.uuid || `a-${i}`),
-          role: 'assistant',
-          text: combinedText,
-          timestamp: Number.isFinite(ts) ? ts : undefined,
-          tools: tools.length > 0 ? tools : undefined,
-          files: extractFileRefsFromText(combinedText, baseCwd, forRemote),
-        });
-      }
-    }
-  }
-
-  return messages.slice(-60);
+  const state = feedReader.readSync(filePath);
+  if (!state) return [];
+  // Cut to the final messages BEFORE extracting file refs
+  const messages: FeedMessage[] = state.messages.slice(-FEED_MAX_MESSAGES).map((m) => ({
+    id: m.id,
+    role: m.role,
+    text: m.text,
+    timestamp: m.timestamp,
+    tools: m.tools,
+    files: fileRefsFor(m, baseCwd, forRemote),
+  }));
+  builtFeedCache.set(cacheKey, stat, messages);
+  return messages;
 }
 
 function cleanTerminalForReader(rawTranscript: string): string {
@@ -374,7 +354,6 @@ function buildTerminalReaderFeed(
       id: `term-${idx}`,
       role: curRole,
       text,
-      files: extractFileRefsFromText(text, session.cwd, forRemote),
     });
   };
 
@@ -392,7 +371,11 @@ function buildTerminalReaderFeed(
   }
   flush();
 
-  return messages.slice(-40);
+  // Cut first, then extract file refs only for the blocks actually returned
+  return messages.slice(-40).map((m) => ({
+    ...m,
+    files: extractFileRefsFromText(m.text, session.cwd, forRemote),
+  }));
 }
 
 export function buildSessionFeed(
@@ -407,10 +390,11 @@ export function buildSessionFeed(
   }
 
   if (session.tool === 'claude') {
-    const jsonlPath = findClaudeSessionJsonl(session, settingsStore);
+    // D2: exact transcript latched for this pty (not just the freshest file in the folder)
+    const jsonlPath = ptyManager.resolveClaudeSessionFile(sessionId);
     if (jsonlPath) {
       try {
-        const msgs = parseClaudeJsonlFeed(jsonlPath, session.cwd, forRemote);
+        const msgs = parseClaudeJsonlFeed(sessionId, jsonlPath, session.cwd, forRemote);
         if (msgs.length > 0) {
           return {
             source: 'claude-jsonl',

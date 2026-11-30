@@ -14,6 +14,7 @@ import type {
   ToolKind,
 } from '../../src/shared/types';
 import { normalizeWinPath, SettingsStore } from './settingsStore';
+import { CLAUDE_SESSION_ID_RE, encodeClaudeProjectDir, systemExe } from './fsUtil';
 
 interface ResolvedSpawn {
   file: string;
@@ -33,9 +34,25 @@ interface LiveSession {
   notifiedForTurn: boolean;
   lastNotifiedAt: number;
   detectedContextLimit?: number;
+  /** Set by kill()/restart(): late node-pty events of this instance must be ignored (C1). */
+  disposed: boolean;
+  disposables: pty.IDisposable[];
+  /** D2: exact Claude transcript (.jsonl) latched for this pty once detected. */
+  claudeSessionFile?: string;
+  claudeSuccessorCheckAt: number;
+  /** Timestamps of submitted turns (anchors to attribute newly created Claude transcripts). */
+  submitTimes: number[];
+}
+
+interface ClaudeFileCandidate {
+  path: string;
+  birth: number;
+  mtime: number;
 }
 
 const MAX_BUFFER_CHARS = 260_000;
+// Absolute fallback; a bare 'powershell.exe' could be resolved from the (untrusted) project cwd
+const WINDOWS_POWERSHELL = systemExe('WindowsPowerShell\\v1.0\\powershell.exe');
 const NOTIFY_COOLDOWN_MS = 15_000;
 
 // eslint-disable-next-line no-control-regex
@@ -65,10 +82,11 @@ function expandEnvVars(input: string): string {
 
 function readRegistryPath(hiveKey: string): string {
   try {
-    const out = execFileSync('reg.exe', ['query', hiveKey, '/v', 'Path'], {
+    const out = execFileSync(systemExe('reg.exe'), ['query', hiveKey, '/v', 'Path'], {
       encoding: 'utf8',
       timeout: 2000,
       windowsHide: true,
+      cwd: os.homedir(),
     });
     const m = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
     return m ? expandEnvVars(m[1].trim()) : '';
@@ -114,7 +132,8 @@ function getFreshWindowsPathDirs(): string[] {
   const dirs: string[] = [];
   for (const seg of rawSegments) {
     const clean = seg.trim().replace(/^"|"$/g, '');
-    if (!clean) continue;
+    // Relative PATH entries (e.g. '.') would resolve against the project cwd -> binary planting
+    if (!clean || !path.isAbsolute(clean)) continue;
     const key = clean.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -210,17 +229,19 @@ function whereFirst(command: string): string | undefined {
     }
   }
 
-  // 2) Fallback to where.exe
+  // 2) Fallback to where.exe (absolute System32 path; `$PATH:` restricts the search to PATH so
+  //    the current directory is never searched)
   try {
-    const out = execFileSync('where.exe', [command], {
+    const out = execFileSync(systemExe('where.exe'), [`$PATH:${command}`], {
       encoding: 'utf8',
       timeout: 3000,
       windowsHide: true,
+      cwd: os.homedir(),
     });
     const lines = out
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter(Boolean);
+      .filter((l) => l && path.isAbsolute(l));
     const exe = lines.find((l) => l.toLowerCase().endsWith('.exe'));
     if (exe) return exe;
     const cmd = lines.find((l) => l.toLowerCase().endsWith('.cmd'));
@@ -244,7 +265,7 @@ function psQuoteArg(arg: string): string {
 }
 
 function probeViaPowerShell(commandName: string): { found: boolean; path?: string } {
-  const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || 'powershell.exe';
+  const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || WINDOWS_POWERSHELL;
   try {
     const out = execFileSync(
       psShell,
@@ -272,7 +293,7 @@ function resolveWindowsCommand(commandName: string, extraArgs: string[]): Resolv
   const found = whereFirst(commandName);
 
   if (!found) {
-    const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || 'powershell.exe';
+    const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || WINDOWS_POWERSHELL;
     const quotedArgs = extraArgs.map(psQuoteArg).join(' ');
     const cmdExpr = /\s/.test(commandName) ? `& ${psQuoteArg(commandName)}` : `& ${commandName}`;
     const psCmd = quotedArgs ? `${cmdExpr} ${quotedArgs}` : cmdExpr;
@@ -318,7 +339,7 @@ function resolveWindowsCommand(commandName: string, extraArgs: string[]): Resolv
 
   if (lower.endsWith('.ps1')) {
     return {
-      file: 'powershell.exe',
+      file: WINDOWS_POWERSHELL,
       args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', found, ...extraArgs],
     };
   }
@@ -343,7 +364,7 @@ export class PtyManager extends EventEmitter {
     const shellPath =
       whereFirst(settings.shellPath || 'powershell.exe') ||
       whereFirst('pwsh.exe') ||
-      'powershell.exe';
+      WINDOWS_POWERSHELL;
 
     let claudeVersion: string | undefined;
     if (claudePath) {
@@ -529,7 +550,7 @@ export class PtyManager extends EventEmitter {
 
     // Plain shell (PowerShell / pwsh / cmd)
     const shellCmd = settings.shellPath || 'powershell.exe';
-    const resolvedShell = whereFirst(shellCmd) || 'powershell.exe';
+    const resolvedShell = whereFirst(shellCmd) || WINDOWS_POWERSHELL;
     const shellArgs = resolvedShell.toLowerCase().includes('powershell') || resolvedShell.toLowerCase().includes('pwsh')
       ? ['-NoLogo', ...userArgs]
       : userArgs;
@@ -664,11 +685,19 @@ export class PtyManager extends EventEmitter {
       turnArmed: false,
       notifiedForTurn: false,
       lastNotifiedAt: 0,
+      disposed: false,
+      disposables: [],
+      claudeSuccessorCheckAt: 0,
+      submitTimes: [],
     };
 
     this.sessions.set(id, live);
 
-    proc.onData((data) => {
+    // C1: every handler ignores events from a killed/replaced pty instance (restart reuses the id)
+    const isCurrent = () => !live.disposed && this.sessions.get(id) === live;
+
+    const dataSub = proc.onData((data) => {
+      if (!isCurrent()) return;
       live.seq += 1;
       live.buffer += data;
       if (live.buffer.length > MAX_BUFFER_CHARS) {
@@ -701,7 +730,8 @@ export class PtyManager extends EventEmitter {
       this.emit('data', { sessionId: id, data, seq: live.seq });
     });
 
-    proc.onExit(({ exitCode, signal }) => {
+    const exitSub = proc.onExit(({ exitCode, signal }) => {
+      if (!isCurrent()) return;
       if (live.idleTimer) {
         clearTimeout(live.idleTimer);
         live.idleTimer = null;
@@ -710,6 +740,7 @@ export class PtyManager extends EventEmitter {
       this.setSessionStatus(live, 'exited');
       this.emit('exit', { sessionId: id, exitCode, signal });
     });
+    live.disposables.push(dataSub, exitSub);
 
     this.emit('status', { ...meta });
     return { ...meta };
@@ -726,7 +757,7 @@ export class PtyManager extends EventEmitter {
 
     // After 2.2s of silence, classify whether the tool is waiting for approval or idle
     live.idleTimer = setTimeout(() => {
-      if (live.meta.status === 'exited') return;
+      if (live.disposed || live.meta.status === 'exited') return;
 
       const now = Date.now();
       const tail = live.tailAnsiStripped.slice(-450);
@@ -777,6 +808,10 @@ export class PtyManager extends EventEmitter {
     const isSubmit = data.includes('\r') || data.includes('\n');
     const isPromptReply =
       live.meta.status === 'waiting' && data.length > 0 && !data.startsWith('\x1b');
+    if (isSubmit && live.meta.tool === 'claude') {
+      live.submitTimes.push(Date.now());
+      if (live.submitTimes.length > 50) live.submitTimes.splice(0, live.submitTimes.length - 50);
+    }
     if (isSubmit || isPromptReply) {
       live.runningSince = Date.now();
       live.turnArmed = true;
@@ -801,65 +836,257 @@ export class PtyManager extends EventEmitter {
   kill(sessionId: string): void {
     const live = this.sessions.get(sessionId);
     if (!live) return;
-    if (live.idleTimer) clearTimeout(live.idleTimer);
-    const pid = live.proc.pid;
-    try {
-      live.proc.kill();
-    } catch {
-      // already exited
+    // C1: mark disposed + detach node-pty listeners first so late onData/onExit can't leak
+    // into a restarted session that reuses this id.
+    live.disposed = true;
+    if (live.idleTimer) {
+      clearTimeout(live.idleTimer);
+      live.idleTimer = null;
     }
-    // On Windows ConPTY, also terminate the full child process tree (claude/node/MCP subprocesses)
-    // so closed sessions never leave orphaned RAM-hungry processes behind!
-    if (process.platform === 'win32' && pid && pid > 0) {
+    for (const d of live.disposables) {
       try {
-        execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
-          // ignore if already exited
-        });
+        d.dispose();
       } catch {
         // ignore
       }
     }
+    live.disposables = [];
     this.sessions.delete(sessionId);
+
+    const proc = live.proc;
+    const pid = proc.pid;
+    const killPty = () => {
+      try {
+        proc.kill();
+      } catch {
+        // already exited
+      }
+    };
+
+    // C3: never taskkill an already-exited session (its PID may have been reused by an unrelated
+    // process tree). Otherwise kill the full tree (claude/node/MCP children) BEFORE closing the
+    // pty, so the parent still exists while taskkill walks its children.
+    if (process.platform === 'win32' && pid && pid > 0 && live.meta.status !== 'exited') {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        killPty();
+      };
+      try {
+        execFile(
+          systemExe('taskkill.exe'),
+          ['/PID', String(pid), '/T', '/F'],
+          { windowsHide: true, timeout: 4000, cwd: os.homedir() },
+          () => finish()
+        );
+        const fallback = setTimeout(finish, 2500);
+        fallback.unref?.();
+      } catch {
+        finish();
+      }
+      return;
+    }
+    killPty();
+  }
+
+  // ---------------------------------------------------------------------------
+  // D2: per-pty Claude transcript latching
+  // ---------------------------------------------------------------------------
+
+  private claudeProjectDirFor(live: LiveSession): string | null {
+    if (!live.meta.cwd) return null;
+    const profile = this.settingsStore.getProfileById(live.meta.profileId);
+    const projectsRoot = path.join(profile.configDir, 'projects');
+    const encoded = encodeClaudeProjectDir(live.meta.cwd);
+    const exact = path.join(projectsRoot, encoded);
+    if (fs.existsSync(exact)) return exact;
+    try {
+      for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+        if (d.isDirectory() && d.name.toLowerCase() === encoded.toLowerCase()) {
+          return path.join(projectsRoot, d.name);
+        }
+      }
+    } catch {
+      // no projects dir yet
+    }
+    return null;
+  }
+
+  private claudeDirKey(live: LiveSession): string {
+    const profile = this.settingsStore.getProfileById(live.meta.profileId);
+    return `${normalizeWinPath(profile.configDir).toLowerCase()}|${encodeClaudeProjectDir(live.meta.cwd).toLowerCase()}`;
+  }
+
+  /** Transcript files already latched by OTHER live sessions. */
+  private claimedClaudeFiles(except: LiveSession): Set<string> {
+    const claimed = new Set<string>();
+    for (const other of this.sessions.values()) {
+      if (other === except || !other.claudeSessionFile) continue;
+      claimed.add(other.claudeSessionFile.toLowerCase());
+    }
+    return claimed;
+  }
+
+  private listClaudeCandidates(dir: string, exclude: Set<string>): ClaudeFileCandidate[] {
+    const out: ClaudeFileCandidate[] = [];
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      return out;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.jsonl')) continue;
+      if (!CLAUDE_SESSION_ID_RE.test(entry.slice(0, -6))) continue;
+      const full = path.join(dir, entry);
+      if (exclude.has(full.toLowerCase())) continue;
+      try {
+        const st = fs.statSync(full);
+        out.push({ path: full, birth: st.birthtimeMs || st.mtimeMs, mtime: st.mtimeMs });
+      } catch {
+        // vanished
+      }
+    }
+    return out;
+  }
+
+  /** Could `live` have created a transcript born at `birth`? (pty start or a submitted turn just before) */
+  private claudeAnchorMatches(live: LiveSession, birth: number): boolean {
+    const anchors = [live.meta.createdAt, ...live.submitTimes];
+    return anchors.some((a) => birth >= a - 2_000 && birth <= a + 30_000);
+  }
+
+  /** Unlatched live Claude sessions in the same profile + project dir (could own the same new files). */
+  private claudeRivals(live: LiveSession): LiveSession[] {
+    const key = this.claudeDirKey(live);
+    const rivals: LiveSession[] = [];
+    for (const other of this.sessions.values()) {
+      if (other === live || other.meta.tool !== 'claude' || other.claudeSessionFile) continue;
+      if (this.claudeDirKey(other) === key) rivals.push(other);
+    }
+    return rivals;
+  }
+
+  /** Freshest candidate this session provably owns (anchor match, and no rival matches too). */
+  private pickOwnedClaudeFile(live: LiveSession, files: ClaudeFileCandidate[]): ClaudeFileCandidate | null {
+    if (files.length === 0) return null;
+    const rivals = this.claudeRivals(live);
+    const owned = files.filter(
+      (f) =>
+        this.claudeAnchorMatches(live, f.birth) &&
+        !rivals.some((r) => this.claudeAnchorMatches(r, f.birth))
+    );
+    if (owned.length === 0) return null;
+    owned.sort((a, b) => b.birth - a.birth);
+    return owned[0];
+  }
+
+  private findClaudeFileById(live: LiveSession, claudeId: string): string | null {
+    const name = `${claudeId}.jsonl`;
+    const dir = this.claudeProjectDirFor(live);
+    if (dir) {
+      const direct = path.join(dir, name);
+      if (fs.existsSync(direct)) return direct;
+    }
+    const profile = this.settingsStore.getProfileById(live.meta.profileId);
+    const projectsRoot = path.join(profile.configDir, 'projects');
+    try {
+      for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        const candidate = path.join(projectsRoot, d.name, name);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /** After /clear (or a resume that forked), Claude writes a new transcript: follow it. */
+  private maybeFollowClaudeSuccessor(live: LiveSession): void {
+    const now = Date.now();
+    if (now - live.claudeSuccessorCheckAt < 2_500) return;
+    live.claudeSuccessorCheckAt = now;
+    const current = live.claudeSessionFile;
+    if (!current) return;
+    let curBirth = 0;
+    let curMtime = 0;
+    try {
+      const st = fs.statSync(current);
+      curBirth = st.birthtimeMs || st.mtimeMs;
+      curMtime = st.mtimeMs;
+    } catch {
+      return;
+    }
+    const exclude = this.claimedClaudeFiles(live);
+    exclude.add(current.toLowerCase());
+    const newer = this.listClaudeCandidates(path.dirname(current), exclude).filter(
+      (f) => f.birth > curBirth && f.mtime >= curMtime
+    );
+    const owned = this.pickOwnedClaudeFile(live, newer);
+    if (owned) live.claudeSessionFile = owned.path;
+  }
+
+  /**
+   * D2: exact Claude transcript for a pty. Latched once known (resume id, or a new transcript
+   * provably created by this pty), so two tabs in the same folder never show each other's chat.
+   * Before detection it falls back to the freshest transcript not latched by another session.
+   */
+  resolveClaudeSessionFile(sessionId: string): string | null {
+    const live = this.sessions.get(sessionId);
+    if (!live || live.meta.tool !== 'claude') return null;
+    try {
+      if (live.claudeSessionFile) {
+        if (fs.existsSync(live.claudeSessionFile)) {
+          this.maybeFollowClaudeSuccessor(live);
+          return live.claudeSessionFile;
+        }
+        live.claudeSessionFile = undefined;
+      }
+
+      const resumeId = live.meta.resumeId;
+      if (resumeId && !live.request.forkSession && CLAUDE_SESSION_ID_RE.test(resumeId)) {
+        const found = this.findClaudeFileById(live, resumeId);
+        if (found) {
+          live.claudeSessionFile = found;
+          live.claudeSuccessorCheckAt = 0;
+          return found;
+        }
+      }
+
+      const dir = this.claudeProjectDirFor(live);
+      if (!dir) return null;
+      const exclude = this.claimedClaudeFiles(live);
+      if (resumeId && live.request.forkSession) {
+        exclude.add(path.join(dir, `${resumeId}.jsonl`).toLowerCase());
+      }
+      const candidates = this.listClaudeCandidates(dir, exclude).filter(
+        (f) => f.mtime >= live.meta.createdAt - 15_000
+      );
+      if (candidates.length === 0) return null;
+
+      const owned = this.pickOwnedClaudeFile(
+        live,
+        candidates.filter((f) => f.birth >= live.meta.createdAt - 2_000)
+      );
+      if (owned) {
+        live.claudeSessionFile = owned.path;
+        return owned.path;
+      }
+      // Not yet attributable: freshest unclaimed transcript (not latched)
+      candidates.sort((a, b) => b.mtime - a.mtime);
+      return candidates[0].path;
+    } catch {
+      return null;
+    }
   }
 
   private detectActiveClaudeSessionId(live: LiveSession): string | undefined {
-    try {
-      const profile = this.settingsStore.getProfileById(live.meta.profileId);
-      const projectsRoot = path.join(profile.configDir, 'projects');
-      if (!fs.existsSync(projectsRoot)) return undefined;
-
-      const encoded = live.meta.cwd ? live.meta.cwd.replace(/[:\\/ ]/g, '-') : '';
-      let targetDir: string | null = null;
-      if (encoded) {
-        const exact = path.join(projectsRoot, encoded);
-        if (fs.existsSync(exact)) {
-          targetDir = exact;
-        } else {
-          for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
-            if (d.isDirectory() && d.name.toLowerCase() === encoded.toLowerCase()) {
-              targetDir = path.join(projectsRoot, d.name);
-              break;
-            }
-          }
-        }
-      }
-      if (!targetDir) return undefined;
-
-      let bestId: string | undefined;
-      let bestMtime = 0;
-      for (const entry of fs.readdirSync(targetDir)) {
-        if (!entry.endsWith('.jsonl') || entry.startsWith('agent-')) continue;
-        const full = path.join(targetDir, entry);
-        const st = fs.statSync(full);
-        if (st.mtimeMs >= live.meta.createdAt - 15_000 && st.mtimeMs > bestMtime) {
-          bestMtime = st.mtimeMs;
-          bestId = entry.slice(0, -6);
-        }
-      }
-      return bestId;
-    } catch {
-      return undefined;
-    }
+    const file = this.resolveClaudeSessionFile(live.meta.id);
+    if (!file) return undefined;
+    const id = path.basename(file, '.jsonl');
+    return CLAUDE_SESSION_ID_RE.test(id) ? id : undefined;
   }
 
   restart(sessionId: string): TerminalSession | null {

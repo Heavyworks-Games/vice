@@ -51,6 +51,16 @@ await Promise.all([
     outfile: 'dist-electron/preload.js',
     format: 'cjs',
   }),
+  // History scan / full-text search worker (worker_threads). Loaded by historyScanner.ts via
+  // fs.readFileSync + { eval: true } so it also works from inside a packaged app.asar.
+  // Must not import 'electron' (not available in worker threads).
+  esbuild.build({
+    ...shared,
+    entryPoints: ['electron/services/historyWorker.ts'],
+    outfile: 'dist-electron/historyWorker.js',
+    format: 'cjs',
+    sourcemap: false,
+  }),
 ]);
 
-console.log('Electron main & preload built successfully.');
+console.log('Electron main, preload & history worker built successfully.');
