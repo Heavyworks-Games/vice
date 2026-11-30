@@ -29,22 +29,24 @@ interface LiveSession {
   tailAnsiStripped: string;
   idleTimer: NodeJS.Timeout | null;
   runningSince: number;
+  turnArmed: boolean;
   notifiedForTurn: boolean;
+  lastNotifiedAt: number;
 }
 
 const MAX_BUFFER_CHARS = 260_000;
+const NOTIFY_COOLDOWN_MS = 15_000;
 
 // eslint-disable-next-line no-control-regex
 const ANSI_REGEX = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))/g;
 
 const WAITING_PATTERNS = [
   /do you want to proceed/i,
-  /allow once|allow always|yes, allow/i,
-  /approve this|approve tool|permission/i,
+  /allow once|allow always|yes, allow|yes, and don't ask/i,
+  /approve this|approve tool/i,
   /\[y\/n\]|\(y\/n\)/i,
   /press enter to continue/i,
-  /choose an option|select an option/i,
-  /would you like to/i,
+  /enter to confirm/i,
 ];
 
 function stripAnsi(input: string): string {
@@ -417,7 +419,9 @@ export class PtyManager extends EventEmitter {
       tailAnsiStripped: '',
       idleTimer: null,
       runningSince: now,
+      turnArmed: false,
       notifiedForTurn: false,
+      lastNotifiedAt: 0,
     };
 
     this.sessions.set(id, live);
@@ -433,12 +437,12 @@ export class PtyManager extends EventEmitter {
       live.tailAnsiStripped = (live.tailAnsiStripped + stripped).slice(-1200);
       live.meta.lastActivityAt = Date.now();
 
+      // Only transition back to 'running' if a user-submitted turn is actively armed
+      // (prevents TUI status bar redraws / cursor repaints / resizes from spamming notifications!)
       if (live.meta.status !== 'running' && stripped.trim().length > 0) {
-        if (live.meta.status === 'idle' || live.meta.status === 'waiting') {
-          live.runningSince = Date.now();
-          live.notifiedForTurn = false;
+        if (live.meta.status === 'starting' || live.turnArmed) {
+          this.setSessionStatus(live, 'running');
         }
-        this.setSessionStatus(live, 'running');
       }
 
       this.scheduleIdleCheck(live);
@@ -472,16 +476,19 @@ export class PtyManager extends EventEmitter {
     live.idleTimer = setTimeout(() => {
       if (live.meta.status === 'exited') return;
 
+      const now = Date.now();
       const tail = live.tailAnsiStripped.slice(-450);
       const isWaitingPrompt =
         live.meta.tool !== 'shell' && WAITING_PATTERNS.some((re) => re.test(tail));
 
-      const ranLongEnough = Date.now() - live.runningSince >= 4500;
+      const ranLongEnough = now - live.runningSince >= 5000;
+      const cooledDown = now - live.lastNotifiedAt >= NOTIFY_COOLDOWN_MS;
 
       if (isWaitingPrompt) {
         this.setSessionStatus(live, 'waiting');
-        if (!live.notifiedForTurn) {
+        if (live.turnArmed && !live.notifiedForTurn && cooledDown) {
           live.notifiedForTurn = true;
+          live.lastNotifiedAt = now;
           this.emit('notification', {
             sessionId: live.meta.id,
             kind: 'waiting' as const,
@@ -491,8 +498,16 @@ export class PtyManager extends EventEmitter {
         }
       } else {
         this.setSessionStatus(live, 'idle');
-        if (ranLongEnough && live.meta.tool !== 'shell' && !live.notifiedForTurn) {
+        if (
+          live.turnArmed &&
+          ranLongEnough &&
+          live.meta.tool !== 'shell' &&
+          !live.notifiedForTurn &&
+          cooledDown
+        ) {
           live.notifiedForTurn = true;
+          live.turnArmed = false;
+          live.lastNotifiedAt = now;
           this.emit('notification', {
             sessionId: live.meta.id,
             kind: 'done' as const,
@@ -501,15 +516,20 @@ export class PtyManager extends EventEmitter {
           });
         }
       }
-    }, 2200);
+    }, 2400);
   }
 
   write(sessionId: string, data: string): void {
     const live = this.sessions.get(sessionId);
     if (!live || live.meta.status === 'exited') return;
-    if (data.includes('\r') || data.includes('\n')) {
+    const isSubmit = data.includes('\r') || data.includes('\n');
+    const isPromptReply =
+      live.meta.status === 'waiting' && data.length > 0 && !data.startsWith('\x1b');
+    if (isSubmit || isPromptReply) {
       live.runningSince = Date.now();
+      live.turnArmed = true;
       live.notifiedForTurn = false;
+      live.tailAnsiStripped = '';
     }
     live.proc.write(data);
   }

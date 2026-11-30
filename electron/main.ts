@@ -712,7 +712,9 @@ function registerIpc(): void {
   ipcMain.handle('usage:sessionContext', (_e, sessionId: string) =>
     getSessionContextUsage(sessionId, ptyManager, settingsStore)
   );
-  ipcMain.handle('usage:dailySummary', () => getDailyUsageSummary(settingsStore));
+  ipcMain.handle('usage:dailySummary', (_e, force?: boolean) =>
+    getDailyUsageSummary(settingsStore, Boolean(force))
+  );
 
   // Project File Explorer & Quick Open (Ctrl+P)
   ipcMain.handle('files:listDir', (_e, dirPath: string, rootPath?: string) =>

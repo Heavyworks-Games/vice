@@ -93,7 +93,7 @@ const api: TermDeskAPI = {
 
   // Live Context Meter & Daily Usage
   getSessionContextUsage: (sessionId) => ipcRenderer.invoke('usage:sessionContext', sessionId),
-  getDailyUsageSummary: () => ipcRenderer.invoke('usage:dailySummary'),
+  getDailyUsageSummary: (force) => ipcRenderer.invoke('usage:dailySummary', Boolean(force)),
 
   // Project File Explorer & Quick Open
   listProjectDir: (dirPath, rootPath) => ipcRenderer.invoke('files:listDir', dirPath, rootPath),

@@ -194,6 +194,13 @@ export interface ProfileDailyUsage {
   outputTokens: number;
   messagesToday: number;
   sessionsToday: number;
+  fiveHourPct?: number;
+  fiveHourResetsAt?: number;
+  sevenDayPct?: number;
+  sevenDayResetsAt?: number;
+  window5hTokens: number;
+  window5hMessages: number;
+  limitSource?: 'oauth' | 'local';
 }
 
 export interface DailyUsageSummary {
@@ -482,9 +489,9 @@ export interface TermDeskAPI {
     force?: boolean
   ) => Promise<{ ok: boolean; error?: string }>;
 
-  // Live Context Meter & Daily Usage (0 extra tokens — local JSONL)
+  // Live Context Meter & Daily / 5h Usage (0 extra LLM tokens)
   getSessionContextUsage: (sessionId: string) => Promise<SessionContextUsage>;
-  getDailyUsageSummary: () => Promise<DailyUsageSummary>;
+  getDailyUsageSummary: (force?: boolean) => Promise<DailyUsageSummary>;
 
   // Project File Explorer & Quick Open (Ctrl+P)
   listProjectDir: (dirPath: string, rootPath?: string) => Promise<ProjectFileEntry[]>;

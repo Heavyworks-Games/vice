@@ -116,6 +116,17 @@ function formatCompactTokens(n: number): string {
   return String(n);
 }
 
+function formatResetCountdown(resetsAt?: number): string {
+  if (!resetsAt) return '';
+  const diffMs = resetsAt - Date.now();
+  if (diffMs <= 60_000) return 'soon';
+  const totalMins = Math.ceil(diffMs / 60_000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
+
 interface ToastItem {
   id: string;
   sessionId: string;
@@ -535,17 +546,20 @@ export default function App() {
     };
   }, [refreshHistory, refreshSettings]);
 
-  // Daily Claude usage summary (0 extra tokens, reads local ~/.claude*.jsonl)
-  const refreshDailyUsage = useCallback(() => {
+  // Daily & 5-hour rolling Claude usage summary (0 extra LLM tokens)
+  const [usageRefreshing, setUsageRefreshing] = useState(false);
+  const refreshDailyUsage = useCallback((force = false) => {
+    setUsageRefreshing(true);
     window.termdesk
-      .getDailyUsageSummary()
+      .getDailyUsageSummary(force)
       .then(setDailyUsage)
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setUsageRefreshing(false));
   }, []);
 
   useEffect(() => {
-    const t0 = window.setTimeout(refreshDailyUsage, 1800);
-    const interval = window.setInterval(refreshDailyUsage, 60_000);
+    const t0 = window.setTimeout(() => refreshDailyUsage(false), 1800);
+    const interval = window.setInterval(() => refreshDailyUsage(false), 60_000);
     return () => {
       window.clearTimeout(t0);
       window.clearInterval(interval);
@@ -2603,50 +2617,144 @@ export default function App() {
             </div>
 
             <div className="status-bar-right">
-              {dailyUsage && dailyUsage.totalTokensToday > 0 && (
-                <div className="usage-menu-wrap" ref={usageMenuRef}>
-                  <button
-                    className={`status-chip ${usagePopoverOpen ? 'active' : ''}`}
-                    onClick={() => {
-                      refreshDailyUsage();
-                      setUsagePopoverOpen((v) => !v);
-                    }}
-                    title="Today's local Claude usage across accounts (0 extra tokens)"
-                  >
-                    <Activity size={11} />
-                    <span>Today: {formatCompactTokens(dailyUsage.totalTokensToday)}</span>
-                  </button>
-                  {usagePopoverOpen && (
-                    <div className="dropdown-menu usage-popover">
-                      <div className="dropdown-header">
-                        Today's Local Usage ({dailyUsage.totalMessagesToday} msgs)
-                      </div>
-                      <div className="usage-popover-body">
-                        {dailyUsage.profiles.map((p) => (
-                          <div key={p.profileId} className="usage-profile-row">
-                            <div className="usage-profile-left">
-                              <span className="color-dot" style={{ background: p.color }} />
-                              <span>{p.profileName}</span>
-                            </div>
-                            <div className="usage-profile-right">
-                              <span>
-                                {formatCompactTokens(
-                                  p.inputTokens + p.cacheReadTokens + p.outputTokens
-                                )}{' '}
-                                tok
-                              </span>
-                              <span className="usage-muted">· {p.messagesToday}m</span>
-                            </div>
+              {dailyUsage && (() => {
+                const activeUsage =
+                  dailyUsage.profiles.find((p) => p.profileId === activeProfile.id) ||
+                  dailyUsage.profiles[0];
+                const hasOAuthPct = typeof activeUsage?.fiveHourPct === 'number';
+                const pct = activeUsage?.fiveHourPct ?? 0;
+                const resetStr = formatResetCountdown(activeUsage?.fiveHourResetsAt);
+                const levelCls = hasOAuthPct
+                  ? pct >= 90
+                    ? 'critical'
+                    : pct >= 70
+                      ? 'warning'
+                      : ''
+                  : '';
+
+                return (
+                  <div className="usage-menu-wrap" ref={usageMenuRef}>
+                    <button
+                      className={`status-chip ${usagePopoverOpen ? 'active' : ''} ${levelCls}`}
+                      onClick={() => {
+                        refreshDailyUsage(true);
+                        setUsagePopoverOpen((v) => !v);
+                      }}
+                      title="5-hour rolling limit & daily Claude usage across accounts (click for breakdown)"
+                    >
+                      {hasOAuthPct ? (
+                        <>
+                          <span className="status-5h-bar">
+                            <span
+                              className="status-5h-fill"
+                              style={{ width: `${Math.min(100, pct)}%` }}
+                            />
+                          </span>
+                          <span>5h: {pct}%</span>
+                          {resetStr && <span className="usage-muted">· {resetStr}</span>}
+                        </>
+                      ) : activeUsage && activeUsage.window5hTokens > 0 ? (
+                        <>
+                          <Activity size={11} />
+                          <span>5h: {formatCompactTokens(activeUsage.window5hTokens)}</span>
+                          {resetStr && <span className="usage-muted">· ~{resetStr}</span>}
+                        </>
+                      ) : (
+                        <>
+                          <Activity size={11} />
+                          <span>Today: {formatCompactTokens(dailyUsage.totalTokensToday)}</span>
+                        </>
+                      )}
+                    </button>
+
+                    {usagePopoverOpen && (
+                      <div className="dropdown-menu usage-popover">
+                        <div className="usage-popover-head">
+                          <span className="dropdown-header" style={{ padding: 0 }}>
+                            5h Limits &amp; Daily Usage
+                          </span>
+                          <button
+                            className="icon-btn sm"
+                            title="Refresh usage now"
+                            disabled={usageRefreshing}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              refreshDailyUsage(true);
+                            }}
+                          >
+                            <RefreshCw size={11} className={usageRefreshing ? 'spin' : ''} />
+                          </button>
+                        </div>
+
+                        <div className="usage-popover-body">
+                          {dailyUsage.profiles.map((p) => {
+                            const pHasPct = typeof p.fiveHourPct === 'number';
+                            const pPct = p.fiveHourPct ?? 0;
+                            const pReset = formatResetCountdown(p.fiveHourResetsAt);
+                            const pBarCls =
+                              pPct >= 90 ? 'critical' : pPct >= 70 ? 'warn' : '';
+                            const pTodayTok =
+                              p.inputTokens + p.cacheReadTokens + p.outputTokens;
+                            return (
+                              <div key={p.profileId} className="usage-profile-card">
+                                <div className="usage-profile-row">
+                                  <div className="usage-profile-left">
+                                    <span className="color-dot" style={{ background: p.color }} />
+                                    <span style={{ fontWeight: 600 }}>{p.profileName}</span>
+                                  </div>
+                                  <div className="usage-profile-right">
+                                    <span className="usage-muted">
+                                      Today {formatCompactTokens(pTodayTok)} · {p.messagesToday}m
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {pHasPct ? (
+                                  <div className="usage-limit-block">
+                                    <div className="usage-limit-line">
+                                      <span>5-hour limit</span>
+                                      <span className={`usage-limit-val ${pBarCls}`}>
+                                        {pPct}%
+                                        {pReset ? ` · resets ${pReset}` : ''}
+                                      </span>
+                                    </div>
+                                    <div className="usage-limit-track">
+                                      <div
+                                        className={`usage-limit-fill ${pBarCls}`}
+                                        style={{ width: `${Math.min(100, pPct)}%` }}
+                                      />
+                                    </div>
+                                    {typeof p.sevenDayPct === 'number' && (
+                                      <div className="usage-limit-sub">
+                                        <span>7-day limit</span>
+                                        <span>{p.sevenDayPct}%</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="usage-limit-sub">
+                                    <span>5h window</span>
+                                    <span>
+                                      {p.window5hTokens > 0
+                                        ? `${formatCompactTokens(p.window5hTokens)} tok (${p.window5hMessages}m)${
+                                            pReset ? ` · ~${pReset}` : ''
+                                          }`
+                                        : 'Idle in last 5h'}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                          <div className="usage-foot-note">
+                            0 extra LLM tokens · live 5h quota + local logs
                           </div>
-                        ))}
-                        <div className="usage-foot-note">
-                          Parsed from local session logs · 0 API calls
                         </div>
                       </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })()}
               <button
                 className={`status-chip ${broadcastOpen ? 'active' : ''}`}
                 onClick={() => {

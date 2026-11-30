@@ -1402,7 +1402,7 @@ export class RemoteBridge extends EventEmitter {
       case 'getSessionContextUsage':
         return getSessionContextUsage(String(args[0] || ''), this.ptyManager, this.settingsStore);
       case 'getDailyUsageSummary':
-        return getDailyUsageSummary(this.settingsStore);
+        return getDailyUsageSummary(this.settingsStore, Boolean(args[0]));
       case 'listProjectDir':
         return listProjectDir(
           String(args[0] || ''),

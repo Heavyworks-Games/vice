@@ -257,28 +257,146 @@ export function getSessionContextUsage(
   }
 }
 
+interface OAuthUsageResult {
+  fiveHourPct?: number;
+  fiveHourResetsAt?: number;
+  sevenDayPct?: number;
+  sevenDayResetsAt?: number;
+}
+
+const oauthCache = new Map<string, { data: OAuthUsageResult | null; fetchedAt: number }>();
+const OAUTH_CACHE_TTL_MS = 90_000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+
+function readOAuthAccessToken(configDir: string): string | null {
+  const candidates = [
+    path.join(configDir, '.credentials.json'),
+    path.join(configDir, 'credentials.json'),
+  ];
+  for (const file of candidates) {
+    const parsed = readJsonSafe(file);
+    if (!parsed) continue;
+    const oauth = parsed.claudeAiOauth as Record<string, unknown> | undefined;
+    const token =
+      (oauth && typeof oauth.accessToken === 'string' && oauth.accessToken) ||
+      (typeof parsed.accessToken === 'string' && parsed.accessToken) ||
+      '';
+    if (token && token.length > 20) {
+      return token;
+    }
+  }
+  return null;
+}
+
+async function fetchOAuthUsage(
+  configDir: string,
+  force = false
+): Promise<OAuthUsageResult | null> {
+  const key = configDir.toLowerCase();
+  const cached = oauthCache.get(key);
+  const ttl = force ? 15_000 : OAUTH_CACHE_TTL_MS;
+  if (cached && Date.now() - cached.fetchedAt < ttl) {
+    return cached.data;
+  }
+
+  const token = readOAuthAccessToken(configDir);
+  if (!token) {
+    oauthCache.set(key, { data: null, fetchedAt: Date.now() });
+    return null;
+  }
+
+  try {
+    const resp = await fetch('https://api.anthropic.com/api/oauth/usage', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'anthropic-beta': 'oauth-2025-04-20',
+        Accept: 'application/json',
+        'User-Agent': 'claude-code/2.0',
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!resp.ok) {
+      // Keep previous good value briefly if rate-limited (429), else cache null
+      const fallback = resp.status === 429 && cached?.data ? cached.data : null;
+      oauthCache.set(key, { data: fallback, fetchedAt: Date.now() });
+      return fallback;
+    }
+    const json = (await resp.json()) as Record<string, unknown>;
+    const five = json.five_hour as Record<string, unknown> | undefined;
+    const seven = json.seven_day as Record<string, unknown> | undefined;
+
+    const parsePct = (v: unknown): number | undefined => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return undefined;
+      return Math.max(0, Math.min(100, Math.round(n)));
+    };
+    const parseIso = (v: unknown): number | undefined => {
+      if (typeof v !== 'string' || !v) return undefined;
+      const t = Date.parse(v);
+      return Number.isFinite(t) ? t : undefined;
+    };
+
+    const result: OAuthUsageResult = {
+      fiveHourPct: parsePct(five?.utilization),
+      fiveHourResetsAt: parseIso(five?.resets_at),
+      sevenDayPct: parsePct(seven?.utilization),
+      sevenDayResetsAt: parseIso(seven?.resets_at),
+    };
+
+    if (result.fiveHourPct === undefined && result.sevenDayPct === undefined) {
+      oauthCache.set(key, { data: null, fetchedAt: Date.now() });
+      return null;
+    }
+    oauthCache.set(key, { data: result, fetchedAt: Date.now() });
+    return result;
+  } catch {
+    const fallback = cached?.data || null;
+    oauthCache.set(key, { data: fallback, fetchedAt: Date.now() });
+    return fallback;
+  }
+}
+
 let cachedDaily: DailyUsageSummary | null = null;
 let cachedDailyAt = 0;
 
-export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSummary {
-  if (cachedDaily && Date.now() - cachedDailyAt < 15_000) {
+export async function getDailyUsageSummary(
+  settingsStore: SettingsStore,
+  force = false
+): Promise<DailyUsageSummary> {
+  if (!force && cachedDaily && Date.now() - cachedDailyAt < 15_000) {
     return cachedDaily;
   }
 
-  const now = new Date();
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const window5hCutoff = nowMs - FIVE_HOURS_MS;
+  const scanCutoff = Math.min(startOfDay, window5hCutoff);
   const profiles = settingsStore.get().profiles;
-  const profileStats: ProfileDailyUsage[] = [];
 
+  // Fetch official 0-token OAuth 5h/7d utilization for all profiles in parallel
+  const oauthResults = await Promise.all(
+    profiles.map((p) => fetchOAuthUsage(p.configDir, force).catch(() => null))
+  );
+
+  const profileStats: ProfileDailyUsage[] = [];
   let totalTokensToday = 0;
   let totalMessagesToday = 0;
 
-  for (const prof of profiles) {
+  for (let idx = 0; idx < profiles.length; idx++) {
+    const prof = profiles[idx];
+    const oauthUsage = oauthResults[idx];
+
     let inputTokens = 0;
     let cacheReadTokens = 0;
     let outputTokens = 0;
     let messagesToday = 0;
     let sessionsToday = 0;
+
+    let window5hTokens = 0;
+    let window5hMessages = 0;
+    let earliest5hTs = 0;
 
     const projRoot = path.join(prof.configDir, 'projects');
     if (fs.existsSync(projRoot)) {
@@ -301,7 +419,7 @@ export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSu
             } catch {
               continue;
             }
-            if (st.mtimeMs < startOfDay) continue;
+            if (st.mtimeMs < scanCutoff) continue;
 
             let countedSession = false;
             try {
@@ -315,7 +433,7 @@ export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSu
                   continue;
                 }
                 const ts = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : st.mtimeMs;
-                if (Number.isFinite(ts) && ts < startOfDay) continue;
+                if (!Number.isFinite(ts) || ts < scanCutoff) continue;
 
                 const msg = obj.message as Record<string, unknown> | undefined;
                 const usage = msg?.usage as Record<string, unknown> | undefined;
@@ -325,15 +443,26 @@ export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSu
                 const cRead = Number(usage.cache_read_input_tokens) || 0;
                 const cCreate = Number(usage.cache_creation_input_tokens) || 0;
                 const out = Number(usage.output_tokens) || 0;
-                if (inp + cRead + cCreate + out === 0) continue;
+                const sumTok = inp + cRead + cCreate + out;
+                if (sumTok === 0) continue;
 
-                inputTokens += inp + cCreate;
-                cacheReadTokens += cRead;
-                outputTokens += out;
-                messagesToday += 1;
-                if (!countedSession) {
-                  sessionsToday += 1;
-                  countedSession = true;
+                if (ts >= startOfDay) {
+                  inputTokens += inp + cCreate;
+                  cacheReadTokens += cRead;
+                  outputTokens += out;
+                  messagesToday += 1;
+                  if (!countedSession) {
+                    sessionsToday += 1;
+                    countedSession = true;
+                  }
+                }
+
+                if (ts >= window5hCutoff) {
+                  window5hTokens += sumTok;
+                  window5hMessages += 1;
+                  if (earliest5hTs === 0 || ts < earliest5hTs) {
+                    earliest5hTs = ts;
+                  }
                 }
               }
             } catch {
@@ -346,8 +475,15 @@ export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSu
       }
     }
 
+    // Approximate local 5h block reset: earliest activity in window rounded down to the hour + 5h
+    const localFiveHourResetsAt =
+      earliest5hTs > 0
+        ? Math.floor(earliest5hTs / 3_600_000) * 3_600_000 + FIVE_HOURS_MS
+        : undefined;
+
     totalTokensToday += inputTokens + cacheReadTokens + outputTokens;
     totalMessagesToday += messagesToday;
+
     profileStats.push({
       profileId: prof.id,
       profileName: prof.name,
@@ -357,6 +493,13 @@ export function getDailyUsageSummary(settingsStore: SettingsStore): DailyUsageSu
       outputTokens,
       messagesToday,
       sessionsToday,
+      fiveHourPct: oauthUsage?.fiveHourPct,
+      fiveHourResetsAt: oauthUsage?.fiveHourResetsAt || localFiveHourResetsAt,
+      sevenDayPct: oauthUsage?.sevenDayPct,
+      sevenDayResetsAt: oauthUsage?.sevenDayResetsAt,
+      window5hTokens,
+      window5hMessages,
+      limitSource: oauthUsage?.fiveHourPct !== undefined ? 'oauth' : 'local',
     });
   }
 

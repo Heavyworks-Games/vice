@@ -293,7 +293,7 @@ export function installRemoteBrowserTransport(): void {
     gitRemoveWorktree: () => Promise.resolve({ ok: false, error: 'PC only' }),
 
     getSessionContextUsage: (sessionId) => callRpc('getSessionContextUsage', sessionId),
-    getDailyUsageSummary: () => callRpc('getDailyUsageSummary'),
+    getDailyUsageSummary: (force) => callRpc('getDailyUsageSummary', Boolean(force)),
 
     listProjectDir: (dirPath, rootPath) => callRpc('listProjectDir', dirPath, rootPath),
     searchProjectFiles: (rootPath, query) => callRpc('searchProjectFiles', rootPath, query),
