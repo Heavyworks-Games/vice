@@ -6,6 +6,9 @@
     },
     {
       "repo": "https://github.com/OxygenButBeta/vice-agent-tools"
+    },
+    {
+      "repo": "https://github.com/TaskStudios/vice-steam-core"
     }
   ]
 }
