@@ -62,6 +62,8 @@ export interface WorkspaceFolder {
   claudeCount: number;
   agyCount: number;
   codexCount?: number;
+  /** The folder no longer exists on disk (moved/deleted project, stale pin). */
+  missing?: boolean;
 }
 
 export interface GitFolderStatus {
@@ -107,6 +109,8 @@ export interface TerminalSession {
 }
 
 export interface CreateSessionRequest {
+  /** New sessions only: fail with "Folder not found" instead of falling back to the home folder. */
+  strictCwd?: boolean;
   tool: ToolKind;
   cwd: string;
   title?: string;

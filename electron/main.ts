@@ -824,6 +824,13 @@ function registerIpc(): void {
     // scanAllHistory may be sync or async depending on the history backend
     const result = (await scanAllHistory(settingsStore.get())) as HistoryScanResult;
     captureHistoryRoots(result);
+    for (const f of result.folders || []) {
+      try {
+        f.missing = !fs.statSync(f.path).isDirectory();
+      } catch {
+        f.missing = true;
+      }
+    }
     return result;
   });
   ipcMain.handle(

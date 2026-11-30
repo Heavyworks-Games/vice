@@ -338,7 +338,7 @@ function StartPage({
   const launchCwd = selectedFolder || '';
 
   const recentProjects = useMemo(() => {
-    const sorted = [...folders].sort((a, b) => {
+    const sorted = folders.filter((f) => !f.missing).sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       return (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
     });
@@ -1588,18 +1588,30 @@ export default function App() {
         const focused = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
         cwd = focused?.cwd || '';
       }
-      await createAndShowSession(
-        {
-          tool: opts.tool,
-          cwd,
-          profileId: opts.tool === 'claude' ? opts.profileId || activeProfile.id : undefined,
-          extraArgs: opts.extraArgs,
-          continueLatest: opts.continueLatest,
-        },
-        { inNewPane: opts.inNewPane, targetLeafId: opts.targetLeafId }
-      );
+      try {
+        await createAndShowSession(
+          {
+            tool: opts.tool,
+            cwd,
+            strictCwd: true,
+            profileId: opts.tool === 'claude' ? opts.profileId || activeProfile.id : undefined,
+            extraArgs: opts.extraArgs,
+            continueLatest: opts.continueLatest,
+          },
+          { inNewPane: opts.inNewPane, targetLeafId: opts.targetLeafId }
+        );
+      } catch (err) {
+        const msg = String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+        pushToast(
+          /Folder not found/i.test(msg) ? 'Folder not found' : 'Could not start session',
+          /Folder not found/i.test(msg)
+            ? `${cwd} — it was moved or deleted. Unpin it or pick another folder.`
+            : msg,
+          7000
+        );
+      }
     },
-    [activeProfile.id, createAndShowSession]
+    [activeProfile.id, createAndShowSession, pushToast]
   );
 
   // Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell": main queues the request; we pull it

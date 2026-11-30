@@ -1475,14 +1475,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={folder.path}
                   className={`folder-row sb-folder-row ${isSelected ? 'selected' : ''} ${
                     waitingSess ? 'attention' : ''
-                  }`}
+                  } ${folder.missing ? 'missing' : ''}`}
                   role="button"
                   tabIndex={0}
                   onClick={pick}
                   onKeyDown={(e) => {
                     if (e.target === e.currentTarget && e.key === 'Enter') pick();
                   }}
-                  title={folder.path}
+                  title={folder.missing ? `${folder.path}\nFolder not found (moved or deleted)` : folder.path}
                 >
                   <span className="sb-folder-tile">
                     {isSelected ? <FolderOpen size={13} /> : <Folder size={13} />}
@@ -1500,6 +1500,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <div className="folder-row-name">
                       {folder.pinned && <Pin size={10} color="var(--accent-primary)" />}
                       <span>{folder.name}</span>
+                      {folder.missing && <span className="sb-missing-tag">not found</span>}
                       {liveInFolder.length > 1 && (
                         <span className="sb-live-count">{liveInFolder.length} live</span>
                       )}

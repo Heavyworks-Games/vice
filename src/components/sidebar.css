@@ -873,3 +873,24 @@
     opacity: 0 !important;
   }
 }
+
+/* Folders that no longer exist on disk (stale pins, moved/deleted projects) */
+.sb-folder-row.missing .folder-row-name > span:not(.sb-missing-tag),
+.sb-folder-row.missing .folder-row-meta,
+.sb-folder-row.missing .sb-folder-tile {
+  opacity: 0.5;
+}
+.sb-folder-row.missing .folder-row-name > span:first-of-type {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+.sb-missing-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 560;
+  line-height: 15px;
+  color: var(--accent-danger);
+  background: color-mix(in srgb, var(--accent-danger) 12%, transparent);
+}

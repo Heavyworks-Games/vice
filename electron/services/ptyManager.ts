@@ -642,7 +642,13 @@ export class PtyManager extends EventEmitter {
 
   createSession(req: CreateSessionRequest, existingId?: string): TerminalSession {
     const id = existingId || crypto.randomUUID();
-    const cwd = req.cwd && fs.existsSync(req.cwd) ? normalizeWinPath(req.cwd) : os.homedir();
+    const requestedExists = Boolean(req.cwd) && fs.existsSync(req.cwd as string);
+    if (req.strictCwd && req.cwd && !requestedExists && !req.resumeId && !existingId) {
+      // New session in a folder that no longer exists (moved/deleted project, stale pin):
+      // fail loudly instead of quietly starting in the home directory.
+      throw new Error(`Folder not found: ${req.cwd}`);
+    }
+    const cwd = requestedExists ? normalizeWinPath(req.cwd as string) : os.homedir();
     const { spawn, env, profileMeta } = this.buildSpawnSpec({ ...req, cwd });
 
     const cols = Math.max(40, req.cols || 120);
