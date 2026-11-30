@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   Columns2,
   FileSearch,
@@ -12,29 +13,34 @@ import {
   History,
   KeyRound,
   Layers,
+  ListFilter,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   Pin,
   PinOff,
   RefreshCw,
   RotateCcw,
   Search,
+  SearchX,
   SlidersHorizontal,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   ClaudeProfile,
   FullTextSearchHit,
   GitFolderStatus,
   HistoryItem,
+  SessionStatus,
   TerminalSession,
   ToolKind,
   TrashedChatEntry,
   WorkspaceFolder,
 } from '../shared/types';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
+import './sidebar.css';
+import { resolveChatTitle as resolveTitle } from '../shared/chatTitle';
 
 interface SidebarProps {
   width: number;
@@ -81,6 +87,57 @@ interface SidebarProps {
 }
 
 type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
+type ToolFilter = 'all' | 'claude' | 'agy' | 'codex';
+type RecencyBucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'earlier';
+
+const PRIMARY_TOOL_KEY = 'vice.sidebar.primaryTool';
+const HISTORY_PAGE = 150;
+const SKELETON_WIDTHS = [78, 62, 86, 54, 70, 82, 58];
+
+const TOOL_META: Record<
+  ToolKind,
+  { label: string; Icon: React.FC<{ size?: number; className?: string }>; cls: string; color: string }
+> = {
+  claude: { label: 'Claude', Icon: ClaudeIcon, cls: 'tool-svg-claude', color: 'var(--accent-claude)' },
+  agy: { label: 'AGY', Icon: AgyIcon, cls: 'tool-svg-agy', color: 'var(--accent-agy)' },
+  codex: { label: 'Codex', Icon: CodexIcon, cls: 'tool-svg-codex', color: 'var(--accent-codex)' },
+  shell: { label: 'Shell', Icon: ShellIcon, cls: 'tool-svg-shell', color: 'var(--accent-shell)' },
+};
+const LAUNCH_TOOLS: ToolKind[] = ['claude', 'agy', 'codex', 'shell'];
+
+const BUCKET_LABEL: Record<RecencyBucket, string> = {
+  pinned: 'Pinned',
+  today: 'Today',
+  yesterday: 'Yesterday',
+  week: 'This week',
+  earlier: 'Earlier',
+};
+
+const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
+  starting: 'Starting',
+  running: 'Working',
+  waiting: 'Needs input',
+  idle: 'Idle',
+  exited: 'Exited',
+};
+
+function readPrimaryTool(): ToolKind {
+  try {
+    const v = window.localStorage.getItem(PRIMARY_TOOL_KEY);
+    if (v === 'claude' || v === 'agy' || v === 'codex' || v === 'shell') return v;
+  } catch {
+    /* storage unavailable */
+  }
+  return 'claude';
+}
+
+function writePrimaryTool(tool: ToolKind) {
+  try {
+    window.localStorage.setItem(PRIMARY_TOOL_KEY, tool);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function parseShellArgs(input: string): string[] {
   const args: string[] = [];
@@ -141,6 +198,39 @@ function formatParentPath(fullPath: string): string {
   return parts.slice(Math.max(0, parts.length - 3), parts.length - 1).join(' / ');
 }
 
+function baseName(p: string): string {
+  if (!p) return '';
+  const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+function recencyBucket(ts: number, now: number): RecencyBucket {
+  const d = new Date(now);
+  const startToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  if (ts >= startToday) return 'today';
+  if (ts >= startToday - 86_400_000) return 'yesterday';
+  if (ts >= startToday - 6 * 86_400_000) return 'week';
+  return 'earlier';
+}
+
+function toolColor(tool: ToolKind): string {
+  return TOOL_META[tool]?.color || 'var(--text-muted)';
+}
+
+const EmptyState: React.FC<{
+  icon: React.ReactNode;
+  title: string;
+  hint?: React.ReactNode;
+  children?: React.ReactNode;
+}> = ({ icon, title, hint, children }) => (
+  <div className="sidebar-empty-state sb-empty">
+    <span className="sb-empty-icon">{icon}</span>
+    <div className="sb-empty-title">{title}</div>
+    {hint && <div className="sb-empty-hint">{hint}</div>}
+    {children && <div className="sb-empty-actions">{children}</div>}
+  </div>
+);
+
 export const Sidebar: React.FC<SidebarProps> = ({
   width,
   folders,
@@ -182,16 +272,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [fullTextSearching, setFullTextSearching] = useState(false);
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE);
 
   // 2-click inline confirmations for permanent deletion
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
-  const [toolFilter, setToolFilter] = useState<'all' | 'claude' | 'agy' | 'codex'>('all');
+  const [toolFilter, setToolFilter] = useState<ToolFilter>('all');
   const [showAllFoldersHistory, setShowAllFoldersHistory] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [claudeMenuOpen, setClaudeMenuOpen] = useState(false);
-  const claudeMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [primaryTool, setPrimaryTool] = useState<ToolKind>(readPrimaryTool);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const newMenuRef = useRef<HTMLDivElement | null>(null);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const [historyAcctMenu, setHistoryAcctMenu] = useState<{
     item: HistoryItem;
     x: number;
@@ -206,24 +301,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [codexMode, setCodexMode] = useState('');
   const [customArgs, setCustomArgs] = useState('');
 
+  // Skeletons cover the gap before/while the first history scan lands
+  const [bootPending, setBootPending] = useState(true);
+  const prevScanningRef = useRef(isScanning);
+
   useEffect(() => {
     const t = setInterval(() => setNowTick(Date.now()), 30_000);
     return () => clearInterval(t);
   }, []);
 
   useEffect(() => {
-    if (!claudeMenuOpen && !historyAcctMenu) return;
+    if (prevScanningRef.current && !isScanning) setBootPending(false);
+    prevScanningRef.current = isScanning;
+  }, [isScanning]);
+
+  useEffect(() => {
+    if (!bootPending) return;
+    if (historyItems.length > 0) {
+      setBootPending(false);
+      return;
+    }
+    const t = window.setTimeout(() => setBootPending(false), 2500);
+    return () => window.clearTimeout(t);
+  }, [bootPending, historyItems.length]);
+
+  useEffect(() => {
+    if (!newMenuOpen && !filterMenuOpen && !historyAcctMenu) return;
     const onDown = (e: MouseEvent) => {
-      if (claudeMenuRef.current && !claudeMenuRef.current.contains(e.target as Node)) {
-        setClaudeMenuOpen(false);
-      }
-      if (historyAcctMenuRef.current && !historyAcctMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (newMenuRef.current && !newMenuRef.current.contains(target)) setNewMenuOpen(false);
+      if (filterMenuRef.current && !filterMenuRef.current.contains(target)) setFilterMenuOpen(false);
+      if (historyAcctMenuRef.current && !historyAcctMenuRef.current.contains(target)) {
         setHistoryAcctMenu(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setClaudeMenuOpen(false);
+        setNewMenuOpen(false);
+        setFilterMenuOpen(false);
         setHistoryAcctMenu(null);
       }
     };
@@ -233,9 +348,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [claudeMenuOpen, historyAcctMenu]);
+  }, [newMenuOpen, filterMenuOpen, historyAcctMenu]);
 
   const showingAllFolders = selectedFolder === null || showAllFoldersHistory;
+
+  useEffect(() => {
+    setHistoryLimit(HISTORY_PAGE);
+  }, [historyQuery, toolFilter, selectedFolder, showAllFoldersHistory]);
 
   useEffect(() => {
     if (!fullTextMode || historyQuery.trim().length < 2) {
@@ -296,14 +415,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     [folders, selectedFolder]
   );
 
-  const getAlias = (item: HistoryItem) => chatAliases[`${item.tool}:${item.id}`] || '';
+  const getAlias = (item: { tool: string; id: string }) => chatAliases[`${item.tool}:${item.id}`] || '';
+
+  // Items in the current folder scope, before tool/text filters (drives filter-menu counts)
+  const scopedHistory = useMemo(() => {
+    if (showingAllFolders || !selectedFolder) return historyItems;
+    const sel = selectedFolder.toLowerCase();
+    return historyItems.filter((item) => item.cwd.toLowerCase() === sel);
+  }, [historyItems, showingAllFolders, selectedFolder]);
 
   const filteredHistory = useMemo(() => {
     const q = historyQuery.trim().toLowerCase();
-    const list = historyItems.filter((item) => {
-      if (!showingAllFolders && selectedFolder) {
-        if (item.cwd.toLowerCase() !== selectedFolder.toLowerCase()) return false;
-      }
+    const list = scopedHistory.filter((item) => {
       if (toolFilter !== 'all' && item.tool !== toolFilter) return false;
       if (q) {
         const alias = chatAliases[`${item.tool}:${item.id}`] || '';
@@ -320,17 +443,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (aPin !== bPin) return aPin ? -1 : 1;
       return b.updatedAt - a.updatedAt;
     });
-  }, [historyItems, chatAliases, pinnedChatSet, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
+  }, [scopedHistory, chatAliases, pinnedChatSet, toolFilter, historyQuery]);
 
-  const startRenameChat = (item: HistoryItem) => {
+  const groupedHistory = useMemo(() => {
+    const groups: { key: RecencyBucket; items: HistoryItem[] }[] = [];
+    for (const item of filteredHistory.slice(0, historyLimit)) {
+      const key: RecencyBucket = pinnedChatSet.has(`${item.tool}:${item.id}`)
+        ? 'pinned'
+        : recencyBucket(item.updatedAt, nowTick);
+      const last = groups[groups.length - 1];
+      if (last && last.key === key) last.items.push(item);
+      else groups.push({ key, items: [item] });
+    }
+    return groups;
+  }, [filteredHistory, historyLimit, pinnedChatSet, nowTick]);
+
+  const startRenameChat = (item: HistoryItem, shownTitle: string) => {
     const key = `${item.tool}:${item.id}`;
     setRenamingKey(key);
-    setRenameDraft(chatAliases[key] || item.title);
+    setRenameDraft(chatAliases[key] || shownTitle);
   };
 
-  const commitRenameChat = (item: HistoryItem) => {
+  const commitRenameChat = (item: HistoryItem, shownTitle: string) => {
     const clean = renameDraft.trim();
-    onSetChatAlias(item, clean === item.title ? '' : clean);
+    const hadAlias = Boolean(getAlias(item));
+    const unchangedDerived = !hadAlias && clean === shownTitle;
+    onSetChatAlias(item, clean === item.title || unchangedDerived ? '' : clean);
     setRenamingKey(null);
   };
 
@@ -351,6 +489,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return { claude, agy, codex };
   }, [historyItems]);
 
+  const scopedCounts = useMemo(() => {
+    const c = { all: scopedHistory.length, claude: 0, agy: 0, codex: 0 };
+    for (const item of scopedHistory) c[item.tool]++;
+    return c;
+  }, [scopedHistory]);
+
   const buildExtraArgs = (tool: ToolKind): string[] => {
     const args: string[] = [];
     if (tool === 'claude') {
@@ -368,6 +512,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return args;
   };
 
+  const flagSummary = (tool: ToolKind): string => {
+    if (tool === 'shell') return '';
+    return buildExtraArgs(tool).join(' ');
+  };
+
+  const activeFlagCount = [claudePermMode, claudeEffort, agyMode, codexMode, customArgs.trim()].filter(
+    Boolean
+  ).length;
+
+  const resetFlags = () => {
+    setClaudePermMode('');
+    setClaudeEffort('');
+    setAgyMode('');
+    setCodexMode('');
+    setCustomArgs('');
+  };
+
   const gitDirtyCount =
     (selectedFolderGit?.staged || 0) +
     (selectedFolderGit?.modified || 0) +
@@ -375,23 +536,376 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const waitingCount = sessions.filter((s) => s.status === 'waiting').length;
   const launchCwd = selectedFolder || '';
+  const folderLabel = selectedFolder ? selectedFolderObj?.name || baseName(selectedFolder) : 'Any folder';
   const showAnyInFolderList =
     !folderQuery.trim() || 'any all folders'.includes(folderQuery.trim().toLowerCase());
   const isDeepSearchActive = fullTextMode && historyQuery.trim().length >= 2;
+  const scopeWidened = Boolean(selectedFolder) && showAllFoldersHistory;
+  const filterActive = toolFilter !== 'all' || scopeWidened;
+  const showSkeleton =
+    activeView === 'history' &&
+    !isDeepSearchActive &&
+    historyItems.length === 0 &&
+    (isScanning || bootPending);
+
+  const launchTool = (
+    tool: ToolKind,
+    opts: { profileId?: string; inNewPane?: boolean; continueLatest?: boolean } = {}
+  ) => {
+    setNewMenuOpen(false);
+    setPrimaryTool(tool);
+    writePrimaryTool(tool);
+    onLaunchNew({
+      tool,
+      cwd: launchCwd,
+      extraArgs: tool === 'shell' ? undefined : buildExtraArgs(tool),
+      ...opts,
+    });
+  };
+
+  const primaryMeta = TOOL_META[primaryTool];
+  const PrimaryIcon = primaryMeta.Icon;
+  const primarySummary = flagSummary(primaryTool);
+  const primaryTitle = [
+    `New ${primaryTool === 'shell' ? 'PowerShell terminal' : `${primaryMeta.label} session`}${
+      primaryTool === 'claude' ? ` (${activeProfile.name})` : ''
+    }`,
+    `in ${selectedFolder || 'default folder'}`,
+    primarySummary ? `Flags: ${primarySummary}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const clearHistoryFilters = () => {
+    setHistoryQuery('');
+    setToolFilter('all');
+    setShowAllFoldersHistory(false);
+  };
+
+  // ---------------------------------------------------------------- row renderers
+
+  const renderHistoryRow = (item: HistoryItem) => {
+    const chatKey = `${item.tool}:${item.id}`;
+    const alias = getAlias(item);
+    const shown = resolveTitle(item.title, item.cwd, alias, item.preview);
+    const isPinned = pinnedChatSet.has(chatKey);
+    const isRenaming = renamingKey === chatKey;
+    const folderName = item.cwd ? baseName(item.cwd) : '';
+    const tooltip = `${
+      alias || shown.derived ? `${shown.text}\nOriginal: ${item.title}` : item.title
+    }${item.preview && item.preview !== shown.text ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}`;
+
+    return (
+      <div
+        key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
+        className={`hist-row ${isPinned ? 'pinned' : ''}`}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (!isRenaming) onResumeHistory(item);
+        }}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && e.key === 'Enter' && !isRenaming) {
+            e.preventDefault();
+            onResumeHistory(item);
+          }
+        }}
+        onContextMenu={(e) => {
+          if (item.tool === 'claude' && profiles.length > 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            openHistoryAccountPicker(item, e.clientX, e.clientY);
+          }
+        }}
+        title={tooltip}
+      >
+        <div className="hist-row-top">
+          <ToolLogo tool={item.tool} size={12} />
+          {isPinned && <Pin size={10} color="var(--accent-primary)" style={{ flexShrink: 0 }} />}
+          {isRenaming ? (
+            <input
+              className="hist-rename-input"
+              autoFocus
+              value={renameDraft}
+              placeholder="Custom chat alias (empty = reset)"
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={() => commitRenameChat(item, shown.text)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRenameChat(item, shown.text);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setRenamingKey(null);
+                }
+              }}
+            />
+          ) : (
+            <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
+          )}
+          <span className="hist-row-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
+        </div>
+
+        <div className="hist-row-bottom">
+          <div className="hist-row-meta">
+            {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
+              <button
+                type="button"
+                className="inline-acct-btn"
+                title="Switch Claude account to resume with"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openHistoryAccountPicker(item, r.left, r.bottom + 4);
+                }}
+              >
+                <span className="color-dot" style={{ background: item.profileColor || '#d49a6a' }} />
+                {item.profileName}
+              </button>
+            )}
+            {showingAllFolders && folderName && folderName !== shown.text && (
+              <span className="meta-folder">{folderName}</span>
+            )}
+            {item.gitBranch && (
+              <span className="meta-branch">
+                <GitBranch size={10} /> {item.gitBranch}
+              </span>
+            )}
+            {item.messageCount ? <span>{item.messageCount}m</span> : null}
+          </div>
+
+          <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              className={`mini-action-btn ${isPinned ? 'active' : ''}`}
+              title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+              onClick={() => onTogglePinChat(item)}
+            >
+              {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
+            </button>
+            <button
+              className="mini-action-btn"
+              title={alias ? 'Edit / Clear custom alias' : 'Rename / Set alias'}
+              onClick={() => startRenameChat(item, shown.text)}
+            >
+              <Pencil size={11} />
+            </button>
+            <button
+              className="mini-action-btn"
+              title="Open in split pane"
+              onClick={() => onResumeHistory(item, { inNewPane: true })}
+            >
+              <Columns2 size={11} />
+            </button>
+            {item.tool === 'claude' && profiles.length > 1 && (
+              <button
+                className="mini-action-btn"
+                title="Resume with another Claude account"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
+                }}
+              >
+                <KeyRound size={11} />
+              </button>
+            )}
+            {item.tool === 'claude' && (
+              <button
+                className="mini-action-btn"
+                title="Fork session"
+                onClick={() => onResumeHistory(item, { fork: true })}
+              >
+                <GitFork size={11} />
+              </button>
+            )}
+            <button
+              className="mini-action-btn danger"
+              title="Move to Trash (auto-deletes after 14 days)"
+              onClick={() => onTrashChat(item)}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderHistoryBody = () => {
+    if (isDeepSearchActive) {
+      if (filteredFullTextHits.length === 0) {
+        if (fullTextSearching) {
+          return (
+            <div className="sb-skeleton" aria-hidden>
+              {SKELETON_WIDTHS.slice(0, 4).map((w, i) => (
+                <div key={i} className="sb-skel-row" style={{ '--sb-skel-w': `${w}%` } as React.CSSProperties}>
+                  <span className="sb-skel-dot" />
+                  <span className="sb-skel-line" />
+                  <span className="sb-skel-line short" />
+                </div>
+              ))}
+            </div>
+          );
+        }
+        return (
+          <EmptyState
+            icon={<FileSearch size={16} />}
+            title="No messages match"
+            hint={<>Nothing inside past transcripts contains “{historyQuery.trim()}”.</>}
+          >
+            <button className="btn sm" onClick={() => setFullTextMode(false)}>
+              Search titles instead
+            </button>
+          </EmptyState>
+        );
+      }
+      return filteredFullTextHits.map((hit) => {
+        const item = hit.item;
+        const alias = getAlias(item);
+        const shown = resolveTitle(item.title, item.cwd, alias, item.preview);
+        return (
+          <div
+            key={`ft-${item.tool}-${item.profileId || 'default'}-${item.id}`}
+            className="hist-row"
+            role="button"
+            tabIndex={0}
+            onClick={() => onResumeHistory(item)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') onResumeHistory(item);
+            }}
+            title={`${alias || shown.derived ? `${shown.text}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
+          >
+            <div className="hist-row-top">
+              <ToolLogo tool={item.tool} size={12} />
+              <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
+              <span className="hist-row-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
+            </div>
+            <div className="hist-row-snippet">{hit.snippet}</div>
+            <div className="hist-row-meta">
+              {item.cwd && <span>{baseName(item.cwd)}</span>}
+              {item.profileName && profiles.length > 1 && (
+                <span className="inline-dot-meta">
+                  <span className="color-dot" style={{ background: item.profileColor || '#d49a6a' }} />
+                  {item.profileName}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      });
+    }
+
+    if (showSkeleton) {
+      return (
+        <div className="sb-skeleton" aria-busy="true" aria-label="Loading chats">
+          {SKELETON_WIDTHS.map((w, i) => (
+            <div key={i} className="sb-skel-row" style={{ '--sb-skel-w': `${w}%` } as React.CSSProperties}>
+              <span className="sb-skel-dot" />
+              <span className="sb-skel-line" />
+              <span className="sb-skel-line short" />
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (filteredHistory.length === 0) {
+      const hasQuery = historyQuery.trim().length > 0;
+      if (historyItems.length === 0) {
+        return (
+          <EmptyState
+            icon={<MessageSquarePlus size={16} />}
+            title="No chats yet"
+            hint="Start a session and it will show up here, ready to resume."
+          >
+            <button className="btn sm primary" onClick={() => launchTool(primaryTool)}>
+              <PrimaryIcon size={12} /> New {primaryMeta.label}
+            </button>
+            <button className="btn sm" onClick={onRefreshHistory} disabled={isScanning}>
+              <RefreshCw size={12} className={isScanning ? 'spin' : ''} /> Rescan
+            </button>
+          </EmptyState>
+        );
+      }
+      if (hasQuery || toolFilter !== 'all') {
+        return (
+          <EmptyState
+            icon={<SearchX size={16} />}
+            title="No matching chats"
+            hint={
+              hasQuery ? (
+                <>Nothing in titles or prompts matches “{historyQuery.trim()}”.</>
+              ) : (
+                <>No {TOOL_META[toolFilter as ToolKind]?.label} chats {showingAllFolders ? 'yet' : 'in this folder'}.</>
+              )
+            }
+          >
+            {hasQuery && historyQuery.trim().length >= 2 && (
+              <button className="btn sm" onClick={() => setFullTextMode(true)}>
+                <FileSearch size={12} /> Search message text
+              </button>
+            )}
+            <button className="btn sm" onClick={clearHistoryFilters}>
+              Clear filters
+            </button>
+          </EmptyState>
+        );
+      }
+      return (
+        <EmptyState
+          icon={<History size={16} />}
+          title={`No chats in ${folderLabel} yet`}
+          hint="Start one here, or browse chats from every folder."
+        >
+          <button className="btn sm primary" onClick={() => launchTool(primaryTool)}>
+            <PrimaryIcon size={12} /> New {primaryMeta.label}
+          </button>
+          <button className="btn sm" onClick={() => setShowAllFoldersHistory(true)}>
+            All folders ({historyItems.length})
+          </button>
+        </EmptyState>
+      );
+    }
+
+    return (
+      <>
+        {groupedHistory.map((group, idx) => (
+          <div className="sb-group" key={`${group.key}-${idx}`}>
+            <div className="sb-group-head">
+              {group.key === 'pinned' && <Pin size={9} />}
+              <span>{BUCKET_LABEL[group.key]}</span>
+              <span className="sb-group-count">{group.items.length}</span>
+            </div>
+            {group.items.map(renderHistoryRow)}
+          </div>
+        ))}
+        {filteredHistory.length > historyLimit && (
+          <button className="sb-show-more" onClick={() => setHistoryLimit((n) => n + HISTORY_PAGE)}>
+            Show {Math.min(HISTORY_PAGE, filteredHistory.length - historyLimit)} more
+            <span>· {filteredHistory.length - historyLimit} hidden</span>
+          </button>
+        )}
+      </>
+    );
+  };
+
+  // ---------------------------------------------------------------- render
 
   return (
-    <aside className="sidebar-shell pure-terminal" style={{ width }}>
-      {/* Top Workspace Selector + Minimal Launch Row */}
-      <div className="workspace-bar">
-        <div className="workspace-bar-top">
+    <aside className="sidebar-shell pure-terminal sb-v2" style={{ width }}>
+      {/* Header: folder picker + New split button, then the view switcher */}
+      <div className="workspace-bar sb-header">
+        <div className="sb-header-row">
           <button
-            className="workspace-picker-btn"
+            className="workspace-picker-btn sb-picker"
             onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
             title={
               selectedFolder
                 ? `${selectedFolder}\nClick to switch folder`
                 : 'All folders · Click to select a folder'
             }
+            aria-expanded={activeView === 'folders'}
           >
             {selectedFolder ? (
               <FolderOpen size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
@@ -404,266 +918,405 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <ChevronDown
               size={12}
               color="var(--text-muted)"
-              style={{
-                transform: activeView === 'folders' ? 'rotate(180deg)' : 'none',
-                transition: 'transform 0.14s ease',
-                flexShrink: 0,
-              }}
+              className="sb-picker-caret"
+              style={{ transform: activeView === 'folders' ? 'rotate(180deg)' : 'none' }}
             />
           </button>
 
-          <div className="workspace-bar-tools">
-            {selectedFolder && selectedFolderGit?.isRepo && (
-              <button
-                className={`git-chip-mini ${selectedFolderGit.dirty ? 'dirty' : ''}`}
-                title={`Branch: ${selectedFolderGit.branch} (Click for diff)`}
-                onClick={() => onOpenGitDiffTab(selectedFolder)}
-              >
-                <GitBranch size={10} />
-                <span>{selectedFolderGit.branch}</span>
-                {gitDirtyCount > 0 && <span className="git-dirty-count">{gitDirtyCount}</span>}
-              </button>
-            )}
-            {selectedFolder ? (
-              <button
-                className="icon-btn sm"
-                title="Open in Explorer"
-                onClick={() => onOpenExplorer(selectedFolder)}
-              >
-                <FolderOpen size={13} />
-              </button>
-            ) : (
-              <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
-                <FolderPlus size={13} />
-              </button>
-            )}
+          {selectedFolder && selectedFolderGit?.isRepo && (
             <button
-              className={`icon-btn sm ${flagsOpen ? 'active' : ''}`}
-              title="Launch CLI Flags"
-              onClick={() => setFlagsOpen((v) => !v)}
+              className={`git-chip-mini sb-git-chip ${selectedFolderGit.dirty ? 'dirty' : ''}`}
+              title={`Branch: ${selectedFolderGit.branch}${
+                gitDirtyCount > 0 ? ` · ${gitDirtyCount} changed` : ''
+              } (Click for diff)`}
+              onClick={() => onOpenGitDiffTab(selectedFolder)}
             >
-              <SlidersHorizontal size={13} />
+              <GitBranch size={10} />
+              <span>{selectedFolderGit.branch}</span>
+              {gitDirtyCount > 0 && <span className="git-dirty-count">{gitDirtyCount}</span>}
             </button>
-          </div>
-        </div>
+          )}
+          {selectedFolder ? (
+            <button
+              className="icon-btn sm"
+              title="Open in Explorer"
+              onClick={() => onOpenExplorer(selectedFolder)}
+            >
+              <FolderOpen size={13} />
+            </button>
+          ) : (
+            <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
+              <FolderPlus size={13} />
+            </button>
+          )}
 
-        <div className="launch-strip">
-          <div className="split-launch-wrap" ref={claudeMenuRef} style={{ flex: 1 }}>
+          <div
+            className="sb-new-split"
+            ref={newMenuRef}
+            style={{ '--sb-tool': primaryMeta.color } as React.CSSProperties}
+          >
             <button
-              className="launch-btn"
-              style={{ flex: 1 }}
-              title={`Start Claude Code (${activeProfile.name})`}
-              onClick={() =>
-                onLaunchNew({
-                  tool: 'claude',
-                  cwd: launchCwd,
-                  extraArgs: buildExtraArgs('claude'),
-                })
-              }
+              className="sb-new-main"
+              title={primaryTitle}
+              onClick={() => launchTool(primaryTool)}
             >
-              <ClaudeIcon size={12} className="tool-svg-claude" />
-              <span>Claude</span>
+              <PrimaryIcon size={12} className={primaryMeta.cls} />
+              <span>New</span>
             </button>
-            {profiles.length > 1 && (
-              <button
-                className="launch-btn split-caret"
-                title="Launch with specific Claude account"
-                onClick={() => setClaudeMenuOpen((v) => !v)}
-              >
-                <ChevronDown size={11} />
-              </button>
-            )}
-            {claudeMenuOpen && (
-              <div className="dropdown-menu" style={{ top: 'calc(100% + 4px)', left: 0, minWidth: 210 }}>
-                <div className="dropdown-header">Launch with Account</div>
-                {profiles.map((p) => (
-                  <button
-                    key={p.id}
-                    className="dropdown-item"
-                    onClick={() => {
-                      setClaudeMenuOpen(false);
-                      onLaunchNew({
-                        tool: 'claude',
-                        cwd: launchCwd,
-                        profileId: p.id,
-                        extraArgs: buildExtraArgs('claude'),
-                      });
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                      <span className="color-dot" style={{ background: p.color }} />
-                      {p.name}
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {p.hasCredentials ? 'Ready' : 'Login'}
-                    </span>
-                  </button>
-                ))}
+            <button
+              className={`sb-new-caret ${newMenuOpen ? 'open' : ''}`}
+              title={`Choose tool, account & launch flags${
+                activeFlagCount > 0 ? ` (${activeFlagCount} flag${activeFlagCount > 1 ? 's' : ''} active)` : ''
+              }`}
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen}
+              onClick={() => setNewMenuOpen((v) => !v)}
+            >
+              <ChevronDown size={11} />
+              {activeFlagCount > 0 && <span className="sb-flag-dot" />}
+            </button>
+
+            {newMenuOpen && (
+              <div className="dropdown-menu sb-new-menu" role="menu">
+                <div className="dropdown-header sb-menu-header">
+                  <span>New session</span>
+                  <span className="sb-menu-header-sub" title={selectedFolder || ''}>
+                    {folderLabel}
+                  </span>
+                </div>
+                {LAUNCH_TOOLS.map((tool) => {
+                  const meta = TOOL_META[tool];
+                  const Icon = meta.Icon;
+                  const summary = flagSummary(tool);
+                  const hint =
+                    tool === 'claude'
+                      ? activeProfile.name
+                      : tool === 'shell'
+                        ? 'PowerShell'
+                        : '';
+                  return (
+                    <React.Fragment key={tool}>
+                      <div className="sb-new-item-row">
+                        <button
+                          className="dropdown-item sb-new-item"
+                          role="menuitem"
+                          onClick={() => launchTool(tool)}
+                          title={summary ? `Flags: ${summary}` : undefined}
+                        >
+                          <span className="sb-new-item-left">
+                            <span className="sb-tool-tile sm" style={{ '--sb-tool': meta.color } as React.CSSProperties}>
+                              <Icon size={12} className={meta.cls} />
+                            </span>
+                            <span className="sb-new-item-label">{meta.label}</span>
+                            {tool === primaryTool && <span className="sb-default-tag">default</span>}
+                          </span>
+                          <span className="sb-new-item-hint">
+                            {summary ? <span className="sb-flag-summary">{summary}</span> : hint}
+                          </span>
+                        </button>
+                        <button
+                          className="mini-action-btn"
+                          title={`New ${meta.label} in split pane`}
+                          onClick={() => launchTool(tool, { inNewPane: true })}
+                        >
+                          <Columns2 size={11} />
+                        </button>
+                      </div>
+                      {tool === 'claude' && profiles.length > 1 && (
+                        <div className="sb-new-accounts">
+                          {profiles.map((p) => (
+                            <button
+                              key={p.id}
+                              className="dropdown-item sb-new-account"
+                              role="menuitem"
+                              onClick={() => launchTool('claude', { profileId: p.id })}
+                            >
+                              <span className="sb-new-item-left">
+                                <span className="color-dot" style={{ background: p.color }} />
+                                <span className="sb-new-item-label">{p.name}</span>
+                              </span>
+                              <span className="sb-new-item-hint">
+                                {p.id === activeProfile.id ? 'Active' : p.hasCredentials ? 'Ready' : 'Login'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+
+                <div className="sb-menu-sep" />
+                <button
+                  className="dropdown-item"
+                  role="menuitem"
+                  title="claude --continue in this folder"
+                  onClick={() => launchTool('claude', { continueLatest: true })}
+                >
+                  <span className="sb-new-item-left">
+                    <RotateCcw size={12} className="sb-menu-glyph" />
+                    <span>Continue last Claude chat</span>
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    onLaunchDual(launchCwd);
+                  }}
+                >
+                  <span className="sb-new-item-left">
+                    <Columns2 size={12} className="sb-menu-glyph" />
+                    <span>Claude + AGY side by side</span>
+                  </span>
+                </button>
+
+                <div className="sb-menu-sep" />
+                <button
+                  className={`dropdown-item sb-flags-toggle ${flagsOpen ? 'open' : ''}`}
+                  aria-expanded={flagsOpen}
+                  onClick={() => setFlagsOpen((v) => !v)}
+                >
+                  <span className="sb-new-item-left">
+                    <SlidersHorizontal size={12} className="sb-menu-glyph" />
+                    <span>Launch flags</span>
+                    {activeFlagCount > 0 && <span className="sb-count-badge">{activeFlagCount}</span>}
+                  </span>
+                  <ChevronDown size={12} className="sb-flags-caret" />
+                </button>
+                {flagsOpen && (
+                  <div className="launch-flags-drawer sb-flags">
+                    <div className="flag-row">
+                      <span>Claude Mode</span>
+                      <select value={claudePermMode} onChange={(e) => setClaudePermMode(e.target.value)}>
+                        <option value="">Default</option>
+                        <option value="plan">plan</option>
+                        <option value="acceptEdits">acceptEdits</option>
+                        <option value="auto">auto</option>
+                      </select>
+                    </div>
+                    <div className="flag-row">
+                      <span>Claude Effort</span>
+                      <select value={claudeEffort} onChange={(e) => setClaudeEffort(e.target.value)}>
+                        <option value="">Default</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                        <option value="max">max</option>
+                      </select>
+                    </div>
+                    <div className="flag-row">
+                      <span>AGY Mode</span>
+                      <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
+                        <option value="">Default</option>
+                        <option value="plan">plan</option>
+                        <option value="accept-edits">accept-edits</option>
+                        <option value="auto">auto</option>
+                      </select>
+                    </div>
+                    <div className="flag-row">
+                      <span>Codex Approval</span>
+                      <select value={codexMode} onChange={(e) => setCodexMode(e.target.value)}>
+                        <option value="">Default</option>
+                        <option value="full-auto">full-auto</option>
+                        <option value="on-request">on-request</option>
+                        <option value="untrusted">untrusted</option>
+                        <option value="never">never</option>
+                      </select>
+                    </div>
+                    <div className="flag-row">
+                      <span>Extra Args</span>
+                      <input
+                        value={customArgs}
+                        onChange={(e) => setCustomArgs(e.target.value)}
+                        placeholder="--model ..."
+                        style={{ width: 120 }}
+                      />
+                    </div>
+                    {activeFlagCount > 0 && (
+                      <div className="sb-flags-foot">
+                        <span>Applied to every launch from here</span>
+                        <button className="mini-action-btn" onClick={resetFlags}>
+                          Reset
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
-
-          <button
-            className="launch-btn"
-            title="Start AGY session"
-            onClick={() =>
-              onLaunchNew({
-                tool: 'agy',
-                cwd: launchCwd,
-                extraArgs: buildExtraArgs('agy'),
-              })
-            }
-          >
-            <AgyIcon size={12} className="tool-svg-agy" />
-            <span>AGY</span>
-          </button>
-
-          <button
-            className="launch-btn"
-            title="Start OpenAI Codex CLI session"
-            onClick={() =>
-              onLaunchNew({
-                tool: 'codex',
-                cwd: launchCwd,
-                extraArgs: buildExtraArgs('codex'),
-              })
-            }
-          >
-            <CodexIcon size={12} className="tool-svg-codex" />
-            <span>Codex</span>
-          </button>
-
-          <button
-            className="launch-btn icon-compact"
-            title="New PowerShell Terminal"
-            onClick={() => onLaunchNew({ tool: 'shell', cwd: launchCwd })}
-          >
-            <ShellIcon size={12} className="tool-svg-shell" />
-          </button>
         </div>
 
-        {flagsOpen && (
-          <div className="launch-flags-drawer">
-            <div className="flag-row">
-              <span>Claude Mode</span>
-              <select value={claudePermMode} onChange={(e) => setClaudePermMode(e.target.value)}>
-                <option value="">Default</option>
-                <option value="plan">plan</option>
-                <option value="acceptEdits">acceptEdits</option>
-                <option value="auto">auto</option>
-              </select>
-            </div>
-            <div className="flag-row">
-              <span>Claude Effort</span>
-              <select value={claudeEffort} onChange={(e) => setClaudeEffort(e.target.value)}>
-                <option value="">Default</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
-                <option value="max">max</option>
-              </select>
-            </div>
-            <div className="flag-row">
-              <span>AGY Mode</span>
-              <select value={agyMode} onChange={(e) => setAgyMode(e.target.value)}>
-                <option value="">Default</option>
-                <option value="plan">plan</option>
-                <option value="accept-edits">accept-edits</option>
-                <option value="auto">auto</option>
-              </select>
-            </div>
-            <div className="flag-row">
-              <span>Codex Approval</span>
-              <select value={codexMode} onChange={(e) => setCodexMode(e.target.value)}>
-                <option value="">Default</option>
-                <option value="full-auto">full-auto</option>
-                <option value="on-request">on-request</option>
-                <option value="untrusted">untrusted</option>
-                <option value="never">never</option>
-              </select>
-            </div>
-            <div className="flag-row">
-              <span>Extra Args</span>
-              <input
-                value={customArgs}
-                onChange={(e) => setCustomArgs(e.target.value)}
-                placeholder="--model ..."
-                style={{ width: 120 }}
-              />
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Ultra-Clean Terminal Switcher: Chats | Active | Trash */}
-      <div className="sidebar-mode-tabs">
-        <button
-          className={`sidebar-mode-tab ${activeView === 'history' ? 'active' : ''}`}
-          onClick={() => setActiveView('history')}
-        >
-          <History size={12} />
-          <span>Chats</span>
-          <span className="sidebar-mode-count">{filteredHistory.length}</span>
-        </button>
-        <button
-          className={`sidebar-mode-tab ${activeView === 'sessions' ? 'active' : ''}`}
-          onClick={() => setActiveView('sessions')}
-        >
-          <Layers size={12} />
-          <span>Active</span>
-          <span className={`sidebar-mode-count ${waitingCount > 0 ? 'attention' : ''}`}>
-            {sessions.length}
-          </span>
-        </button>
-        <button
-          className={`sidebar-mode-tab ${activeView === 'trash' ? 'active' : ''}`}
-          onClick={() => {
-            setConfirmDeleteKey(null);
-            setConfirmEmptyTrash(false);
-            setActiveView('trash');
-          }}
-          title="Deleted chats (kept 14 days before permanent disk deletion)"
-        >
-          <Trash2 size={12} />
-          <span>Trash</span>
-          {trashedChats.length > 0 && (
-            <span className="sidebar-mode-count">{trashedChats.length}</span>
-          )}
-        </button>
+        {/* Segmented view switcher: Chats | Active | Trash */}
+        <div className="sb-seg" role="tablist" aria-label="Sidebar view">
+          <button
+            role="tab"
+            aria-selected={activeView === 'history'}
+            className={`sb-seg-btn ${activeView === 'history' ? 'active' : ''}`}
+            onClick={() => setActiveView('history')}
+          >
+            <History size={12} />
+            <span className="sb-seg-label">Chats</span>
+            <span className="sb-seg-count">{filteredHistory.length}</span>
+          </button>
+          <button
+            role="tab"
+            aria-selected={activeView === 'sessions'}
+            className={`sb-seg-btn ${activeView === 'sessions' ? 'active' : ''}`}
+            onClick={() => setActiveView('sessions')}
+            title={waitingCount > 0 ? `${waitingCount} session${waitingCount > 1 ? 's' : ''} waiting for input` : undefined}
+          >
+            <Layers size={12} />
+            <span className="sb-seg-label">Active</span>
+            <span className={`sb-seg-count ${waitingCount > 0 ? 'attention' : ''}`}>
+              {sessions.length}
+            </span>
+          </button>
+          <button
+            role="tab"
+            aria-selected={activeView === 'trash'}
+            className={`sb-seg-btn ${activeView === 'trash' ? 'active' : ''}`}
+            onClick={() => {
+              setConfirmDeleteKey(null);
+              setConfirmEmptyTrash(false);
+              setActiveView('trash');
+            }}
+            title="Deleted chats (kept 14 days before permanent disk deletion)"
+          >
+            <Trash2 size={12} />
+            <span className="sb-seg-label">Trash</span>
+            {trashedChats.length > 0 && <span className="sb-seg-count">{trashedChats.length}</span>}
+          </button>
+        </div>
       </div>
 
       {/* VIEW: Chat History + Pin + Rename + Full-Text Search + Soft Delete */}
       {activeView === 'history' && (
         <div className="sidebar-panel-body">
-          <div className="sidebar-toolbar">
-            <div className="search-box" style={{ flex: 1 }}>
+          <div className="sidebar-toolbar sb-toolbar">
+            <div className="search-box sb-search">
               {fullTextSearching ? (
                 <Loader2 size={12} className="spin" color="var(--accent-primary)" />
+              ) : fullTextMode ? (
+                <FileSearch size={12} color="var(--accent-primary)" />
               ) : (
                 <Search size={12} color="var(--text-muted)" />
               )}
               <input
                 value={historyQuery}
                 onChange={(e) => setHistoryQuery(e.target.value)}
-                placeholder={fullTextMode ? 'Search message text...' : 'Search chats...'}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && historyQuery) {
+                    e.stopPropagation();
+                    setHistoryQuery('');
+                  }
+                }}
+                placeholder={fullTextMode ? 'Search message text…' : 'Search chats…'}
+                aria-label={fullTextMode ? 'Search message text' : 'Search chats'}
               />
               {historyQuery && (
-                <button className="inline-clear-btn" onClick={() => setHistoryQuery('')}>
+                <button className="inline-clear-btn" title="Clear search" onClick={() => setHistoryQuery('')}>
                   <X size={12} />
                 </button>
               )}
+              <span className="sb-search-sep" />
+              <button
+                className={`sb-field-btn ${fullTextMode ? 'active' : ''}`}
+                title={
+                  fullTextMode
+                    ? 'Full-text message search ON (click for title search)'
+                    : 'Search inside past message transcripts (0 extra tokens)'
+                }
+                aria-pressed={fullTextMode}
+                onClick={() => setFullTextMode((v) => !v)}
+              >
+                <FileSearch size={12} />
+              </button>
+              <div className="sb-filter-wrap" ref={filterMenuRef}>
+                <button
+                  className={`sb-field-btn ${filterActive ? 'active' : ''} ${filterMenuOpen ? 'open' : ''}`}
+                  title="Filter by tool / folder scope"
+                  aria-haspopup="menu"
+                  aria-expanded={filterMenuOpen}
+                  onClick={() => setFilterMenuOpen((v) => !v)}
+                >
+                  {toolFilter !== 'all' ? (
+                    <ToolLogo tool={toolFilter} size={11} />
+                  ) : (
+                    <ListFilter size={12} />
+                  )}
+                </button>
+                {filterMenuOpen && (
+                  <div className="dropdown-menu sb-filter-menu" role="menu">
+                    <div className="dropdown-header">Tool</div>
+                    {(['all', 'claude', 'agy', 'codex'] as ToolFilter[]).map((f) => (
+                      <button
+                        key={f}
+                        role="menuitemradio"
+                        aria-checked={toolFilter === f}
+                        className={`dropdown-item ${toolFilter === f ? 'selected' : ''}`}
+                        onClick={() => {
+                          setToolFilter(f);
+                          setFilterMenuOpen(false);
+                        }}
+                      >
+                        <span className="sb-new-item-left">
+                          {f === 'all' ? (
+                            <Layers size={12} className="sb-menu-glyph" />
+                          ) : (
+                            <span className="sb-menu-glyph sb-menu-logo">
+                              <ToolLogo tool={f} size={12} />
+                            </span>
+                          )}
+                          <span>{f === 'all' ? 'All tools' : TOOL_META[f].label}</span>
+                        </span>
+                        <span className="sb-new-item-hint">
+                          {toolFilter === f ? <Check size={12} /> : scopedCounts[f]}
+                        </span>
+                      </button>
+                    ))}
+                    {selectedFolder && (
+                      <>
+                        <div className="sb-menu-sep" />
+                        <div className="dropdown-header">Scope</div>
+                        <button
+                          role="menuitemradio"
+                          aria-checked={!showAllFoldersHistory}
+                          className={`dropdown-item ${!showAllFoldersHistory ? 'selected' : ''}`}
+                          onClick={() => {
+                            setShowAllFoldersHistory(false);
+                            setFilterMenuOpen(false);
+                          }}
+                        >
+                          <span className="sb-new-item-left">
+                            <FolderOpen size={12} className="sb-menu-glyph" />
+                            <span className="sb-new-item-label">{folderLabel}</span>
+                          </span>
+                          {!showAllFoldersHistory && <Check size={12} />}
+                        </button>
+                        <button
+                          role="menuitemradio"
+                          aria-checked={showAllFoldersHistory}
+                          className={`dropdown-item ${showAllFoldersHistory ? 'selected' : ''}`}
+                          onClick={() => {
+                            setShowAllFoldersHistory(true);
+                            setFilterMenuOpen(false);
+                          }}
+                        >
+                          <span className="sb-new-item-left">
+                            <Globe size={12} className="sb-menu-glyph" />
+                            <span>All folders</span>
+                          </span>
+                          {showAllFoldersHistory ? <Check size={12} /> : <span className="sb-new-item-hint">{historyItems.length}</span>}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <button
-              className={`icon-btn sm ${fullTextMode ? 'active' : ''}`}
-              title={
-                fullTextMode
-                  ? 'Full-Text Message Search ON'
-                  : 'Search inside past message transcripts (0 extra tokens)'
-              }
-              onClick={() => setFullTextMode((v) => !v)}
-            >
-              <FileSearch size={13} />
-            </button>
             <button
               className="icon-btn sm"
               title="Refresh History"
@@ -674,267 +1327,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
-          <div className="sidebar-filter-row">
-            <div className="segmented-pills">
-              <button
-                className={`seg-pill ${toolFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setToolFilter('all')}
-              >
-                All
-              </button>
-              <button
-                className={`seg-pill ${toolFilter === 'claude' ? 'active' : ''}`}
-                onClick={() => setToolFilter('claude')}
-              >
-                Claude
-              </button>
-              <button
-                className={`seg-pill ${toolFilter === 'agy' ? 'active' : ''}`}
-                onClick={() => setToolFilter('agy')}
-              >
-                AGY
-              </button>
-              <button
-                className={`seg-pill ${toolFilter === 'codex' ? 'active' : ''}`}
-                onClick={() => setToolFilter('codex')}
-              >
-                Codex
-              </button>
+          {(filterActive || fullTextMode) && (
+            <div className="sb-chip-row">
+              {fullTextMode && (
+                <button className="sb-chip" title="Back to title search" onClick={() => setFullTextMode(false)}>
+                  <FileSearch size={10} />
+                  <span>In messages</span>
+                  <X size={10} className="sb-chip-x" />
+                </button>
+              )}
+              {toolFilter !== 'all' && (
+                <button className="sb-chip" title="Remove tool filter" onClick={() => setToolFilter('all')}>
+                  <ToolLogo tool={toolFilter} size={10} />
+                  <span>{TOOL_META[toolFilter].label}</span>
+                  <X size={10} className="sb-chip-x" />
+                </button>
+              )}
+              {scopeWidened && (
+                <button
+                  className="sb-chip"
+                  title={`Back to ${folderLabel} only`}
+                  onClick={() => setShowAllFoldersHistory(false)}
+                >
+                  <Globe size={10} />
+                  <span>All folders</span>
+                  <X size={10} className="sb-chip-x" />
+                </button>
+              )}
             </div>
+          )}
 
-            {selectedFolder && (
-              <button
-                className={`scope-toggle-btn ${showAllFoldersHistory ? 'active' : ''}`}
-                onClick={() => setShowAllFoldersHistory((v) => !v)}
-                title="Toggle between current folder and all folders"
-              >
-                {showAllFoldersHistory ? 'Any' : 'Folder'}
-              </button>
-            )}
-          </div>
-
-          <div className="scroll-list flat-list">
-            {isDeepSearchActive ? (
-              filteredFullTextHits.length === 0 && !fullTextSearching ? (
-                <div className="sidebar-empty-state">
-                  <FileSearch size={18} color="var(--text-muted)" />
-                  <div>No message matches for "{historyQuery.trim()}".</div>
-                </div>
-              ) : (
-                filteredFullTextHits.map((hit) => {
-                  const item = hit.item;
-                  const alias = getAlias(item);
-                  return (
-                    <div
-                      key={`ft-${item.tool}-${item.profileId || 'default'}-${item.id}`}
-                      className="hist-row"
-                      onClick={() => onResumeHistory(item)}
-                      title={`${alias ? `${alias}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
-                    >
-                      <div className="hist-row-top">
-                        <ToolLogo tool={item.tool} size={12} />
-                        <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>
-                          {alias || item.title}
-                        </span>
-                        <span className="hist-row-time">
-                          {formatRelativeTime(item.updatedAt, nowTick)}
-                        </span>
-                      </div>
-                      <div className="hist-row-snippet">{hit.snippet}</div>
-                      <div className="hist-row-meta">
-                        {item.cwd && <span>{item.cwd.split('\\').pop()}</span>}
-                        {item.profileName && profiles.length > 1 && (
-                          <span className="inline-dot-meta">
-                            <span
-                              className="color-dot"
-                              style={{ background: item.profileColor || '#d49a6a' }}
-                            />
-                            {item.profileName}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )
-            ) : filteredHistory.length === 0 ? (
-              <div className="sidebar-empty-state">
-                <History size={18} color="var(--text-muted)" />
-                <div>
-                  {selectedFolder && !showingAllFolders
-                    ? 'No past chats in this folder.'
-                    : 'No matching chats.'}
-                </div>
-                {!showingAllFolders && historyItems.length > 0 && (
-                  <button className="btn sm" onClick={() => onSelectFolder(null)}>
-                    Show All ({historyItems.length})
-                  </button>
-                )}
-              </div>
-            ) : (
-              filteredHistory.slice(0, 150).map((item) => {
-                const chatKey = `${item.tool}:${item.id}`;
-                const alias = getAlias(item);
-                const isPinned = pinnedChatSet.has(chatKey);
-                const isRenaming = renamingKey === chatKey;
-                return (
-                  <div
-                    key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
-                    className={`hist-row ${isPinned ? 'pinned' : ''}`}
-                    onClick={() => {
-                      if (!isRenaming) onResumeHistory(item);
-                    }}
-                    onContextMenu={(e) => {
-                      if (item.tool === 'claude' && profiles.length > 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        openHistoryAccountPicker(item, e.clientX, e.clientY);
-                      }
-                    }}
-                    title={`${alias ? `${alias}\nOriginal: ${item.title}` : item.title}${
-                      item.preview ? `\n\n${item.preview}` : ''
-                    }\n${item.cwd || ''}`}
-                  >
-                    <div className="hist-row-top">
-                      <ToolLogo tool={item.tool} size={12} />
-                      {isPinned && (
-                        <Pin size={10} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
-                      )}
-                      {isRenaming ? (
-                        <input
-                          className="hist-rename-input"
-                          autoFocus
-                          value={renameDraft}
-                          placeholder="Custom chat alias (empty = reset)"
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                          onBlur={() => commitRenameChat(item)}
-                          onKeyDown={(e) => {
-                            e.stopPropagation();
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              commitRenameChat(item);
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              setRenamingKey(null);
-                            }
-                          }}
-                        />
-                      ) : (
-                        <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>
-                          {alias || item.title}
-                        </span>
-                      )}
-                      <span className="hist-row-time">
-                        {formatRelativeTime(item.updatedAt, nowTick)}
-                      </span>
-                    </div>
-
-                    <div className="hist-row-bottom">
-                      <div className="hist-row-meta">
-                        {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
-                          <button
-                            type="button"
-                            className="inline-acct-btn"
-                            title="Switch Claude account to resume with"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const r = e.currentTarget.getBoundingClientRect();
-                              openHistoryAccountPicker(item, r.left, r.bottom + 4);
-                            }}
-                          >
-                            <span
-                              className="color-dot"
-                              style={{ background: item.profileColor || '#d49a6a' }}
-                            />
-                            {item.profileName}
-                          </button>
-                        )}
-                        {showingAllFolders && item.cwd && (
-                          <span className="meta-folder">{item.cwd.split('\\').pop()}</span>
-                        )}
-                        {item.gitBranch && (
-                          <span className="meta-branch">
-                            <GitBranch size={10} /> {item.gitBranch}
-                          </span>
-                        )}
-                        {item.messageCount ? <span>{item.messageCount}m</span> : null}
-                      </div>
-
-                      <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className={`mini-action-btn ${isPinned ? 'active' : ''}`}
-                          title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
-                          onClick={() => onTogglePinChat(item)}
-                        >
-                          {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
-                        </button>
-                        <button
-                          className="mini-action-btn"
-                          title={alias ? 'Edit / Clear custom alias' : 'Rename / Set alias'}
-                          onClick={() => startRenameChat(item)}
-                        >
-                          <Pencil size={11} />
-                        </button>
-                        <button
-                          className="mini-action-btn"
-                          title="Open in split pane"
-                          onClick={() => onResumeHistory(item, { inNewPane: true })}
-                        >
-                          <Columns2 size={11} />
-                        </button>
-                        {item.tool === 'claude' && profiles.length > 1 && (
-                          <button
-                            className="mini-action-btn"
-                            title="Resume with another Claude account"
-                            onClick={(e) => {
-                              const r = e.currentTarget.getBoundingClientRect();
-                              openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
-                            }}
-                          >
-                            <KeyRound size={11} />
-                          </button>
-                        )}
-                        {item.tool === 'claude' && (
-                          <button
-                            className="mini-action-btn"
-                            title="Fork session"
-                            onClick={() => onResumeHistory(item, { fork: true })}
-                          >
-                            <GitFork size={11} />
-                          </button>
-                        )}
-                        <button
-                          className="mini-action-btn danger"
-                          title="Move to Trash (auto-deletes after 14 days)"
-                          onClick={() => onTrashChat(item)}
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+          <div className="scroll-list flat-list sb-list">{renderHistoryBody()}</div>
         </div>
       )}
 
       {/* VIEW: Inline Workspace Folder Picker */}
       {activeView === 'folders' && (
         <div className="sidebar-panel-body">
-          <div className="sidebar-toolbar">
-            <div className="search-box" style={{ flex: 1 }}>
+          <div className="sidebar-toolbar sb-toolbar">
+            <div className="search-box sb-search">
               <Search size={12} color="var(--text-muted)" />
               <input
                 autoFocus
                 value={folderQuery}
                 onChange={(e) => setFolderQuery(e.target.value)}
-                placeholder="Switch folder..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    if (folderQuery) setFolderQuery('');
+                    else setActiveView('history');
+                  }
+                }}
+                placeholder="Switch folder…"
+                aria-label="Filter folders"
               />
               {folderQuery && (
-                <button className="inline-clear-btn" onClick={() => setFolderQuery('')}>
+                <button className="inline-clear-btn" title="Clear" onClick={() => setFolderQuery('')}>
                   <X size={12} />
                 </button>
               )}
@@ -944,75 +1392,130 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
-          <div className="scroll-list flat-list">
+          <div className="scroll-list flat-list sb-list">
             {showAnyInFolderList && (
               <div
-                className={`folder-row ${selectedFolder === null ? 'selected' : ''}`}
+                className={`folder-row sb-folder-row ${selectedFolder === null ? 'selected' : ''}`}
+                role="button"
+                tabIndex={0}
                 onClick={() => {
                   setShowAllFoldersHistory(false);
                   onSelectFolder(null);
                   setActiveView('history');
                 }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    setShowAllFoldersHistory(false);
+                    onSelectFolder(null);
+                    setActiveView('history');
+                  }
+                }}
               >
-                <Globe
-                  size={14}
-                  color={selectedFolder === null ? 'var(--accent-primary)' : 'var(--text-muted)'}
-                  style={{ flexShrink: 0 }}
-                />
+                <span className="sb-folder-tile">
+                  <Globe size={13} />
+                </span>
                 <div className="folder-row-info">
-                  <div className="folder-row-name">Any</div>
+                  <div className="folder-row-name">
+                    <span>Any</span>
+                  </div>
                   <div className="folder-row-meta">
-                    All folders · {totalCounts.claude} Claude · {totalCounts.agy} AGY
-                    {totalCounts.codex > 0 ? ` · ${totalCounts.codex} Codex` : ''}
+                    <span>All folders</span>
+                    <span className="sb-tool-counts">
+                      {totalCounts.claude > 0 && (
+                        <span><ToolLogo tool="claude" size={9} />{totalCounts.claude}</span>
+                      )}
+                      {totalCounts.agy > 0 && (
+                        <span><ToolLogo tool="agy" size={9} />{totalCounts.agy}</span>
+                      )}
+                      {totalCounts.codex > 0 && (
+                        <span><ToolLogo tool="codex" size={9} />{totalCounts.codex}</span>
+                      )}
+                    </span>
                   </div>
                 </div>
+                {selectedFolder === null && <Check size={13} className="sb-row-check" />}
               </div>
+            )}
+
+            {filteredFolders.length === 0 && !showAnyInFolderList && (
+              <EmptyState
+                icon={<SearchX size={16} />}
+                title="No folders match"
+                hint={<>No pinned or recent folder contains “{folderQuery.trim()}”.</>}
+              >
+                <button className="btn sm" onClick={onAddFolder}>
+                  <FolderPlus size={12} /> Add folder
+                </button>
+                <button className="btn sm" onClick={() => setFolderQuery('')}>
+                  Clear
+                </button>
+              </EmptyState>
             )}
 
             {filteredFolders.map((folder) => {
               const isSelected = selectedFolder?.toLowerCase() === folder.path.toLowerCase();
               const liveInFolder = activeSessionsByFolder.get(folder.path.toLowerCase()) || [];
-              const hasWaiting = liveInFolder.some((s) => s.status === 'waiting');
-              const hasRunning = liveInFolder.some((s) => s.status === 'running');
-              const counts: string[] = [];
-              if (folder.claudeCount > 0) counts.push(`${folder.claudeCount}C`);
-              if (folder.agyCount > 0) counts.push(`${folder.agyCount}A`);
-              if ((folder.codexCount || 0) > 0) counts.push(`${folder.codexCount}X`);
+              const waitingSess = liveInFolder.find((s) => s.status === 'waiting');
+              const runningSess = liveInFolder.find((s) => s.status === 'running' || s.status === 'starting');
+              const leadSess = waitingSess || runningSess || liveInFolder[0];
+              const leadStatus = waitingSess ? 'waiting' : runningSess ? 'running' : 'idle';
+
+              const pick = () => {
+                setShowAllFoldersHistory(false);
+                onSelectFolder(folder.path);
+                setActiveView('history');
+              };
 
               return (
                 <div
                   key={folder.path}
-                  className={`folder-row ${isSelected ? 'selected' : ''}`}
-                  onClick={() => {
-                    setShowAllFoldersHistory(false);
-                    onSelectFolder(folder.path);
-                    setActiveView('history');
+                  className={`folder-row sb-folder-row ${isSelected ? 'selected' : ''} ${
+                    waitingSess ? 'attention' : ''
+                  }`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={pick}
+                  onKeyDown={(e) => {
+                    if (e.target === e.currentTarget && e.key === 'Enter') pick();
                   }}
                   title={folder.path}
                 >
-                  {isSelected ? (
-                    <FolderOpen size={14} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
-                  ) : (
-                    <Folder size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-                  )}
+                  <span className="sb-folder-tile">
+                    {isSelected ? <FolderOpen size={13} /> : <Folder size={13} />}
+                    {leadSess && (
+                      <span
+                        className={`sb-dot ${leadStatus}`}
+                        style={{ '--sb-tool': toolColor(leadSess.tool) } as React.CSSProperties}
+                        title={`${liveInFolder.length} live session${liveInFolder.length > 1 ? 's' : ''}${
+                          waitingSess ? ' · needs input' : ''
+                        }`}
+                      />
+                    )}
+                  </span>
                   <div className="folder-row-info">
                     <div className="folder-row-name">
                       {folder.pinned && <Pin size={10} color="var(--accent-primary)" />}
                       <span>{folder.name}</span>
-                      {liveInFolder.length > 0 && (
-                        <span
-                          className={`status-dot ${
-                            hasWaiting ? 'waiting' : hasRunning ? 'running' : 'idle'
-                          }`}
-                        />
+                      {liveInFolder.length > 1 && (
+                        <span className="sb-live-count">{liveInFolder.length} live</span>
                       )}
                     </div>
                     <div className="folder-row-meta">
-                      <span>{formatParentPath(folder.path) || folder.path}</span>
-                      {counts.length > 0 && <span>· {counts.join(' ')}</span>}
+                      <span className="sb-folder-path">{formatParentPath(folder.path) || folder.path}</span>
+                      <span className="sb-tool-counts">
+                        {folder.claudeCount > 0 && (
+                          <span><ToolLogo tool="claude" size={9} />{folder.claudeCount}</span>
+                        )}
+                        {folder.agyCount > 0 && (
+                          <span><ToolLogo tool="agy" size={9} />{folder.agyCount}</span>
+                        )}
+                        {(folder.codexCount || 0) > 0 && (
+                          <span><ToolLogo tool="codex" size={9} />{folder.codexCount}</span>
+                        )}
+                      </span>
                     </div>
                   </div>
-                  <div className="folder-row-actions" onClick={(e) => e.stopPropagation()}>
+                  <div className="folder-row-actions sb-row-overlay" onClick={(e) => e.stopPropagation()}>
                     <button
                       className="icon-btn sm"
                       title={folder.pinned ? 'Unpin' : 'Pin folder'}
@@ -1040,13 +1543,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         const idleCount = sessions.filter(
           (s) => s.status === 'idle' || s.status === 'exited'
         ).length;
-        const activeCount = sessions.length - idleCount;
+        const activeCount = sessions.length - idleCount - waitingCount;
         return (
           <div className="sidebar-panel-body">
             {sessions.length > 0 && (
-              <div className="sidebar-section-bar">
-                <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
-                  {activeCount} running · {idleCount} idle
+              <div className="sidebar-section-bar sb-section-bar">
+                <span className="sb-section-summary">
+                  {waitingCount > 0 && <span className="sb-attn-pill">{waitingCount} need input</span>}
+                  <span>
+                    {activeCount} working · {idleCount} idle
+                  </span>
                 </span>
                 {idleCount > 0 && (
                   <button
@@ -1054,20 +1560,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     title="Terminate all idle sessions to free RAM (chat history stays saved)"
                     onClick={onTerminateIdleSessions}
                   >
-                    Clean Idle ({idleCount})
+                    Clean idle ({idleCount})
                   </button>
                 )}
               </div>
             )}
-            <div className="scroll-list flat-list">
+            <div className="scroll-list flat-list sb-list">
               {sessions.length === 0 ? (
-                <div className="sidebar-empty-state">
-                  <Layers size={18} color="var(--text-muted)" />
-                  <div>No active terminal sessions.</div>
-                </div>
+                <EmptyState
+                  icon={<Layers size={16} />}
+                  title="Nothing running"
+                  hint="Live terminals appear here. Drag one onto a pane to dock it."
+                >
+                  <button className="btn sm primary" onClick={() => launchTool(primaryTool)}>
+                    <PrimaryIcon size={12} /> New {primaryMeta.label}
+                  </button>
+                  {historyItems.length > 0 && (
+                    <button className="btn sm" onClick={() => setActiveView('history')}>
+                      Resume a chat
+                    </button>
+                  )}
+                </EmptyState>
               ) : (
                 sessions.map((sess) => {
                   const isOnScreen = visibleSessionIds.has(sess.id);
+                  const statusLabel =
+                    sess.status === 'exited' && sess.exitCode != null
+                      ? `Exited (${sess.exitCode})`
+                      : SESSION_STATUS_LABEL[sess.status] || sess.status;
                   return (
                     <div
                       key={sess.id}
@@ -1076,12 +1596,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         e.dataTransfer.setData('application/x-termdesk-session', sess.id);
                         e.dataTransfer.effectAllowed = 'move';
                       }}
-                      className="folder-row"
+                      className={`folder-row sb-sess-row status-${sess.status} ${isOnScreen ? 'on-screen' : ''}`}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onFocusSession(sess.id)}
-                      title={`${sess.title}\n${sess.cwd}\nClick: focus · Drag: dock to pane`}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && e.key === 'Enter') onFocusSession(sess.id);
+                      }}
+                      title={`${sess.title}\n${sess.cwd}\n${statusLabel}\nClick: focus · Drag: dock to pane`}
                     >
-                      <span className={`status-dot ${sess.status}`} />
-                      <ToolLogo tool={sess.tool} size={13} />
+                      <span className="sb-tool-tile" style={{ '--sb-tool': toolColor(sess.tool) } as React.CSSProperties}>
+                        <ToolLogo tool={sess.tool} size={13} />
+                        <span className={`sb-dot ${sess.status}`} />
+                      </span>
                       <div className="folder-row-info">
                         <div className="folder-row-name">
                           {sess.profileColor && (
@@ -1094,21 +1621,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span>{sess.title}</span>
                         </div>
                         <div className="folder-row-meta">
-                          <span>{sess.cwd.split('\\').pop()}</span>
-                          <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
+                          <span className={`sb-status-label ${sess.status}`}>{statusLabel}</span>
+                          <span>· {baseName(sess.cwd)}</span>
+                          <span className={isOnScreen ? 'sb-on-screen' : ''}>
+                            · {isOnScreen ? 'Visible' : 'Background'}
+                          </span>
                         </div>
                       </div>
-                      <button
-                        className="btn sm danger"
-                        style={{ flexShrink: 0 }}
-                        title="Terminate Session & Free RAM"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTerminateSession(sess.id);
-                        }}
-                      >
-                        End
-                      </button>
+                      <div className="sb-row-overlay" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          className="icon-btn sm danger"
+                          title="Terminate session & free RAM"
+                          onClick={() => onTerminateSession(sess.id)}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
                     </div>
                   );
                 })
@@ -1121,10 +1649,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* VIEW: Trash (14-Day Soft Delete Queue -> Restore or Delete Forever) */}
       {activeView === 'trash' && (
         <div className="sidebar-panel-body">
-          <div className="sidebar-section-bar">
-            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
-              Auto-deletes after 14 days
-            </span>
+          <div className="sidebar-section-bar sb-section-bar">
+            <span className="sb-section-summary">Auto-deletes after 14 days</span>
             {trashedChats.length > 0 && (
               confirmEmptyTrash ? (
                 <div style={{ display: 'inline-flex', gap: 4 }}>
@@ -1137,10 +1663,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     Confirm?
                   </button>
-                  <button
-                    className="mini-action-btn"
-                    onClick={() => setConfirmEmptyTrash(false)}
-                  >
+                  <button className="mini-action-btn" onClick={() => setConfirmEmptyTrash(false)}>
                     Cancel
                   </button>
                 </div>
@@ -1156,34 +1679,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          <div className="scroll-list flat-list">
+          <div className="scroll-list flat-list sb-list">
             {trashedChats.length === 0 ? (
-              <div className="sidebar-empty-state">
-                <Trash2 size={18} color="var(--text-muted)" />
-                <div>Trash is empty.</div>
-                <div style={{ fontSize: 11 }}>
-                  Deleted chats wait here for 14 days before permanent removal from disk.
-                </div>
-              </div>
+              <EmptyState
+                icon={<Trash2 size={16} />}
+                title="Trash is empty"
+                hint="Deleted chats wait here for 14 days before they are removed from disk."
+              >
+                <button className="btn sm" onClick={() => setActiveView('history')}>
+                  Back to chats
+                </button>
+              </EmptyState>
             ) : (
               trashedChats.map((entry) => {
                 const isConfirming = confirmDeleteKey === entry.key;
+                const alias = getAlias(entry);
+                const shown = resolveTitle(entry.title, entry.cwd, alias);
                 return (
                   <div
                     key={entry.key}
                     className="hist-row trash-row"
-                    title={`${entry.title}\n${entry.cwd}\nExpires: ${new Date(entry.expiresAt).toLocaleDateString()}`}
+                    title={`${alias || shown.derived ? `${shown.text}\nOriginal: ${entry.title}` : entry.title}\n${
+                      entry.cwd
+                    }\nExpires: ${new Date(entry.expiresAt).toLocaleDateString()}`}
                   >
                     <div className="hist-row-top">
                       <ToolLogo tool={entry.tool} size={12} />
-                      <span className="hist-row-title">{entry.title}</span>
-                      <span className="trash-expiry-pill">
-                        {formatDaysLeft(entry.expiresAt, nowTick)}
-                      </span>
+                      <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
+                      <span className="trash-expiry-pill">{formatDaysLeft(entry.expiresAt, nowTick)}</span>
                     </div>
                     <div className="hist-row-bottom">
                       <div className="hist-row-meta">
-                        {entry.cwd && <span className="meta-folder">{entry.cwd.split('\\').pop()}</span>}
+                        {entry.cwd && baseName(entry.cwd) !== shown.text && (
+                          <span className="meta-folder">{baseName(entry.cwd)}</span>
+                        )}
                         {entry.profileName && profiles.length > 1 && (
                           <span className="inline-dot-meta">
                             <span
