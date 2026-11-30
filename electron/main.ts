@@ -48,6 +48,8 @@ import {
 import { getDailyUsageSummary, getSessionContextUsage } from './services/usageStats';
 import { listProjectDir, searchProjectFiles } from './services/fileExplorer';
 import { sendWebhookNotification } from './services/notifier';
+import { extractOpenTool, syncExplorerContextMenu } from './services/explorerMenu';
+import type { ExplorerLaunchTool } from './services/explorerMenu';
 import {
   classifyFileKind,
   getFileExtension,
@@ -115,17 +117,20 @@ function extractLaunchCwd(argv: string[]): string | undefined {
 }
 
 function extractFolderArg(argv: string[], workingDir?: string): string | null {
-  const startIdx = app.isPackaged ? 1 : 2;
+  // argv[0] is the exe. In dev the app path is also a positional arg, and for second-instance
+  // command lines Chromium reorders switches before positionals — so skip it by value, not index.
+  const appPath = app.isPackaged ? '' : path.resolve(app.getAppPath()).toLowerCase();
   const baseDir = extractLaunchCwd(argv) || workingDir || process.cwd();
-  for (let i = startIdx; i < argv.length; i++) {
+  for (let i = 1; i < argv.length; i++) {
     const arg = argv[i];
     if (!arg || arg.startsWith('-')) continue;
+    if (appPath && path.resolve(baseDir, arg).toLowerCase() === appPath) continue;
     const candidate = path.isAbsolute(arg)
       ? arg
       : path.resolve(baseDir, arg);
     try {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-        return candidate;
+        return path.resolve(candidate);
       }
     } catch {
       // ignore invalid path arg
@@ -137,6 +142,19 @@ function extractFolderArg(argv: string[], workingDir?: string): string | null {
 // Resolve the launch folder before leaving the launch cwd, then never run with a project folder
 // as the process cwd (Windows resolves bare executable names from the cwd first).
 const initialLaunchFolder = extractFolderArg(process.argv);
+const initialLaunchTool = extractOpenTool(process.argv);
+
+/**
+ * "Open <tool> here" requests from the Explorer context menu. Queued in main and pulled by the
+ * renderer once it has bootstrapped (first launch) or when notified (running / tray instance).
+ */
+type LaunchRequest = { folder: string; tool: Exclude<ExplorerLaunchTool, 'here'> };
+const pendingLaunchRequests: LaunchRequest[] = [];
+function queueLaunchRequest(folder: string | null, tool: ExplorerLaunchTool | null): boolean {
+  if (!folder || !tool || tool === 'here') return false;
+  pendingLaunchRequests.push({ folder, tool });
+  return true;
+}
 try {
   process.chdir(os.homedir());
 } catch {
@@ -311,8 +329,15 @@ function applyUiScale(): void {
   }
 }
 
+let lastExplorerMenuEnabled: boolean | null = null;
+
 function applySystemIntegrationSettings(s: AppSettings): void {
   applyUiScale();
+  const explorerMenu = s.explorerContextMenu !== false;
+  if (explorerMenu !== lastExplorerMenuEnabled) {
+    lastExplorerMenuEnabled = explorerMenu;
+    syncExplorerContextMenu(explorerMenu).catch(() => {});
+  }
   // 1) Start with Windows (packaged app only so dev electron.exe isn't registered)
   if (process.platform === 'win32' && app.isPackaged) {
     try {
@@ -806,6 +831,7 @@ function registerIpc(): void {
     (_e, target: { id: string; tool: 'claude' | 'agy' | 'codex'; profileId?: string }) =>
       permanentlyDeleteHistoryItem(settingsStore.get(), target)
   );
+  ipcMain.handle('workspace:consumeLaunchRequests', () => pendingLaunchRequests.splice(0));
   ipcMain.handle('history:purgeTrash', () => purgeExpiredTrashedChats(settingsStore));
   ipcMain.handle('tools:check', () => ptyManager.checkTools());
   ipcMain.handle('transcript:save', async (_e, defaultFilename: string, content: string) => {
@@ -1131,7 +1157,9 @@ if (!gotSingleInstanceLock) {
   app.on('second-instance', (_event, commandLine, workingDirectory) => {
     const folderArg = extractFolderArg(commandLine, workingDirectory);
     if (folderArg) pathPolicy.addRoot(folderArg);
-    if (folderArg && settingsStore) {
+    // Explorer "Vice ▸ Claude/Codex/..." -> open that CLI in the folder (no pinning)
+    const toolRequest = queueLaunchRequest(folderArg, extractOpenTool(commandLine));
+    if (folderArg && settingsStore && !toolRequest) {
       settingsStore.pinFolder(folderArg);
     }
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -1141,7 +1169,9 @@ if (!gotSingleInstanceLock) {
       mainWindow.show();
       mainWindow.focus();
     }
-    if (folderArg) {
+    if (toolRequest) {
+      sendToRenderer('workspace:launchRequest', null);
+    } else if (folderArg) {
       sendToRenderer('workspace:openFolder', folderArg);
     }
   });
@@ -1171,9 +1201,10 @@ if (!gotSingleInstanceLock) {
   remoteBridge = new RemoteBridge(settingsStore, ptyManager);
   pendingLaunchFolder = initialLaunchFolder;
   registerPathPolicyProviders();
+  const initialToolRequest = queueLaunchRequest(initialLaunchFolder, initialLaunchTool);
   if (pendingLaunchFolder) {
     pathPolicy.addRoot(pendingLaunchFolder);
-    settingsStore.pinFolder(pendingLaunchFolder);
+    if (!initialToolRequest) settingsStore.pinFolder(pendingLaunchFolder);
   }
   registerIpc();
   createTray();
@@ -1200,7 +1231,7 @@ if (!gotSingleInstanceLock) {
   if (settingsStore.get().remoteAccess?.autoStart) {
     remoteBridge.start().catch(() => {});
   }
-  if (pendingLaunchFolder) {
+  if (pendingLaunchFolder && !initialToolRequest) {
     mainWindow?.webContents.once('did-finish-load', () => {
       if (pendingLaunchFolder) {
         sendToRenderer('workspace:openFolder', pendingLaunchFolder);

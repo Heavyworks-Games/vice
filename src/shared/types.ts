@@ -355,6 +355,8 @@ export interface AppSettings {
   idleReapMinutes?: number;
   /** Whole-interface zoom (Electron zoom factor), 0.8-1.6. Terminal font size is separate. */
   uiScale?: number;
+  /** Windows Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell" (default on). */
+  explorerContextMenu?: boolean;
 }
 
 export interface HistoryScanResult {
@@ -581,6 +583,9 @@ export interface TermDeskAPI {
     cb: (payload: { sessionId: string; kind: 'waiting' | 'done'; title: string; body: string }) => void
   ) => () => void;
   onOpenFolder: (cb: (folderPath: string) => void) => () => void;
+  /** Explorer "Vice ▸ <tool>" requests queued in main (pull after bootstrap / on notify). */
+  consumeLaunchRequests: () => Promise<Array<{ folder: string; tool: ToolKind }>>;
+  onLaunchRequest: (cb: () => void) => () => void;
 }
 
 declare global {

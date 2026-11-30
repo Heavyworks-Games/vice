@@ -283,6 +283,10 @@ Start-Sleep -Milliseconds 500
 Remove-Item -Force '$StartMenu'
 Remove-Item -Force '$DesktopLnk'
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vice.Terminal' -Recurse -Force
+# Explorer right-click "Vice" menu (registered by the app)
+Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path 'HKCU:\Software\Classes\Drive\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
 Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -ForegroundColor Yellow

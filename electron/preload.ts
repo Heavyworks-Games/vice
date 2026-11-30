@@ -143,6 +143,12 @@ const api: TermDeskAPI = {
     ipcRenderer.on('pty:notification', handler);
     return () => ipcRenderer.removeListener('pty:notification', handler);
   },
+  consumeLaunchRequests: () => ipcRenderer.invoke('workspace:consumeLaunchRequests'),
+  onLaunchRequest: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('workspace:launchRequest', handler);
+    return () => ipcRenderer.removeListener('workspace:launchRequest', handler);
+  },
   onOpenFolder: (cb) => {
     const handler = (_e: Electron.IpcRendererEvent, folderPath: string) => cb(folderPath);
     ipcRenderer.on('workspace:openFolder', handler);

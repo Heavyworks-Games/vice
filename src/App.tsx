@@ -1595,6 +1595,42 @@ export default function App() {
     [activeProfile.id, createAndShowSession]
   );
 
+  // Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell": main queues the request; we pull it
+  // once bootstrapped (fresh launch) and whenever main notifies (running / tray instance).
+  const launchNewRef = useRef(handleLaunchNew);
+  launchNewRef.current = handleLaunchNew;
+  useEffect(() => {
+    let disposed = false;
+    let busy = false;
+    const run = async () => {
+      if (disposed || busy || !bootstrappedRef.current) return;
+      busy = true;
+      try {
+        const requests = await window.termdesk.consumeLaunchRequests().catch(() => []);
+        for (const req of requests) {
+          if (disposed) break;
+          setSelectedFolder(req.folder);
+          await launchNewRef.current({ tool: req.tool, cwd: req.folder }).catch(() => {});
+        }
+      } finally {
+        busy = false;
+      }
+    };
+    const unsub = window.termdesk.onLaunchRequest(() => {
+      run().catch(() => {});
+    });
+    const boot = window.setInterval(() => {
+      if (!bootstrappedRef.current) return;
+      window.clearInterval(boot);
+      run().catch(() => {});
+    }, 150);
+    return () => {
+      disposed = true;
+      unsub();
+      window.clearInterval(boot);
+    };
+  }, []);
+
   const handleLaunchDual = useCallback(
     async (cwd: string) => {
       setPendingRestore(null);

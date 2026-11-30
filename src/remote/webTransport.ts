@@ -353,6 +353,8 @@ export function installRemoteBrowserTransport(): void {
       return () => notifListeners.delete(cb);
     },
     onOpenFolder: () => () => {},
+    consumeLaunchRequests: () => Promise.resolve([]),
+    onLaunchRequest: () => () => {},
   };
 
   window.termdesk = api;

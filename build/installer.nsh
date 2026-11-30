@@ -16,6 +16,10 @@
 !macro customUnInstall
   ; Remove $INSTDIR\bin from current user PATH
   nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$b = ''$INSTDIR\bin''; $$p = [Environment]::GetEnvironmentVariable(''Path'',''User''); $$parts = @($$p -split '';'' | Where-Object { $$_ -and $$_.Trim() -ne $$b }); [Environment]::SetEnvironmentVariable(''Path'', ($$parts -join '';''), ''User'')"'
+  ; Explorer right-click "Vice" menu (registered by the app at runtime)
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\Vice"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Vice"
+  DeleteRegKey HKCU "Software\Classes\Drive\shell\Vice"
   Delete "$INSTDIR\bin\vice.cmd"
   RMDir "$INSTDIR\bin"
 !macroend

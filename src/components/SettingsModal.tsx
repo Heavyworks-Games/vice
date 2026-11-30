@@ -336,6 +336,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     autoReapIdleSessions: Boolean(settings.autoReapIdleSessions),
     idleReapMinutes: Math.max(1, Math.min(1440, Number(settings.idleReapMinutes) || 5)),
     uiScale: String(Number(settings.uiScale) > 0 ? Number(settings.uiScale) : 0),
+    explorerContextMenu: settings.explorerContextMenu !== false,
     notifyOnWaiting: settings.notifyOnWaiting,
     notifyOnDone: settings.notifyOnDone,
     soundAlerts: Boolean(settings.soundAlerts),
@@ -360,6 +361,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoReapIdleSessions, setAutoReapIdleSessions] = useState(initial.autoReapIdleSessions);
   const [idleReapMinutes, setIdleReapMinutes] = useState<number>(initial.idleReapMinutes);
   const [uiScale, setUiScale] = useState<string>(initial.uiScale);
+  const [explorerContextMenu, setExplorerContextMenu] = useState(initial.explorerContextMenu);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -397,6 +399,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     autoReapIdleSessions,
     idleReapMinutes,
     uiScale,
+    explorerContextMenu,
     notifyOnWaiting,
     notifyOnDone,
     soundAlerts,
@@ -437,6 +440,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onSave({
         fontSize: Math.max(10, Math.min(24, Number(fontSize) || 13)),
         uiScale: Number(uiScale) || 0,
+        explorerContextMenu,
         fontFamily,
         theme,
         smoothCursor,
@@ -974,6 +978,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             startMinimizedToTray,
             setStartMinimizedToTray,
             !startWithWindows
+          ),
+        },
+        {
+          id: 'explorer-menu',
+          label: 'Explorer right-click menu',
+          help: 'Right-click a folder → Vice ▸ Claude / Codex / AGY / Shell. Brings the running (tray) Vice to front, or starts it, and opens that CLI in the folder. On Windows 11 it is under “Show more options”.',
+          keywords: 'explorer context menu right click folder open here shell integration windows',
+          control: toggle(
+            'explorer-menu',
+            'Explorer right-click menu',
+            explorerContextMenu,
+            setExplorerContextMenu
           ),
         },
         {
