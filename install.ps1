@@ -204,6 +204,18 @@ try {
   }
   Write-Ok "Vice.exe installed."
 
+  # 5b) Windows 11 right-click menu (sparse MSIX + IExplorerCommand DLL). Optional: needs Rust +
+  # Windows SDK; one UAC prompt the first time. On failure the classic menu (Shift+right-click) stays.
+  $Win11Menu = Join-Path $SourceDir 'scripts\win11-explorer-menu.ps1'
+  if (Test-Path $Win11Menu) {
+    Write-Step "Setting up the Windows 11 Explorer menu..."
+    try {
+      & $Win11Menu -Action Install -SourceDir $SourceDir -InstallRoot $InstallRoot
+    } catch {
+      Write-Host "  [win11 menu] skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+  }
+
   # 6) Create detached CLI launcher shims (`vice` / `vice .`)
   Write-Step "Registering 'vice' terminal command..."
   # Vice is started with the home folder as its process cwd (so nothing is ever resolved from a
@@ -287,6 +299,8 @@ Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vic
 Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Classes\Directory\Background\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Classes\Drive\shell\Vice' -Recurse -Force -ErrorAction SilentlyContinue
+Get-AppxPackage -Name 'ViceTerminal.ExplorerMenu' -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force (Join-Path '$InstallRoot' 'shell') -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force '$AppDir'
 Remove-Item -Recurse -Force '$BinDir'
 Write-Host 'Vice uninstalled. (~/.vice and ~/.claude user data preserved.)' -ForegroundColor Yellow

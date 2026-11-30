@@ -8,3 +8,6 @@ Thumbs.db
 .env
 .env.*
 HANDOFF.md
+
+# Rust build output (Windows 11 Explorer menu DLL)
+native/explorer-command/target/

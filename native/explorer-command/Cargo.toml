@@ -1,0 +1,33 @@
+[package]
+name = "vice-explorer-command"
+version = "1.0.0"
+edition = "2021"
+description = "Windows 11 File Explorer context menu (IExplorerCommand) for Vice Terminal"
+publish = false
+
+[lib]
+name = "ViceExplorerCommand"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemServices",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

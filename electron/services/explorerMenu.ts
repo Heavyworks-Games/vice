@@ -200,6 +200,64 @@ async function keysPresent(): Promise<boolean> {
   return r.code === 0;
 }
 
+// ---------------------------------------------------------------- Windows 11 packaged menu
+// install.ps1 (scripts/win11-explorer-menu.ps1) builds + signs a sparse MSIX whose IExplorerCommand
+// DLL puts "Vice" into the Windows 11 menu. When it is present the classic verbs are removed
+// (otherwise "Show more options" would list Vice twice); the toggle registers/unregisters it
+// without admin rights once its certificate is trusted.
+
+const WIN11_PACKAGE = 'ViceTerminal.ExplorerMenu';
+
+function powershellExe(): string {
+  return systemExe('WindowsPowerShell\\v1.0\\powershell.exe');
+}
+
+function runPowerShell(command: string): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      powershellExe(),
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
+      { windowsHide: true, cwd: os.homedir(), timeout: 60000 },
+      (err, stdout) => {
+        const code = err ? (typeof (err as any).code === 'number' ? (err as any).code : 1) : 0;
+        resolve({ code, stdout: String(stdout || '') });
+      }
+    );
+  });
+}
+
+function psQuote(v: string): string {
+  return `'${v.replace(/'/g, "''")}'`;
+}
+
+/** <InstallRoot> and its packaged-menu MSIX, for installs laid out as <InstallRoot>\app\Vice.exe. */
+function win11PackageInfo(): { root: string; msix: string } | null {
+  if (!app.isPackaged) return null;
+  const exeDir = path.dirname(process.execPath);
+  if (path.basename(exeDir).toLowerCase() !== 'app') return null;
+  const root = path.dirname(exeDir);
+  const msix = path.join(root, 'shell', 'ViceExplorerMenu.msix');
+  return fs.existsSync(msix) ? { root, msix } : null;
+}
+
+async function win11PackageRegistered(): Promise<boolean> {
+  const r = await runPowerShell(`@(Get-AppxPackage -Name ${psQuote(WIN11_PACKAGE)}).Count`);
+  return r.code === 0 && Number(r.stdout.trim()) > 0;
+}
+
+async function registerWin11Package(info: { root: string; msix: string }): Promise<boolean> {
+  const r = await runPowerShell(
+    `Add-AppxPackage -Path ${psQuote(info.msix)} -ExternalLocation ${psQuote(info.root)}`
+  );
+  return r.code === 0 && (await win11PackageRegistered());
+}
+
+async function unregisterWin11Package(): Promise<void> {
+  await runPowerShell(
+    `Get-AppxPackage -Name ${psQuote(WIN11_PACKAGE)} | Remove-AppxPackage -ErrorAction SilentlyContinue`
+  );
+}
+
 let syncing: Promise<void> | null = null;
 
 /** Make the registry match the setting. Cheap no-op when already in sync. */
@@ -212,14 +270,28 @@ export function syncExplorerContextMenu(enabled: boolean): Promise<void> {
     } catch {
       state = {};
     }
+    const win11 = win11PackageInfo();
     if (!enabled) {
       if (state.hash || (await keysPresent())) {
         await removeKeys();
         writeFileAtomicSync(stateFile(), JSON.stringify({}));
       }
+      if (win11 && (await win11PackageRegistered())) await unregisterWin11Package();
       return;
     }
+    // Icons are used by both the classic verbs and the Windows 11 DLL (it reads them from userData)
     const icons = await ensureIcons().catch(() => ({} as Record<string, string>));
+    if (win11) {
+      const registered = (await win11PackageRegistered()) || (await registerWin11Package(win11));
+      if (registered) {
+        if (state.hash || (await keysPresent())) {
+          await removeKeys();
+          writeFileAtomicSync(stateFile(), JSON.stringify({}));
+        }
+        return;
+      }
+      // Package could not be registered (e.g. certificate not trusted): fall back to classic verbs
+    }
     const content = buildRegFile(icons);
     const hash = crypto.createHash('sha256').update(content).digest('hex');
     if (state.hash === hash && (await keysPresent())) return;

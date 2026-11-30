@@ -983,7 +983,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {
           id: 'explorer-menu',
           label: 'Explorer right-click menu',
-          help: 'Right-click a folder → Vice ▸ Claude / Codex / AGY / Shell. Brings the running (tray) Vice to front, or starts it, and opens that CLI in the folder. On Windows 11 it is under “Show more options”.',
+          help: 'Right-click a folder → Vice ▸ Claude / Codex / AGY / Shell. Brings the running (tray) Vice to front, or starts it, and opens that CLI in the folder. Windows 11: shown in the new menu when the installer set up the Explorer package, otherwise under “Show more options”.',
           keywords: 'explorer context menu right click folder open here shell integration windows',
           control: toggle(
             'explorer-menu',
