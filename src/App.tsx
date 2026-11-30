@@ -1858,6 +1858,20 @@ export default function App() {
     };
   }, [modulesApi, refreshModules]);
 
+  // vice.workspace.openPreview / openDiff from a module backend (main validated the path)
+  useEffect(() => {
+    if (!modulesApi?.onWorkspaceRequest) return;
+    return modulesApi.onWorkspaceRequest((req) => {
+      if (req?.kind === 'preview' && req.path) {
+        void handleOpenFileInTab(req.line ? `${req.path}:${req.line}` : req.path);
+      } else if (req?.kind === 'diff' && req.folder) {
+        handleOpenGitDiffTab(req.folder);
+      } else if (req?.kind === 'session' && req.id) {
+        if (sessionsRef.current.some((s) => s.id === req.id)) showSessionInDock(req.id);
+      }
+    });
+  }, [modulesApi, handleOpenFileInTab, handleOpenGitDiffTab, showSessionInDock]);
+
   // Uninstalled modules close their tabs (only once main has answered at least once)
   useEffect(() => {
     if (!modulesLoaded || !modulesListOkRef.current) return;

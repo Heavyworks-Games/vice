@@ -53,6 +53,7 @@ and loads it as a local module.
     "multiInstance": false
   },
   "permissions": ["notifications", "network", "filesystem"],
+  "uses": ["agent-tools"],
   "titlebar": { "icon": "titlebar.svg", "title": "Open Steam Pipe" },
   "engines": { "vice": ">=0.1.0" }
 }
@@ -70,6 +71,8 @@ and loads it as a local module.
 | `ui.title` | no | Tab title (defaults to `name`). |
 | `ui.multiInstance` | no | Allow several tabs of the module (default: focus the existing tab). |
 | `permissions` | no | `terminal`, `notifications`, `network`, `filesystem`, `shell` (see below). |
+| `uses` | no | Other module ids this module can work with (max 16), e.g. `["agent-tools"]`. Informational: shown as "Works with" in the Module Library. The module must keep working when they are not installed — check with `vice.modules.isAvailable()` (see [Module to module](#module-to-module)). |
+| `backgroundStart` | no | `true`: start the backend with Vice (and when the module is enabled / installed) even when no tab is open — for hubs / services other modules call. Costs memory, use only when needed. Needs `backend`; shown as "Runs in background". |
 | `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can hide it (right-click the button, or Module Library → the module → "Show in title bar"). |
 
 All paths are relative and must stay inside the module folder (no absolute, `..`, drive or UNC
@@ -79,9 +82,10 @@ paths). Invalid manifests are rejected with a list of problems.
 
 | Permission | Effect |
 | --- | --- |
-| `terminal` | Required for `vice.terminal.open()` (open Claude / Codex / AGY / shell tabs). |
-| `notifications` | Required for `vice.notify()`, `new Notification(...)` and web notifications in the UI. |
-| `network`, `filesystem`, `shell` | Informational: shown to the user at install. The backend has your user's rights anyway. |
+| `terminal` | Required for `vice.terminal.open()` / `run()` (open Claude / Codex / AGY / shell tabs). |
+| `notifications` | Required for `vice.notify()` (also with `{ webhook: true }`), `new Notification(...)` and web notifications in the UI. |
+| `filesystem` | Required for `vice.agents.claudeConfigDirs()`. Otherwise informational. |
+| `network`, `shell` | Informational: shown to the user at install. The backend has your user's rights anyway. |
 
 ## 3. The backend
 
@@ -94,11 +98,17 @@ Lifecycle:
 
 - A module **with a UI** starts its backend when its tab is opened (and keeps running until Vice
   quits, the module is disabled/uninstalled, or the backend calls `app.quit()`).
-- A **backend-only** module starts with Vice.
+- A **backend-only** module starts with Vice. So does a module with a UI and
+  `"backgroundStart": true`.
+- Another module's `vice.modules.call()` starts the backend too (if it isn't running).
 - On a crash the module is marked *crashed* (the error shows the exit code and the last stderr
   lines) and restarted automatically up to 3 times (1 s, 3 s, 9 s). **Reload** restarts it manually.
 - When the backend is stopped (disable, uninstall, quit, reload) `app` emits `before-quit`,
   `will-quit` and `quit` first, with ~2 s to finish.
+- **Before an uninstall** Vice starts the backend if needed (even when disabled) and runs your
+  `vice.on('uninstall', cb)` handlers, waiting up to 5 s for their promises: undo anything you
+  wrote *outside* `dataDir` there (config entries in other tools, registry keys, ...). The data
+  folder itself is deleted by Vice.
 
 ### `require('electron')` — compatibility layer
 
@@ -137,11 +147,85 @@ vice.moduleId; vice.moduleDir; vice.dataDir;
 vice.ui.send('channel', data);          // event to every open tab of this module
 await vice.ui.open();                   // open / focus the module tab
 await vice.notify('Title', 'Body');     // needs "notifications"
+await vice.notify('Build done', 'v1.2 uploaded', { webhook: true }); // also to the user's webhook (phone)
 vice.storage.set('key', { any: 'json' }); vice.storage.get('key', fallback); vice.storage.delete('key');
 await vice.terminal.open({ tool: 'claude', cwd: 'C:\\code\\game' }); // 'claude' | 'codex' | 'agy' | 'shell', needs "terminal"
 vice.theme.get();                       // { id, name, isLight, dark, colors: { bg, panel, text, accent, ... } }
 vice.on('theme', (theme) => {});
 vice.on('ui-open' | 'ui-close', ({ guestId }) => {});
+vice.on('uninstall', async () => {});   // clean up outside dataDir (max 5 s)
+vice.on('modules-change', () => {});    // a module was installed / removed / enabled / disabled
+
+// Vice UI
+await vice.workspace.openPreview('C:\\code\\game\\README.md', 12); // preview tab (line highlighted)
+await vice.workspace.openDiff('C:\\code\\game');                     // git diff / review tab
+
+// Agent CLIs
+vice.agents.viceExecutable;             // Vice's exe (with ELECTRON_RUN_AS_NODE=1 it is a plain Node)
+await vice.agents.claudeConfigDirs();   // ['', 'C:\\Users\\me\\.vice\\claude-profiles\\work'], needs "filesystem"
+```
+
+- `vice.notify(title, body, { webhook: true })` additionally sends the message to the webhook the
+  user configured in Vice's settings (Discord / Slack / Telegram / custom). Nothing is sent when
+  none is configured; webhook errors are only logged (the promise still resolves).
+- `vice.workspace.*` paths must be absolute, local (no network paths), and exist. Vice brings its
+  window to the front and opens / focuses the tab.
+- `vice.agents.claudeConfigDirs()` lists the Claude Code config folders Vice manages: `''` is the
+  default account (`~/.claude`, `CLAUDE_CONFIG_DIR` unset), followed by the config folder of every
+  extra Claude account profile (existing folders, no duplicates).
+
+### Module to module
+
+A module can offer functions to other modules and call theirs. Arguments and results must be
+JSON-serializable (they are copied, like `JSON.parse(JSON.stringify(x))`).
+
+```js
+// Module "agent-tools" (the provider)
+vice.exports.handle('registerTools', (ctx, specs) => {
+  // ctx.from = id of the calling module (use it to authorize / namespace)
+  return { registered: specs.length };
+});
+
+// Any other module (the consumer) — agent-tools is OPTIONAL
+if (vice.modules.isAvailable('agent-tools')) {
+  try {
+    await vice.modules.call('agent-tools', 'registerTools', [specs]);
+  } catch (err) {
+    vice.log('agent-tools unavailable:', err.code, err.message); // keep working without it
+  }
+}
+vice.modules.on('change', () => { /* re-check isAvailable(), e.g. register again */ });
+await vice.modules.open('agent-tools'); // open / focus another module's tab
+```
+
+- `vice.exports.handle(name, fn)` registers (or replaces) an export; `fn(ctx, ...args)` may be
+  async. `vice.exports.remove(name)` removes it. Register exports at the top level of your backend
+  (or within ~2 s of startup) so calls that started your backend find them.
+- `vice.modules.call(id, name, args?, { timeoutMs? })` starts the target's backend if needed,
+  waits until it has loaded, and resolves with the handler's return value. Failures reject with an
+  `Error` whose `code` is `'MODULE_UNAVAILABLE'` (not installed, disabled, could not start, or
+  crashed / stopped during the call), `'NO_EXPORT'` (no such export, or no backend) or `'TIMEOUT'`
+  (default 60 s, `timeoutMs` up to 30 min). An error thrown by the handler is rethrown with its
+  message (and its `code`, if it is a string).
+- `vice.modules.isAvailable(id)` (installed **and** enabled) and `vice.modules.list()`
+  (`{ id, name, version, enabled, uses, iconDataUrl }` of every installed module) are synchronous
+  and kept up to date by Vice; `vice.modules.on('change')` / `vice.on('modules-change')` fire when
+  they change. `iconDataUrl` is the module's icon as a `data:` URL (icons up to 64 KB), so your
+  tab can show other modules' icons (module tabs can't load other modules' files).
+- `vice.modules.open(id)` opens / focuses another module's tab; it rejects with `code`
+  `'MODULE_UNAVAILABLE'` (not installed / disabled) or `'NO_UI'` (no tab).
+- List optional partners in the manifest's `uses` so users see "Works with ..." in the Module
+  Library. Never require them: a module must work on its own.
+
+### Terminal sessions
+
+Every terminal Vice starts (Claude, Codex, AGY, shell) gets the environment variable
+`VICE_SESSION_ID=<session id>`, inherited by everything started in it — e.g. an MCP server that
+Claude Code launches. Such a program can pass the id to your module, which can then look it up:
+
+```js
+const s = await vice.sessions.get(sessionId); // { id, title, tool, cwd, status } | null (no permission needed)
+await vice.sessions.focus(sessionId);         // bring that tab to the front ("jump to the agent")
 ```
 
 Types for all of this: [`sdk/vice-module.d.ts`](../sdk/vice-module.d.ts).

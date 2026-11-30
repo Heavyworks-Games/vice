@@ -664,6 +664,9 @@ export class PtyManager extends EventEmitter {
     }
     const cwd = requestedExists ? normalizeWinPath(req.cwd as string) : os.homedir();
     const { spawn, env, profileMeta } = this.buildSpawnSpec({ ...req, cwd });
+    // Lets programs started inside the session (e.g. an MCP server launched by Claude Code) tell
+    // Vice modules which tab they belong to (vice.sessions.get / focus).
+    env.VICE_SESSION_ID = id;
 
     const cols = Math.max(40, req.cols || 120);
     const rows = Math.max(12, req.rows || 34);

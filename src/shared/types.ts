@@ -500,6 +500,11 @@ export interface ViceModuleManifest {
     multiInstance?: boolean;
   };
   permissions?: ViceModulePermission[];
+  /** Other module ids this module can work with (optional, informational), e.g. ["agent-tools"]. */
+  uses?: string[];
+  /** Start the backend with Vice (and on enable/install) even when no tab is open, for hubs /
+   *  services other modules call. Costs memory: use only when needed. Needs a "backend". */
+  backgroundStart?: boolean;
   /** Opt-in button in Vice's title bar (left of Vice's own icons) that opens the module's tab.
    *  Needs a "ui". icon defaults to the module icon; title is the tooltip. */
   titlebar?: { icon?: string; title?: string };
@@ -593,6 +598,13 @@ export interface ModuleViewInfo {
   iconUrl?: string;
 }
 
+/** A module backend asked Vice to show a file preview / git diff tab (vice.workspace.*). */
+export type ModuleWorkspaceRequest =
+  | { kind: 'preview'; path: string; line?: number }
+  | { kind: 'diff'; folder: string }
+  /** vice.sessions.focus(): bring that terminal session's tab to front. */
+  | { kind: 'session'; id: string };
+
 export interface ModulesAPI {
   list: () => Promise<InstalledModule[]>;
   registry: (force?: boolean) => Promise<ModuleRegistryResult>;
@@ -617,6 +629,9 @@ export interface ModulesAPI {
   onOpenRequest: (cb: (payload: { id: string }) => void) => () => void;
   /** Optional (additive): backend asked Vice to close its tab(s) (BrowserWindow stub .close()). */
   onCloseRequest?: (cb: (payload: { id: string }) => void) => () => void;
+  /** Optional (additive): a module backend asked to open a preview / git diff tab (main validated the
+   *  path) or to focus a terminal session tab. */
+  onWorkspaceRequest?: (cb: (req: ModuleWorkspaceRequest) => void) => () => void;
 }
 
 export interface TermDeskAPI {

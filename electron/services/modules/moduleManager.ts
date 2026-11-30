@@ -15,7 +15,9 @@ import {
   type WebContents,
 } from 'electron';
 import { getTerminalTheme } from '../../../src/shared/themes';
-import { isStrictChildOf, isUncOrDevicePath } from '../pathPolicy';
+import { isStrictChildOf, isUncOrDevicePath, pathPolicy } from '../pathPolicy';
+import { sendWebhookNotification } from '../notifier';
+import { getDefaultClaudeDir, normalizeWinPath } from '../settingsStore';
 import {
   ManifestError,
   isInsideDir,
@@ -34,13 +36,15 @@ import {
   scaffoldModule,
   slugToModuleId,
 } from './installer';
-import { ModuleRuntime, type RuntimeLaunch } from './runtime';
+import { ModuleCallError, ModuleRuntime, type RuntimeLaunch } from './runtime';
 import { ensureModuleSession, forgetModuleSession, modulePartition, moduleIdForSession, MODULE_SCHEME } from './protocol';
-import type { HostInitPayload, HostRequestMethod, ViceThemeInfo } from './hostProtocol';
+import type { HostInitPayload, HostModuleInfo, HostRequestMethod, HostSessionInfo, ViceThemeInfo } from './hostProtocol';
 import type {
   AppSettings,
   InstalledModule,
   ModuleRegistryResult,
+  ModuleWorkspaceRequest,
+  TerminalSession,
   ModuleViewInfo,
   ViceModuleManifest,
   ViceModulePermission,
@@ -57,6 +61,8 @@ export interface ModuleManagerDeps {
     tool: ModuleTerminalTool,
     extra?: { run?: { command: string; args: string[] }; title?: string }
   ) => void;
+  /** Live terminal sessions (vice.sessions.get / focus). */
+  getSessions: () => TerminalSession[];
   /** Absolute dist-electron/moduleHost.js */
   hostScriptPath: string;
   /** Absolute dist-electron/modulePreload.js */
@@ -84,6 +90,45 @@ const EXECUTABLE_EXT = new Set([
 
 const TERMINAL_TOOLS: readonly ModuleTerminalTool[] = ['claude', 'codex', 'agy', 'shell'];
 const AUTO_OPEN_SUPPRESS_MS = 15_000;
+/** vice.modules.call timeouts. */
+const CALL_TIMEOUT_DEFAULT_MS = 60_000;
+const CALL_TIMEOUT_MAX_MS = 30 * 60_000;
+/** Uninstall hook: time to start the backend, then time for its vice.on('uninstall') handlers. */
+const UNINSTALL_START_MS = 10_000;
+const UNINSTALL_HOOK_MS = 5_000;
+/** vice.modules.list() iconDataUrl: max icon file size. */
+const ICON_DATA_MAX_BYTES = 64 * 1024;
+const ICON_MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.gif': 'image/gif',
+};
+
+/** Backends that start with Vice / on enable+install (not only when their tab opens). */
+function startsInBackground(manifest: ViceModuleManifest | undefined): boolean {
+  return Boolean(manifest?.backend && (!manifest.ui || manifest.backgroundStart));
+}
+
+/** Reject after `ms` with `onTimeout()`; the original promise keeps running. */
+function withTimeout<T>(p: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(onTimeout()), Math.max(1, ms));
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      }
+    );
+  });
+}
 
 function errMessage(err: unknown): string {
   return (err as Error)?.message || String(err);
@@ -124,6 +169,11 @@ export class ModuleManager {
   private readonly notifications = new Map<number, Notification>();
   private readonly busy = new Set<string>();
   private nextNotificationId = 1;
+  /** Modules whose backend may start while disabled, only to run its uninstall hook. */
+  private readonly uninstalling = new Set<string>();
+  private lastHostModulesJson = '';
+  /** id -> icon data: URL, keyed by file path + size + mtime (re-read when the icon changes). */
+  private readonly iconDataCache = new Map<string, { key: string; url: string | undefined }>();
   private changedTimer: NodeJS.Timeout | null = null;
   private lastThemeId = '';
   private quitting = false;
@@ -160,7 +210,7 @@ export class ModuleManager {
       for (const entry of this.store.list()) {
         if (!entry.enabled) continue;
         const manifest = this.tryManifest(entry).manifest;
-        if (manifest?.backend && !manifest.ui) this.runtimeFor(entry.id).start().catch(() => {});
+        if (startsInBackground(manifest)) this.runtimeFor(entry.id).start().catch(() => {});
       }
     }, 1500);
   }
@@ -313,7 +363,67 @@ export class ModuleManager {
     this.changedTimer = setTimeout(() => {
       this.changedTimer = null;
       this.sendToRenderer('modules:changed', this.list());
+      this.pushModulesToHosts();
     }, 40);
+  }
+
+  /** What vice.modules.list() / isAvailable() see in every backend. */
+  private hostModuleList(): HostModuleInfo[] {
+    return this.store.list().map((entry) => {
+      const manifest = this.tryManifest(entry).manifest;
+      const info: HostModuleInfo = {
+        id: entry.id,
+        name: manifest?.name || entry.id,
+        version: manifest?.version || '?',
+        enabled: entry.enabled && Boolean(manifest),
+      };
+      if (manifest?.uses?.length) info.uses = [...manifest.uses];
+      const iconDataUrl = this.iconDataUrlFor(entry, manifest);
+      if (iconDataUrl) info.iconDataUrl = iconDataUrl;
+      return info;
+    });
+  }
+
+  private iconDataUrlFor(entry: ModuleStateEntry, manifest: ViceModuleManifest | undefined): string | undefined {
+    const file = manifest?.icon ? resolveInsideModule(this.dirOf(entry), manifest.icon) : null;
+    if (!file) {
+      this.iconDataCache.delete(entry.id);
+      return undefined;
+    }
+    let key: string;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > ICON_DATA_MAX_BYTES) {
+        this.iconDataCache.delete(entry.id);
+        return undefined;
+      }
+      key = `${file}|${st.size}|${st.mtimeMs}`;
+    } catch {
+      this.iconDataCache.delete(entry.id);
+      return undefined;
+    }
+    const hit = this.iconDataCache.get(entry.id);
+    if (hit && hit.key === key) return hit.url;
+    let url: string | undefined;
+    const mime = ICON_MIME[path.extname(file).toLowerCase()];
+    if (mime) {
+      try {
+        url = `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
+      } catch {
+        url = undefined;
+      }
+    }
+    this.iconDataCache.set(entry.id, { key, url });
+    return url;
+  }
+
+  /** Push the installed-modules list to running backends when it changed. */
+  private pushModulesToHosts(): void {
+    const list = this.hostModuleList();
+    const json = JSON.stringify(list);
+    if (json === this.lastHostModulesJson) return;
+    this.lastHostModulesJson = json;
+    for (const rt of this.runtimes.values()) rt.notify({ t: 'modules', list });
   }
 
   private sendToRenderer(channel: string, payload: unknown): void {
@@ -391,7 +501,7 @@ export class ModuleManager {
     if (this.quitting) return { launch: null, error: 'Vice is quitting.' };
     const entry = this.store.get(id);
     if (!entry) return { launch: null, error: 'Module is not installed.' };
-    if (!entry.enabled) return { launch: null, error: 'Module is disabled.' };
+    if (!entry.enabled && !this.uninstalling.has(id)) return { launch: null, error: 'Module is disabled.' };
     const { manifest, error } = this.tryManifest(entry);
     if (!manifest) return { launch: null, error };
     const dir = this.dirOf(entry);
@@ -440,6 +550,8 @@ export class ModuleManager {
       guests: Array.from(this.guests.get(id) || [])
         .filter((wc) => !wc.isDestroyed())
         .map((wc) => ({ guestId: wc.id, url: wc.getURL(), loaded: !wc.isLoading() })),
+      modules: this.hostModuleList(),
+      viceExecutable: process.execPath,
     };
     return { launch: { hostPath: this.deps.hostScriptPath, cwd: dir, env, init } };
   }
@@ -534,13 +646,12 @@ export class ModuleManager {
         if (!this.hasPermission(id, 'notifications')) {
           throw new Error('Notifications need the "notifications" permission in vice-module.json.');
         }
+        const title = str(params.title, 200) || this.moduleName(id);
+        const body = str(params.body, 2000);
+        if (params.webhook === true) this.sendModuleWebhook(id, title, body);
         if (!Notification.isSupported()) return null;
         const nid = this.nextNotificationId++;
-        const n = new Notification({
-          title: str(params.title, 200) || this.moduleName(id),
-          body: str(params.body, 2000),
-          silent: params.silent === true,
-        });
+        const n = new Notification({ title, body, silent: params.silent === true });
         this.notifications.set(nid, n);
         const forget = () => this.notifications.delete(nid);
         n.on('click', () => {
@@ -748,6 +859,50 @@ export class ModuleManager {
         else this.releaseShortcuts(id, str(params.accelerator, 100).trim());
         return null;
       }
+      case 'modules.call':
+        return this.callModuleExport(id, params);
+      case 'modules.open': {
+        const target = str(params.id, 100);
+        const entry = isValidModuleId(target) ? this.store.get(target) : undefined;
+        const manifest = entry?.enabled ? this.tryManifest(entry).manifest : undefined;
+        if (!entry || !entry.enabled || !manifest) {
+          throw new ModuleCallError(`Module "${target}" is not installed or disabled.`, 'MODULE_UNAVAILABLE');
+        }
+        if (!manifest.ui) throw new ModuleCallError(`Module "${target}" has no UI.`, 'NO_UI');
+        this.requestOpen(target, false);
+        return null;
+      }
+      case 'sessions.get': {
+        const s = this.liveSession(str(params.id, 200));
+        if (!s) return null;
+        const info: HostSessionInfo = { id: s.id, title: s.title, tool: s.tool, cwd: s.cwd, status: s.status };
+        return info;
+      }
+      case 'sessions.focus': {
+        const sid = str(params.id, 200);
+        if (!this.liveSession(sid)) throw new Error(`Unknown Vice session: ${sid}`);
+        this.sendWorkspaceRequest({ kind: 'session', id: sid });
+        return null;
+      }
+      case 'workspace.openPreview': {
+        const file = this.resolveWorkspacePath(str(params.path, 4000), 'file');
+        const line = typeof params.line === 'number' && Number.isInteger(params.line) && params.line > 0 ? params.line : undefined;
+        pathPolicy.addRoot(file);
+        this.sendWorkspaceRequest(line ? { kind: 'preview', path: file, line } : { kind: 'preview', path: file });
+        return null;
+      }
+      case 'workspace.openDiff': {
+        const folder = this.resolveWorkspacePath(str(params.folder, 4000), 'folder');
+        pathPolicy.addRoot(folder);
+        this.sendWorkspaceRequest({ kind: 'diff', folder });
+        return null;
+      }
+      case 'agents.claudeConfigDirs': {
+        if (!this.hasPermission(id, 'filesystem')) {
+          throw new Error('vice.agents.claudeConfigDirs needs the "filesystem" permission in vice-module.json.');
+        }
+        return this.claudeConfigDirs();
+      }
       case 'app.quit':
         setTimeout(() => this.runtimes.get(id)?.stop().catch(() => {}), 0);
         return null;
@@ -757,6 +912,112 @@ export class ModuleManager {
       default:
         throw new Error(`Unknown request: ${String(method)}`);
     }
+  }
+
+  /** vice.notify(..., { webhook: true }): best effort, never fails the notify call. */
+  private sendModuleWebhook(id: string, title: string, body: string): void {
+    const url = String(this.deps.getSettings().webhookUrl || '').trim();
+    if (!url) return;
+    sendWebhookNotification(url, { kind: 'done', title, body })
+      .then((res) => {
+        if (!res.ok) console.warn(`[modules] ${id}: webhook notification failed: ${res.error || 'unknown error'}`);
+      })
+      .catch((err) => console.warn(`[modules] ${id}: webhook notification failed: ${errMessage(err)}`));
+  }
+
+  /** vice.modules.call(target, name, args, { timeoutMs }) from module `from`. */
+  private async callModuleExport(from: string, params: Record<string, unknown>): Promise<unknown> {
+    const target = typeof params.id === 'string' ? params.id : '';
+    const name = typeof params.name === 'string' ? params.name : '';
+    const args = Array.isArray(params.args) ? params.args : [];
+    const rawTimeout = typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) ? params.timeoutMs : CALL_TIMEOUT_DEFAULT_MS;
+    const timeoutMs = Math.min(CALL_TIMEOUT_MAX_MS, Math.max(1, Math.floor(rawTimeout)));
+    if (!name || name.length > 128) throw new Error('vice.modules.call: name must be a non-empty string (max 128 chars).');
+    const unavailable = (why: string) => new ModuleCallError(`Module "${target}" is not available: ${why}`, 'MODULE_UNAVAILABLE');
+    if (!isValidModuleId(target)) throw unavailable('invalid module id.');
+    const entry = this.store.get(target);
+    if (!entry) throw unavailable('it is not installed.');
+    if (!entry.enabled) throw unavailable('it is disabled.');
+    if (this.busy.has(target) || this.uninstalling.has(target)) throw unavailable('it is being installed, updated or removed.');
+    const { manifest, error } = this.tryManifest(entry);
+    if (!manifest) throw unavailable(error || 'invalid vice-module.json.');
+    if (!manifest.backend) throw new ModuleCallError(`Module "${target}" has no backend, so it has no export "${name}".`, 'NO_EXPORT');
+    const deadline = Date.now() + timeoutMs;
+    const took = timeoutMs < 1000 ? `${timeoutMs} ms` : `${Math.round(timeoutMs / 100) / 10} s`;
+    const timeoutErr = () => new ModuleCallError(`${target}.${name}() timed out after ${took}.`, 'TIMEOUT');
+    const rt = this.runtimeFor(target);
+    try {
+      await withTimeout(rt.start(), deadline - Date.now(), timeoutErr);
+    } catch (err) {
+      if (err instanceof ModuleCallError) throw err;
+      throw unavailable(`its backend could not start (${errMessage(err)}).`);
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw timeoutErr();
+    try {
+      return await rt.callExport(name, args, from, remaining);
+    } catch (err) {
+      // The runtime only knows the remaining time; report the caller's full timeout.
+      if (err instanceof ModuleCallError && err.code === 'TIMEOUT') throw timeoutErr();
+      throw err;
+    }
+  }
+
+  /** Absolute, local (non-UNC), existing, non-secret file / folder for vice.workspace.*. */
+  private resolveWorkspacePath(raw: string, kind: 'file' | 'folder'): string {
+    if (!raw || !path.isAbsolute(raw) || isUncOrDevicePath(raw)) {
+      throw new Error(`An absolute local ${kind} path is required.`);
+    }
+    const resolved = pathPolicy.resolveLocal(raw);
+    if (!resolved) throw new Error(`Access denied: ${raw}`);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      throw new Error(`${kind === 'file' ? 'File' : 'Folder'} not found: ${resolved}`);
+    }
+    if (kind === 'file' && !st.isFile()) throw new Error(`Not a file: ${resolved}`);
+    if (kind === 'folder' && !st.isDirectory()) throw new Error(`Not a folder: ${resolved}`);
+    return resolved;
+  }
+
+  private liveSession(sessionId: string): TerminalSession | undefined {
+    if (!sessionId) return undefined;
+    try {
+      return this.deps.getSessions().find((s) => s.id === sessionId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private sendWorkspaceRequest(req: ModuleWorkspaceRequest): void {
+    const win = this.deps.getMainWindow();
+    if (!win || win.isDestroyed()) throw new Error('The Vice window is not open.');
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+    this.sendToRenderer('modules:workspaceRequest', req);
+  }
+
+  /** '' = default Claude profile (CLAUDE_CONFIG_DIR unset), then every extra profile's config dir. */
+  private claudeConfigDirs(): string[] {
+    const out = [''];
+    const seen = new Set<string>([getDefaultClaudeDir().toLowerCase()]);
+    for (const profile of this.deps.getSettings().profiles || []) {
+      if (profile.isDefault || !profile.configDir || !path.isAbsolute(profile.configDir)) continue;
+      if (isUncOrDevicePath(profile.configDir)) continue;
+      const dir = normalizeWinPath(profile.configDir);
+      const key = dir.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        if (!fs.statSync(dir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      out.push(dir);
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------
@@ -1058,7 +1319,7 @@ export class ModuleManager {
       installedAt: Date.now(),
       grantedPermissions: manifest.permissions || [],
     });
-    if (manifest.backend && !manifest.ui) this.runtimeFor(manifest.id).start().catch(() => {});
+    if (startsInBackground(manifest)) this.runtimeFor(manifest.id).start().catch(() => {});
     this.emitChanged();
     return this.get(manifest.id);
   }
@@ -1190,7 +1451,7 @@ export class ModuleManager {
       const entry = this.store.get(id)!;
       if (entry.enabled) {
         const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
-        if (finalManifest.backend && (!finalManifest.ui || hasTab)) this.runtimeFor(id).start().catch(() => {});
+        if (finalManifest.backend && (startsInBackground(finalManifest) || hasTab)) this.runtimeFor(id).start().catch(() => {});
         for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
       }
       this.emitChanged();
@@ -1211,6 +1472,7 @@ export class ModuleManager {
     if (this.busy.has(id)) throw new Error('This module is being installed / updated.');
     this.busy.add(id);
     try {
+      await this.runUninstallHook(id, entry);
       await this.runtimes.get(id)?.stop();
       this.runtimes.delete(id);
       this.store.remove(id);
@@ -1233,6 +1495,26 @@ export class ModuleManager {
     } finally {
       this.busy.delete(id);
       this.emitChanged();
+    }
+  }
+
+  /**
+   * Give the backend a chance to undo what it wrote outside its data folder (vice.on('uninstall')):
+   * start it if needed (even when disabled), send 'uninstall', wait up to 5 s. Never throws.
+   */
+  private async runUninstallHook(id: string, entry: ModuleStateEntry): Promise<void> {
+    const manifest = this.tryManifest(entry).manifest;
+    if (!manifest?.backend) return;
+    this.uninstalling.add(id);
+    try {
+      const rt = this.runtimeFor(id);
+      await withTimeout(rt.start(), UNINSTALL_START_MS, () => new Error('backend did not start in time'));
+      const handled = await rt.runUninstallHook(UNINSTALL_HOOK_MS);
+      if (handled) console.log(`[modules] ${id}: uninstall hook finished`);
+    } catch (err) {
+      console.warn(`[modules] ${id}: uninstall hook skipped: ${errMessage(err)}`);
+    } finally {
+      this.uninstalling.delete(id);
     }
   }
 
@@ -1268,7 +1550,7 @@ export class ModuleManager {
       for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
     } else {
       const manifest = this.tryManifest(entry).manifest;
-      if (manifest?.backend && !manifest.ui) this.runtimeFor(id).start().catch(() => {});
+      if (startsInBackground(manifest)) this.runtimeFor(id).start().catch(() => {});
     }
     this.emitChanged();
     return this.get(id);
@@ -1310,7 +1592,7 @@ export class ModuleManager {
     if (entry.enabled && manifest.backend) {
       const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
       const rt = this.runtimeFor(id);
-      if (rt.running || hasTab || !manifest.ui || rt.state === 'crashed') await rt.restart();
+      if (rt.running || hasTab || startsInBackground(manifest) || rt.state === 'crashed') await rt.restart();
     }
     for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
   }

@@ -14,7 +14,10 @@ export const MODULE_PERMISSIONS: readonly ViceModulePermission[] = [
   'shell',
 ];
 
-const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
+/** Max entries of the informational "uses" list. */
+const MAX_USES = 16;
+
+const WINDOWS_RESERVED =/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
 
 export function isValidModuleId(id: unknown): id is string {
   if (typeof id !== 'string' || !MODULE_ID_RE.test(id)) return false;
@@ -170,6 +173,29 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
         }
       }
       out.permissions = perms;
+    }
+  }
+
+  if (m.uses !== undefined) {
+    if (!Array.isArray(m.uses)) {
+      problems.push('"uses" must be an array of module ids (e.g. ["agent-tools"]).');
+    } else if (m.uses.length > MAX_USES) {
+      problems.push(`"uses" can list at most ${MAX_USES} modules.`);
+    } else {
+      const uses: string[] = [];
+      for (const u of m.uses) {
+        if (!isValidModuleId(u)) problems.push(`"uses" contains an invalid module id: ${JSON.stringify(u)}.`);
+        else if (!uses.includes(u)) uses.push(u);
+      }
+      out.uses = uses;
+    }
+  }
+
+  if (m.backgroundStart !== undefined) {
+    if (typeof m.backgroundStart !== 'boolean') problems.push('"backgroundStart" must be true or false.');
+    else if (m.backgroundStart) {
+      if (!m.backend) problems.push('"backgroundStart" needs a "backend".');
+      else out.backgroundStart = true;
     }
   }
 

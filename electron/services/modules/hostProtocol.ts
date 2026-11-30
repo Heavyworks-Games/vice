@@ -27,6 +27,30 @@ export interface ViceThemeInfo {
   };
 }
 
+/** One installed module as seen by other modules (vice.modules.list()). */
+export interface HostModuleInfo {
+  id: string;
+  name: string;
+  version: string;
+  /** Installed AND enabled with a valid manifest (= vice.modules.isAvailable(id)). */
+  enabled: boolean;
+  uses?: string[];
+  /** The module icon as a data: URL (<= 64 KB), so other modules' tabs can show it. */
+  iconDataUrl?: string;
+}
+
+/** vice.sessions.get(): read-only metadata of a live Vice terminal session. */
+export interface HostSessionInfo {
+  id: string;
+  title: string;
+  tool: string;
+  cwd: string;
+  status: string;
+}
+
+/** Error codes of vice.modules.call (set as `err.code` in the calling backend). */
+export type ModuleCallErrorCode = 'MODULE_UNAVAILABLE' | 'NO_EXPORT' | 'TIMEOUT' | 'NO_UI';
+
 export interface HostInitPayload {
   moduleId: string;
   moduleDir: string;
@@ -43,6 +67,10 @@ export interface HostInitPayload {
   uiUrl: string;
   /** Module tabs already open when the backend starts. */
   guests: Array<{ guestId: number; url: string; loaded: boolean }>;
+  /** Installed modules at start (updated with { t: 'modules' }). */
+  modules: HostModuleInfo[];
+  /** process.execPath of Vice's main process (vice.agents.viceExecutable). */
+  viceExecutable: string;
 }
 
 /** main -> host */
@@ -50,19 +78,27 @@ export type MainToHost =
   | { t: 'init'; payload: HostInitPayload }
   | { t: 'invoke'; id: number; channel: string; args: unknown[]; guestId: number; url: string }
   | { t: 'send'; channel: string; args: unknown[]; guestId: number; url: string }
-  | { t: 'host-result'; id: number; ok: boolean; result?: unknown; error?: string }
+  | { t: 'host-result'; id: number; ok: boolean; result?: unknown; error?: string; code?: string }
   | { t: 'theme'; theme: ViceThemeInfo }
   | { t: 'ui-attached'; guestId: number; url: string }
   | { t: 'ui-loaded'; guestId: number; url: string }
   | { t: 'ui-detached'; guestId: number }
   | { t: 'notification-click'; nid: number }
   | { t: 'shortcut'; accelerator: string }
+  /** Another module (`from`) calls this module's vice.exports handler `name`. */
+  | { t: 'export-call'; id: number; name: string; args: unknown[]; from: string }
+  /** The installed-modules list changed. */
+  | { t: 'modules'; list: HostModuleInfo[] }
+  /** The module is about to be uninstalled: run vice.on('uninstall') handlers, then reply. */
+  | { t: 'uninstall'; id: number }
   | { t: 'shutdown' };
 
 /** host -> main */
 export type HostToMain =
   | { t: 'ready' }
   | { t: 'invoke-result'; id: number; ok: boolean; result?: unknown; error?: string }
+  | { t: 'export-result'; id: number; ok: boolean; result?: unknown; error?: string; code?: string }
+  | { t: 'uninstall-done'; id: number; handled: boolean }
   | { t: 'ui-send'; channel: string; args: unknown[]; target?: number }
   | { t: 'request'; id: number; method: HostRequestMethod; params: Record<string, unknown> };
 
@@ -85,4 +121,11 @@ export type HostRequestMethod =
   | 'app.quit'
   | 'app.relaunch'
   | 'shortcut.register'
-  | 'shortcut.unregister';
+  | 'shortcut.unregister'
+  | 'modules.call'
+  | 'modules.open'
+  | 'sessions.get'
+  | 'sessions.focus'
+  | 'workspace.openPreview'
+  | 'workspace.openDiff'
+  | 'agents.claudeConfigDirs';

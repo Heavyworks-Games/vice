@@ -1058,6 +1058,38 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
+.modlib-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.modlib-uses-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+.modlib-uses-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+}
+.modlib-uses-item.is-on .modlib-uses-dot {
+  background: var(--accent-shell);
+}
+.modlib-uses-item.is-off .modlib-uses-dot {
+  background: transparent;
+  border: 1px solid var(--text-muted);
+}
+.modlib-uses-item.is-missing {
+  color: var(--text-muted);
+}
+.modlib-uses-state {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
 .modlib-error-pre {
   margin: 0;
   max-height: 160px;

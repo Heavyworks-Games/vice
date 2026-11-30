@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { utilityProcess, type UtilityProcess } from 'electron';
 import type { ViceModuleRuntimeState } from '../../../src/shared/types';
-import type { HostInitPayload, HostRequestMethod, HostToMain, MainToHost } from './hostProtocol';
+import type { HostInitPayload, HostRequestMethod, HostToMain, MainToHost, ModuleCallErrorCode } from './hostProtocol';
 
 const INVOKE_TIMEOUT_MS = 120_000;
 const READY_TIMEOUT_MS = 20_000;
@@ -10,6 +10,13 @@ const MAX_AUTO_RESTARTS = 3;
 const RESTART_BACKOFF_MS = [1_000, 3_000, 9_000];
 const STABLE_RESET_MS = 60_000;
 const LOG_LINES = 500;
+
+/** Error with a machine-readable `code` (vice.modules.call errors). */
+export class ModuleCallError extends Error {
+  constructor(message: string, readonly code: ModuleCallErrorCode | string) {
+    super(message);
+  }
+}
 
 export interface RuntimeLaunch {
   hostPath: string;
@@ -48,6 +55,9 @@ export class ModuleRuntime extends EventEmitter {
   private ready = false;
   private readyWaiters: Array<{ resolve: () => void; reject: (e: Error) => void }> = [];
   private pending = new Map<number, Pending>();
+  /** vice.modules.call -> this module's exports (rejected with MODULE_UNAVAILABLE on exit). */
+  private exportPending = new Map<number, Pending>();
+  private uninstallWaiters = new Map<number, (handled: boolean) => void>();
   private seq = 1;
   private intentionalStop = false;
   private autoRestarts = 0;
@@ -191,6 +201,23 @@ export class ModuleRuntime extends EventEmitter {
         else p.reject(new Error(msg.error || 'Module handler failed.'));
         break;
       }
+      case 'export-result': {
+        const p = this.exportPending.get(msg.id);
+        if (!p) return;
+        this.exportPending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.ok) p.resolve(msg.result);
+        else p.reject(new ModuleCallError(msg.error || 'Module export failed.', typeof msg.code === 'string' ? msg.code : ''));
+        break;
+      }
+      case 'uninstall-done': {
+        const w = this.uninstallWaiters.get(msg.id);
+        if (w) {
+          this.uninstallWaiters.delete(msg.id);
+          w(msg.handled === true);
+        }
+        break;
+      }
       case 'ui-send':
         if (typeof msg.channel === 'string') {
           this.deps.onUiSend(msg.channel, Array.isArray(msg.args) ? msg.args : [], typeof msg.target === 'number' ? msg.target : undefined);
@@ -201,7 +228,15 @@ export class ModuleRuntime extends EventEmitter {
         this.deps
           .onRequest(msg.method, msg.params || {})
           .then((result) => this.post({ t: 'host-result', id, ok: true, result }))
-          .catch((err: Error) => this.post({ t: 'host-result', id, ok: false, error: err?.message || String(err) }));
+          .catch((err: Error & { code?: unknown }) =>
+            this.post({
+              t: 'host-result',
+              id,
+              ok: false,
+              error: err?.message || String(err),
+              code: typeof err?.code === 'string' ? err.code : undefined,
+            })
+          );
         break;
       }
       default:
@@ -229,6 +264,13 @@ export class ModuleRuntime extends EventEmitter {
       p.reject(stopErr);
     }
     this.pending.clear();
+    for (const [, p] of this.exportPending) {
+      clearTimeout(p.timer);
+      p.reject(new ModuleCallError(`Module "${this.deps.id}" ${this.intentionalStop ? 'was stopped' : 'crashed'} during the call.`, 'MODULE_UNAVAILABLE'));
+    }
+    this.exportPending.clear();
+    for (const [, w] of this.uninstallWaiters) w(false);
+    this.uninstallWaiters.clear();
     for (const w of this.readyWaiters.splice(0)) w.reject(stopErr);
     const exitWaiters = this.exitWaiters.splice(0);
     for (const w of exitWaiters) w();
@@ -317,6 +359,53 @@ export class ModuleRuntime extends EventEmitter {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(new Error('Module backend is not running.'));
+      }
+    });
+  }
+
+  /**
+   * Call a vice.exports handler of this (already ready) backend for module `from`.
+   * Rejects with ModuleCallError (MODULE_UNAVAILABLE / NO_EXPORT / TIMEOUT / handler code).
+   */
+  callExport(name: string, args: unknown[], from: string, timeoutMs: number): Promise<unknown> {
+    if (!this.ready) {
+      return Promise.reject(new ModuleCallError(`Module "${this.deps.id}" is not running.`, 'MODULE_UNAVAILABLE'));
+    }
+    return new Promise((resolve, reject) => {
+      const id = this.seq++;
+      const timer = setTimeout(() => {
+        this.exportPending.delete(id);
+        reject(new ModuleCallError(`${this.deps.id}.${name}() timed out.`, 'TIMEOUT'));
+      }, Math.max(1, timeoutMs));
+      this.exportPending.set(id, { resolve, reject, timer });
+      if (!this.post({ t: 'export-call', id, name, args, from })) {
+        clearTimeout(timer);
+        this.exportPending.delete(id);
+        reject(new ModuleCallError(`Module "${this.deps.id}" is not running.`, 'MODULE_UNAVAILABLE'));
+      }
+    });
+  }
+
+  /**
+   * Run the backend's vice.on('uninstall') handlers (backend must be ready). Resolves true when
+   * handlers ran, false when there were none / the backend is gone; never rejects.
+   */
+  runUninstallHook(timeoutMs: number): Promise<boolean> {
+    if (!this.ready) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const id = this.seq++;
+      const timer = setTimeout(() => {
+        this.uninstallWaiters.delete(id);
+        resolve(false);
+      }, timeoutMs);
+      this.uninstallWaiters.set(id, (handled) => {
+        clearTimeout(timer);
+        resolve(handled);
+      });
+      if (!this.post({ t: 'uninstall', id })) {
+        clearTimeout(timer);
+        this.uninstallWaiters.delete(id);
+        resolve(false);
       }
     });
   }

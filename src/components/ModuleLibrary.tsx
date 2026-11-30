@@ -225,6 +225,28 @@ const SourceBadge: React.FC<{ module: InstalledModule }> = ({ module }) =>
     </span>
   );
 
+/** Manifest "uses": other modules this one works with, marked installed / not installed. */
+const WorksWith: React.FC<{ uses?: string[]; installed: InstalledModule[] }> = ({ uses, installed }) => {
+  if (!uses?.length) return null;
+  return (
+    <span className="modlib-uses">
+      {uses.map((id) => {
+        const inst = installed.find((m) => m.id === id);
+        const state = !inst ? 'missing' : inst.enabled ? 'on' : 'off';
+        const label = inst?.manifest.name || id;
+        const hint = !inst ? 'not installed' : inst.enabled ? 'installed' : 'installed, disabled';
+        return (
+          <span key={id} className={`modlib-uses-item is-${state}`} title={`${id} — ${hint}`}>
+            <span className="modlib-uses-dot" aria-hidden="true" />
+            {label}
+            <span className="modlib-uses-state">{hint}</span>
+          </span>
+        );
+      })}
+    </span>
+  );
+};
+
 const PermissionList: React.FC<{ permissions?: ViceModulePermission[] }> = ({ permissions }) => {
   const list = (permissions || []).filter((p) => PERMISSION_INFO[p]);
   if (list.length === 0) {
@@ -920,6 +942,20 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
                 {[man.ui ? 'Tab UI' : null, man.backend ? 'Background process' : null].filter(Boolean).join(' · ') ||
                   'Nothing to run'}
               </dd>
+              {man.backgroundStart && man.backend && (
+                <>
+                  <dt>Background</dt>
+                  <dd>Runs in background (starts with Vice)</dd>
+                </>
+              )}
+              {(man.uses?.length || 0) > 0 && (
+                <>
+                  <dt>Works with</dt>
+                  <dd>
+                    <WorksWith uses={man.uses} installed={modules} />
+                  </dd>
+                </>
+              )}
               {man.engines?.vice && (
                 <>
                   <dt>Requires</dt>
@@ -1031,6 +1067,27 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+          {((r.manifest?.uses?.length || 0) > 0 || r.manifest?.backgroundStart) && (
+            <div className="modlib-detail-section">
+              <div className="modlib-detail-label">Details</div>
+              <dl className="modlib-kv">
+                {r.manifest?.backgroundStart && (
+                  <>
+                    <dt>Background</dt>
+                    <dd>Runs in background (starts with Vice)</dd>
+                  </>
+                )}
+                {(r.manifest?.uses?.length || 0) > 0 && (
+                  <>
+                    <dt>Works with</dt>
+                    <dd>
+                      <WorksWith uses={r.manifest?.uses} installed={modules} />
+                    </dd>
+                  </>
+                )}
+              </dl>
             </div>
           )}
           <div className="modlib-detail-section">

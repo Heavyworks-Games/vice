@@ -41,6 +41,18 @@ declare namespace ViceModule {
     };
     permissions?: Permission[];
     /**
+     * Other modules this one can work with (optional, informational): e.g. ["agent-tools"].
+     * Shown in the Module Library ("Works with Agent Tools"). Use vice.modules.isAvailable()
+     * at runtime — a module must keep working when they are not installed.
+     */
+    uses?: string[];
+    /**
+     * Start the backend with Vice (and when the module is enabled / installed) even when no tab
+     * is open — for hubs / services other modules call. Costs memory: use only when needed.
+     * Needs "backend". (Backend-only modules always start with Vice.)
+     */
+    backgroundStart?: boolean;
+    /**
      * Optional button in Vice's title bar (left of Vice's own icons) that opens/focuses the
      * module's tab. Needs "ui". `icon` (relative png/svg/ico, ~16-20px) defaults to `icon`;
      * `title` is the tooltip. Users can hide it (right-click, or Module Library).
@@ -87,7 +99,10 @@ declare namespace ViceModule {
       isOpen(): boolean;
     };
     /** Desktop notification. Needs the "notifications" permission. */
-    notify(title: string, body?: string): Promise<void>;
+    notify(title: string, body?: string, options?: {
+      /** Also send it to the user's configured webhook (Discord/Slack/Telegram → phone). */
+      webhook?: boolean;
+    }): Promise<void>;
     /** Small JSON key/value store in dataDir/vice-storage.json (synchronous). */
     storage: {
       get<T = unknown>(key: string, fallback?: T): T;
@@ -108,8 +123,72 @@ declare namespace ViceModule {
     theme: {
       get(): Theme;
     };
+
+    // ---------------------------------------------------------------- module <-> module
+    /** Functions this module offers to other modules (called with vice.modules.call). */
+    exports: {
+      /** `ctx.from` is the calling module's id (authorize with it if needed). */
+      handle(name: string, fn: (ctx: { from: string }, ...args: any[]) => unknown | Promise<unknown>): void;
+      remove(name: string): void;
+    };
+    modules: {
+      /** Installed AND enabled (synchronous; kept up to date by Vice). */
+      isAvailable(id: string): boolean;
+      /** `iconDataUrl`: the module icon as a data: URL (<= 64 KB) — usable in your tab's <img>. */
+      list(): Array<{ id: string; name: string; version: string; enabled: boolean; uses?: string[]; iconDataUrl?: string }>;
+      /**
+       * Call an exported function of another module. Vice starts its backend if needed.
+       * Rejects with an Error whose `code` is 'MODULE_UNAVAILABLE' (not installed / disabled),
+       * 'NO_EXPORT' (no such function) or 'TIMEOUT' (default 60 s, `timeoutMs` up to 30 min).
+       */
+      call<T = unknown>(id: string, name: string, args?: unknown[], options?: { timeoutMs?: number }): Promise<T>;
+      /**
+       * Open / focus another module's tab. Rejects with `code` 'MODULE_UNAVAILABLE'
+       * (not installed / disabled) or 'NO_UI' (the module has no tab).
+       */
+      open(id: string): Promise<void>;
+      on(event: 'change', cb: () => void): () => void;
+    };
+
+    // ---------------------------------------------------------------- Vice terminal sessions
+    /**
+     * Every terminal Vice starts gets the env var VICE_SESSION_ID=<session id>, so programs running
+     * in it (e.g. an MCP server launched by Claude Code) can tell which Vice tab they belong to.
+     */
+    sessions: {
+      /** Read-only metadata of a live session; null for unknown ids. */
+      get(id: string): Promise<{ id: string; title: string; tool: string; cwd: string; status: string } | null>;
+      /** Bring that session's tab to the front (rejects for unknown ids). */
+      focus(id: string): Promise<void>;
+    };
+
+    // ---------------------------------------------------------------- Vice UI
+    workspace: {
+      /** Open a file in a Vice preview tab (image/video/pdf/markdown/code; `line` highlights). */
+      openPreview(path: string, line?: number): Promise<void>;
+      /** Open Vice's git diff/review tab for a repository folder. */
+      openDiff(folder: string): Promise<void>;
+    };
+
+    // ---------------------------------------------------------------- agent CLIs
+    agents: {
+      /**
+       * Claude Code config folders Vice manages: the default (~ / CLAUDE_CONFIG_DIR unset) is
+       * returned as '' and every extra Claude account profile as its absolute config dir.
+       * Needs the "filesystem" permission.
+       */
+      claudeConfigDirs(): Promise<string[]>;
+      /** Absolute path of the Vice executable (run it with ELECTRON_RUN_AS_NODE=1 for plain Node). */
+      readonly viceExecutable: string;
+    };
+
     on(event: 'theme', cb: (theme: Theme) => void): () => void;
     on(event: 'ui-open' | 'ui-close', cb: (info: { guestId: number }) => void): () => void;
+    /** Fired before Vice removes the module (uninstall): undo anything written outside dataDir.
+     *  Vice waits up to 5 s for the returned promise. */
+    on(event: 'uninstall', cb: () => void | Promise<void>): () => void;
+    /** Fired when the set of installed/enabled modules changes. */
+    on(event: 'modules-change', cb: () => void): () => void;
     off(event: string, cb: (...args: any[]) => void): void;
     log(...args: unknown[]): void;
   }

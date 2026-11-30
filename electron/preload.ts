@@ -185,6 +185,11 @@ const api: TermDeskAPI = {
       ipcRenderer.on('modules:closeRequest', handler);
       return () => ipcRenderer.removeListener('modules:closeRequest', handler);
     },
+    onWorkspaceRequest: (cb) => {
+      const handler = (_e: Electron.IpcRendererEvent, req: Parameters<typeof cb>[0]) => cb(req);
+      ipcRenderer.on('modules:workspaceRequest', handler);
+      return () => ipcRenderer.removeListener('modules:workspaceRequest', handler);
+    },
   },
 };
 

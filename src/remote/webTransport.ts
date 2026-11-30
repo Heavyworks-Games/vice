@@ -373,6 +373,7 @@ export function installRemoteBrowserTransport(): void {
       openFolder: () => Promise.resolve(),
       onChanged: () => () => {},
       onOpenRequest: () => () => {},
+      onWorkspaceRequest: () => () => {},
     },
   };
 

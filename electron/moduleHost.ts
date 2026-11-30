@@ -18,7 +18,14 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import type { HostInitPayload, HostRequestMethod, HostToMain, MainToHost, ViceThemeInfo } from './services/modules/hostProtocol';
+import type {
+  HostInitPayload,
+  HostModuleInfo,
+  HostRequestMethod,
+  HostToMain,
+  MainToHost,
+  ViceThemeInfo,
+} from './services/modules/hostProtocol';
 
 const parentPort: any = (process as any).parentPort;
 if (!parentPort) {
@@ -862,6 +869,91 @@ const powerSaveBlocker = inert('powerSaveBlocker', {
 // ---------------------------------------------------------------------------
 
 const viceEvents = new EventEmitter();
+viceEvents.setMaxListeners(100);
+
+/** JSON round-trip (structured-clone safe; undefined stays undefined). Throws on cycles/BigInt. */
+function plainValue(v: unknown): unknown {
+  if (v === undefined) return undefined;
+  const json = JSON.stringify(v);
+  return json === undefined ? undefined : JSON.parse(json);
+}
+
+// ---- module <-> module (vice.exports / vice.modules) ----
+
+type ExportFn = (ctx: { from: string }, ...args: any[]) => unknown;
+const exportHandlers = new Map<string, ExportFn>();
+let modulesList: HostModuleInfo[] = [];
+let modulesListJson = '[]';
+let readyAt = 0;
+
+function setModulesList(list: HostModuleInfo[], emit: boolean): void {
+  const next = Array.isArray(list) ? list : [];
+  const json = JSON.stringify(next);
+  if (json === modulesListJson) return;
+  modulesList = next;
+  modulesListJson = json;
+  if (emit) {
+    try {
+      viceEvents.emit('modules-change');
+    } catch (err) {
+      console.error("[vice] vice.on('modules-change') listener threw:", err);
+    }
+  }
+}
+
+function exportName(name: unknown): string {
+  if (typeof name !== 'string' || !name || name.length > 128) {
+    throw new TypeError('Export name must be a non-empty string (max 128 chars).');
+  }
+  return name;
+}
+
+async function handleExportCall(msg: Extract<MainToHost, { t: 'export-call' }>): Promise<void> {
+  const reply = (r: { ok: boolean; result?: unknown; error?: string; code?: string }) =>
+    post({ t: 'export-result', id: msg.id, ...r });
+  let fn = exportHandlers.get(msg.name);
+  // Handlers registered a moment after startup (async init) still get early calls.
+  for (let waited = 0; !fn && Date.now() - readyAt < 10_000 && waited < 2_000; waited += 100) {
+    await new Promise((r) => setTimeout(r, 100));
+    fn = exportHandlers.get(msg.name);
+  }
+  if (!fn) {
+    reply({ ok: false, code: 'NO_EXPORT', error: `Module "${init.moduleId}" has no export "${msg.name}".` });
+    return;
+  }
+  let result: unknown;
+  try {
+    result = await fn({ from: String(msg.from || '') }, ...(Array.isArray(msg.args) ? msg.args : []));
+  } catch (err: any) {
+    reply({
+      ok: false,
+      error: err?.message ?? String(err),
+      code: typeof err?.code === 'string' ? err.code : undefined,
+    });
+    return;
+  }
+  try {
+    reply({ ok: true, result: plainValue(result) });
+  } catch (err) {
+    reply({ ok: false, error: `Result of export "${msg.name}" is not JSON-serializable: ${(err as Error)?.message || err}` });
+  }
+}
+
+async function handleUninstall(id: number): Promise<void> {
+  const listeners = viceEvents.listeners('uninstall') as Array<() => unknown>;
+  if (listeners.length === 0) {
+    post({ t: 'uninstall-done', id, handled: false });
+    return;
+  }
+  await Promise.allSettled(
+    listeners.map((cb) =>
+      Promise.resolve()
+        .then(() => cb())
+        .catch((err) => console.error("[vice] vice.on('uninstall') handler failed:", err))
+    )
+  );
+  post({ t: 'uninstall-done', id, handled: true });
+}
 let storageCache: Record<string, unknown> | null = null;
 function storageFile(): string {
   return path.join(init.dataDir, 'vice-storage.json');
@@ -903,8 +995,12 @@ function buildViceApi(): any {
       open: () => request<void>('ui.open').then(() => undefined),
       isOpen: () => guests.size > 0,
     },
-    notify: (title: string, body?: string) =>
-      request<void>('notify', { title: String(title ?? ''), body: String(body ?? '') }).then(() => undefined),
+    notify: (title: string, body?: string, options?: { webhook?: boolean }) =>
+      request<void>('notify', {
+        title: String(title ?? ''),
+        body: String(body ?? ''),
+        webhook: options?.webhook === true,
+      }).then(() => undefined),
     storage: {
       get: (key: string, fallback?: unknown) => {
         const s = loadStorage();
@@ -936,7 +1032,64 @@ function buildViceApi(): any {
     theme: {
       get: () => JSON.parse(JSON.stringify(theme)),
     },
-    on: (event: 'theme' | 'ui-open' | 'ui-close', cb: (...args: any[]) => void) => {
+    exports: {
+      handle: (name: string, fn: ExportFn) => {
+        const n = exportName(name);
+        if (typeof fn !== 'function') throw new TypeError('vice.exports.handle(name, fn): fn must be a function.');
+        exportHandlers.set(n, fn);
+      },
+      remove: (name: string) => {
+        exportHandlers.delete(String(name));
+      },
+    },
+    modules: {
+      isAvailable: (id: string) => modulesList.some((m) => m.id === id && m.enabled),
+      list: () => modulesList.map((m) => ({ ...m, uses: m.uses ? [...m.uses] : undefined })),
+      open: (id: string) => request<void>('modules.open', { id: String(id ?? '') }).then(() => undefined),
+      call: (id: string, name: string, args?: unknown[], options?: { timeoutMs?: number }) => {
+        let plainArgs: unknown;
+        try {
+          if (args !== undefined && !Array.isArray(args)) throw new TypeError('args must be an array.');
+          plainArgs = plainValue(args ?? []);
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+        return request('modules.call', {
+          id: String(id ?? ''),
+          name: String(name ?? ''),
+          args: plainArgs,
+          timeoutMs: typeof options?.timeoutMs === 'number' ? options.timeoutMs : undefined,
+        });
+      },
+      on: (event: 'change', cb: () => void) => {
+        if (event !== 'change') throw new Error(`Unknown vice.modules event "${String(event)}".`);
+        viceEvents.on('modules-change', cb);
+        return () => viceEvents.off('modules-change', cb);
+      },
+    },
+    workspace: {
+      openPreview: (filePath: string, line?: number) =>
+        request<void>('workspace.openPreview', {
+          path: String(filePath ?? ''),
+          line: typeof line === 'number' && Number.isFinite(line) ? Math.floor(line) : undefined,
+        }).then(() => undefined),
+      openDiff: (folder: string) =>
+        request<void>('workspace.openDiff', { folder: String(folder ?? '') }).then(() => undefined),
+    },
+    sessions: {
+      get: (id: string) => request<unknown>('sessions.get', { id: String(id ?? '') }),
+      focus: (id: string) => request<void>('sessions.focus', { id: String(id ?? '') }).then(() => undefined),
+    },
+    agents: {
+      claudeConfigDirs: () => request<string[]>('agents.claudeConfigDirs'),
+      get viceExecutable() {
+        return init.viceExecutable;
+      },
+    },
+    on: (
+      event: 'theme' | 'ui-open' | 'ui-close' | 'uninstall' | 'modules-change',
+      cb: (...args: any[]) => void
+    ) => {
       viceEvents.on(event, cb);
       return () => viceEvents.off(event, cb);
     },
@@ -1177,6 +1330,7 @@ async function shutdown(): Promise<void> {
 async function start(payload: HostInitPayload): Promise<void> {
   init = payload;
   theme = payload.theme;
+  setModulesList(payload.modules || [], false);
   for (const g of payload.guests || []) guests.set(g.guestId, { url: g.url, loaded: g.loaded });
   firstLoaded = payload.guests?.some((g) => g.loaded) ?? false;
   // The module sees a plain "electron <backend>" command line, not Vice's.
@@ -1207,6 +1361,7 @@ async function start(payload: HostInitPayload): Promise<void> {
     app.emit('will-finish-launching');
     app.emit('ready', makeEvent(), {});
     setImmediate(() => {
+      readyAt = Date.now();
       post({ t: 'ready' });
       if (firstLoaded) emitUiLoaded();
     });
@@ -1236,7 +1391,11 @@ parentPort.on('message', (e: { data: MainToHost }) => {
       if (!p) return;
       pendingReq.delete(msg.id);
       if (msg.ok) p.resolve(msg.result);
-      else p.reject(new Error(msg.error || 'Vice request failed'));
+      else {
+        const err = new Error(msg.error || 'Vice request failed') as Error & { code?: string };
+        if (msg.code) err.code = msg.code;
+        p.reject(err);
+      }
       break;
     }
     case 'theme': {
@@ -1273,6 +1432,17 @@ parentPort.on('message', (e: { data: MainToHost }) => {
       }
       break;
     }
+    case 'export-call':
+      handleExportCall(msg).catch((err) =>
+        post({ t: 'export-result', id: msg.id, ok: false, error: String(err?.message || err) })
+      );
+      break;
+    case 'modules':
+      setModulesList(msg.list, true);
+      break;
+    case 'uninstall':
+      handleUninstall(msg.id).catch(() => post({ t: 'uninstall-done', id: msg.id, handled: false }));
+      break;
     case 'shutdown':
       shutdown().catch(() => process.exit(0));
       break;
