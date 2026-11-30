@@ -1,0 +1,31 @@
+body {
+  margin: 0;
+  background: var(--vice-bg, #111);
+  color: var(--vice-text, #eee);
+  font: 13px/1.5 'Segoe UI', system-ui, sans-serif;
+}
+
+.titlebar {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 10px;
+  -webkit-app-region: drag;
+  border-bottom: 1px solid var(--vice-border, #333);
+}
+
+.window-controls button {
+  -webkit-app-region: no-drag;
+}
+
+/* Running inside Vice: the tab has no window frame, so hide our own window controls. */
+html[data-vice] .window-controls {
+  display: none;
+}
+
+main {
+  padding: 16px;
+}
+
+pre {
+  white-space: pre-wrap;
+}

@@ -1,0 +1,15 @@
+{
+  "id": "hello-vice",
+  "name": "Hello Vice",
+  "version": "1.0.0",
+  "description": "Example Vice module: Electron-style backend (ipcMain + BrowserWindow) with a tab UI.",
+  "author": "Vice",
+  "icon": "icon.svg",
+  "backend": "backend.js",
+  "ui": {
+    "entry": "ui/index.html",
+    "preload": "ui/preload.js",
+    "title": "Hello Vice"
+  },
+  "permissions": ["terminal", "notifications"]
+}

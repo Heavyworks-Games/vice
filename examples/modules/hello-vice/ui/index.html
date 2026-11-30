@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hello Vice</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="../icon.svg" alt="" width="36" height="36" />
+        <div>
+          <h1>Hello Vice</h1>
+          <p class="muted">An example module: Electron-style backend + tab UI.</p>
+        </div>
+      </header>
+
+      <section>
+        <h2>Request / response</h2>
+        <div class="row">
+          <input id="name" placeholder="Your name" value="friend" />
+          <button id="greet">Greet</button>
+        </div>
+        <pre id="greeting" class="out">…</pre>
+      </section>
+
+      <section>
+        <h2>Events from the backend</h2>
+        <p>Ticks: <strong id="ticks">0</strong> <span id="time" class="muted"></span></p>
+        <div class="row">
+          <button id="ping">Ping (send → reply)</button>
+          <span id="pong" class="muted"></span>
+        </div>
+      </section>
+
+      <section>
+        <h2>Vice features</h2>
+        <div class="row">
+          <button data-tool="claude">Open Claude in ~</button>
+          <button data-tool="shell">Open shell in ~</button>
+          <button id="notify">Notify</button>
+          <button id="docs">Module docs</button>
+        </div>
+        <pre id="info" class="out">…</pre>
+      </section>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

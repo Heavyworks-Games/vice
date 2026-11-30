@@ -15,7 +15,7 @@ const PROD_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: vice-file:",
+  "img-src 'self' data: blob: vice-file: https://raw.githubusercontent.com https://avatars.githubusercontent.com",
   "media-src 'self' blob: vice-file:",
   "font-src 'self' data:",
   "connect-src 'self' ws: wss: vice-file:",

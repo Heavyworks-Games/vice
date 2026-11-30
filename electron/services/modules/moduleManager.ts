@@ -1,0 +1,1269 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Notification,
+  shell,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from 'electron';
+import { getTerminalTheme } from '../../../src/shared/themes';
+import { isStrictChildOf, isUncOrDevicePath } from '../pathPolicy';
+import {
+  ManifestError,
+  isInsideDir,
+  isValidModuleId,
+  readManifest,
+  resolveInsideModule,
+} from './manifest';
+import { ModuleStateStore, type ModuleStateEntry } from './store';
+import { ModuleRegistry, isValidGitRef, isValidRepoUrl } from './registry';
+import {
+  gitClone,
+  gitLsRemote,
+  hasNpmDependencies,
+  npmInstallProduction,
+  removeDirSync,
+  scaffoldModule,
+  slugToModuleId,
+} from './installer';
+import { ModuleRuntime, type RuntimeLaunch } from './runtime';
+import { ensureModuleSession, forgetModuleSession, modulePartition, moduleIdForSession, MODULE_SCHEME } from './protocol';
+import type { HostInitPayload, HostRequestMethod, ViceThemeInfo } from './hostProtocol';
+import type {
+  AppSettings,
+  InstalledModule,
+  ModuleRegistryResult,
+  ModuleViewInfo,
+  ViceModuleManifest,
+  ViceModulePermission,
+} from '../../../src/shared/types';
+
+export type ModuleTerminalTool = 'claude' | 'codex' | 'agy' | 'shell';
+
+export interface ModuleManagerDeps {
+  getMainWindow: () => BrowserWindow | null;
+  getSettings: () => Readonly<AppSettings>;
+  /** Open a terminal tab (same path as the Explorer "Vice ▸ tool" launch requests). */
+  openTerminal: (folder: string, tool: ModuleTerminalTool) => void;
+  /** Absolute dist-electron/moduleHost.js */
+  hostScriptPath: string;
+  /** Absolute dist-electron/modulePreload.js */
+  preloadScriptPath: string;
+  /** App root (repo root in dev, app.asar when packaged): template, sdk, bundled registry. */
+  appRoot: string;
+  /** !app.isPackaged — enables the VICE_MODULES_DEV_* test hooks. */
+  devMode: boolean;
+}
+
+const ENV_WHITELIST = [
+  'SystemRoot', 'SystemDrive', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP',
+  'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles',
+  'CommonProgramFiles(x86)', 'CommonProgramW6432', 'PUBLIC', 'ALLUSERSPROFILE', 'COMPUTERNAME',
+  'OS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'NUMBER_OF_PROCESSORS', 'LANG', 'TZ',
+  'HOME', 'USER', 'SHELL', 'LOGNAME',
+];
+
+const EXECUTABLE_EXT = new Set([
+  '.exe', '.com', '.bat', '.cmd', '.lnk', '.hta', '.msi', '.msp', '.scr', '.url', '.pif', '.ps1',
+  '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.reg', '.cpl', '.msc', '.jar',
+  '.appref-ms', '.settingcontent-ms', '.application', '.gadget', '.inf', '.scf',
+]);
+
+const TERMINAL_TOOLS: readonly ModuleTerminalTool[] = ['claude', 'codex', 'agy', 'shell'];
+const AUTO_OPEN_SUPPRESS_MS = 15_000;
+
+function errMessage(err: unknown): string {
+  return (err as Error)?.message || String(err);
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Windows keeps a just-exited process's cwd handle (and AV/indexer scans of fresh files) busy for
+ * a moment: retry EPERM/EBUSY/EACCES/ENOTEMPTY for a few seconds without blocking main.
+ */
+async function retryFs(op: () => void, totalMs = 6000): Promise<void> {
+  const until = Date.now() + totalMs;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      op();
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES' || code === 'ENOTEMPTY';
+      if (!transient || Date.now() >= until) throw err;
+      await sleep(Math.min(150 * (attempt + 1), 600));
+    }
+  }
+}
+
+export class ModuleManager {
+  readonly modulesRoot: string;
+  private readonly dataRoot: string;
+  private readonly stagingRoot: string;
+  private readonly store: ModuleStateStore;
+  private readonly registry: ModuleRegistry;
+  private readonly runtimes = new Map<string, ModuleRuntime>();
+  private readonly guests = new Map<string, Set<WebContents>>();
+  private readonly updates = new Map<string, { updateAvailable: boolean; latestCommit?: string; latestVersion?: string }>();
+  private readonly viewRequestedAt = new Map<string, number>();
+  private readonly pickedPaths = new Map<string, Set<string>>();
+  private readonly notifications = new Map<number, Notification>();
+  private readonly busy = new Set<string>();
+  private nextNotificationId = 1;
+  private changedTimer: NodeJS.Timeout | null = null;
+  private lastThemeId = '';
+  private quitting = false;
+
+  constructor(private readonly deps: ModuleManagerDeps) {
+    const userData = app.getPath('userData');
+    this.modulesRoot = path.join(userData, 'modules');
+    this.dataRoot = path.join(userData, 'module-data');
+    this.stagingRoot = path.join(this.modulesRoot, '.staging');
+    fs.mkdirSync(this.modulesRoot, { recursive: true });
+    try {
+      removeDirSync(this.stagingRoot); // leftovers of an interrupted install
+    } catch {
+      /* ignore */
+    }
+    this.store = new ModuleStateStore(path.join(this.modulesRoot, 'state.json'));
+    this.registry = new ModuleRegistry(
+      path.join(this.modulesRoot, '.registry-cache.json'),
+      path.join(deps.appRoot, 'modules', 'registry.json')
+    );
+    this.lastThemeId = String(deps.getSettings().theme || '');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Startup / shutdown
+  // ---------------------------------------------------------------------------
+
+  init(): void {
+    this.registerRendererIpc();
+    this.registerGuestIpc();
+    if (this.deps.devMode) this.applyDevLoad();
+    // Backend-only modules (no UI) start with Vice; UI modules start lazily with their tab.
+    setTimeout(() => {
+      for (const entry of this.store.list()) {
+        if (!entry.enabled) continue;
+        const manifest = this.tryManifest(entry).manifest;
+        if (manifest?.backend && !manifest.ui) this.runtimeFor(entry.id).start().catch(() => {});
+      }
+    }, 1500);
+  }
+
+  /** Dev-only: VICE_MODULES_DEV_LOAD="C:\a;C:\b" loads local modules without the folder picker. */
+  private applyDevLoad(): void {
+    const raw = process.env.VICE_MODULES_DEV_LOAD;
+    if (!raw) return;
+    for (const dir of raw.split(';').map((s) => s.trim()).filter(Boolean)) {
+      try {
+        this.addLocalDir(path.resolve(dir));
+        console.log(`[modules] dev-loaded ${dir}`);
+      } catch (err) {
+        console.warn(`[modules] dev load failed for ${dir}: ${errMessage(err)}`);
+      }
+    }
+  }
+
+  private get devNoConfirm(): boolean {
+    return this.deps.devMode && process.env.VICE_MODULES_DEV_NOCONFIRM === '1';
+  }
+
+  shutdown(): void {
+    this.quitting = true;
+    for (const id of Array.from(this.shortcuts.keys())) this.releaseShortcuts(id);
+    for (const rt of this.runtimes.values()) rt.killNow();
+  }
+
+  /** accelerator -> owning module, for global shortcuts modules registered through the shim. */
+  private shortcuts = new Map<string, Set<string>>();
+
+  private releaseShortcuts(id: string, only?: string): void {
+    const set = this.shortcuts.get(id);
+    if (!set) return;
+    for (const accel of Array.from(set)) {
+      if (only && accel.toLowerCase() !== only.toLowerCase()) continue;
+      try {
+        globalShortcut.unregister(accel);
+      } catch {
+        /* ignore */
+      }
+      set.delete(accel);
+    }
+    if (set.size === 0) this.shortcuts.delete(id);
+  }
+
+  hasRunningBackends(): boolean {
+    for (const rt of this.runtimes.values()) if (rt.running) return true;
+    return false;
+  }
+
+  /** Graceful stop on app quit: modules get before-quit/will-quit, then are killed after `graceMs`. */
+  async stopAll(graceMs = 2000): Promise<void> {
+    this.quitting = true;
+    const all = Promise.all(Array.from(this.runtimes.values()).map((rt) => rt.stop().catch(() => {})));
+    await Promise.race([all, sleep(graceMs)]);
+    this.shutdown();
+  }
+
+  // ---------------------------------------------------------------------------
+  // State -> InstalledModule
+  // ---------------------------------------------------------------------------
+
+  private dirOf(entry: ModuleStateEntry): string {
+    return entry.source === 'local' && entry.dir ? entry.dir : path.join(this.modulesRoot, entry.id);
+  }
+
+  private dataDirOf(id: string): string {
+    return path.join(this.dataRoot, id);
+  }
+
+  private tryManifest(entry: ModuleStateEntry): { manifest?: ViceModuleManifest; error?: string } {
+    const dir = this.dirOf(entry);
+    try {
+      if (!fs.existsSync(dir)) return { error: `Module folder not found: ${dir}` };
+      const manifest = readManifest(dir);
+      if (manifest.id !== entry.id) {
+        return { error: `vice-module.json id changed to "${manifest.id}" (expected "${entry.id}"). Remove and re-add the module.` };
+      }
+      return { manifest };
+    } catch (err) {
+      return { error: errMessage(err) };
+    }
+  }
+
+  private iconUrlFor(dir: string, manifest?: ViceModuleManifest): string | undefined {
+    if (!manifest?.icon) return undefined;
+    const file = resolveInsideModule(dir, manifest.icon);
+    if (!file) return undefined;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > 1024 * 1024) return undefined;
+      return `vice-file://local/${encodeURIComponent(path.basename(file))}?path=${encodeURIComponent(file)}&v=${Math.round(st.mtimeMs)}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private toInstalled(entry: ModuleStateEntry): InstalledModule {
+    const dir = this.dirOf(entry);
+    const { manifest, error: manifestError } = this.tryManifest(entry);
+    const rt = this.runtimes.get(entry.id);
+    const upd = this.updates.get(entry.id);
+    const out: InstalledModule = {
+      id: entry.id,
+      manifest: manifest || { id: entry.id, name: entry.id, version: '?' },
+      dir,
+      source: entry.source,
+      repo: entry.repo,
+      commit: entry.commit,
+      enabled: entry.enabled,
+      installedAt: entry.installedAt,
+      state: rt?.state ?? 'stopped',
+      iconUrl: this.iconUrlFor(dir, manifest),
+    };
+    if (manifestError) {
+      out.state = 'crashed';
+      out.error = manifestError;
+    } else if (rt?.error && (rt.state === 'crashed' || rt.state === 'stopped')) {
+      out.error = rt.error;
+    }
+    if (upd) {
+      out.updateAvailable = upd.updateAvailable;
+      out.latestCommit = upd.latestCommit;
+      if (upd.latestVersion) out.latestVersion = upd.latestVersion;
+    }
+    return out;
+  }
+
+  list(): InstalledModule[] {
+    return this.store.list().map((e) => this.toInstalled(e));
+  }
+
+  private get(id: string): InstalledModule {
+    const entry = this.store.get(id);
+    if (!entry) throw new Error(`Module "${id}" is not installed.`);
+    return this.toInstalled(entry);
+  }
+
+  private emitChanged(): void {
+    if (this.changedTimer) return;
+    this.changedTimer = setTimeout(() => {
+      this.changedTimer = null;
+      this.sendToRenderer('modules:changed', this.list());
+    }, 40);
+  }
+
+  private sendToRenderer(channel: string, payload: unknown): void {
+    const win = this.deps.getMainWindow();
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    win.webContents.send(channel, payload);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Theme
+  // ---------------------------------------------------------------------------
+
+  currentTheme(): ViceThemeInfo {
+    const preset = getTerminalTheme(this.deps.getSettings().theme);
+    const ui = preset.ui;
+    return {
+      id: preset.id,
+      name: preset.name,
+      isLight: ui.isLight,
+      dark: !ui.isLight,
+      colors: {
+        bg: ui.bgRoot,
+        panel: ui.bgPanel,
+        elevated: ui.bgElevated,
+        hover: ui.bgHover,
+        text: ui.textPrimary,
+        textSecondary: ui.textSecondary,
+        textMuted: ui.textMuted,
+        border: ui.borderDefault,
+        borderStrong: ui.borderStrong,
+        accent: ui.accentPrimary,
+        accentSoft: ui.accentPrimarySoft,
+        danger: ui.accentDanger,
+        success: ui.accentShell,
+      },
+    };
+  }
+
+  /** Call after settings change: pushes theme updates to module backends and tabs. */
+  onSettingsChanged(settings: AppSettings): void {
+    const themeId = String(settings.theme || '');
+    if (themeId === this.lastThemeId) return;
+    this.lastThemeId = themeId;
+    const theme = this.currentTheme();
+    for (const rt of this.runtimes.values()) rt.notify({ t: 'theme', theme });
+    for (const set of this.guests.values()) {
+      for (const wc of set) if (!wc.isDestroyed()) wc.send('vice-module:theme', theme);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Runtime
+  // ---------------------------------------------------------------------------
+
+  private runtimeFor(id: string): ModuleRuntime {
+    let rt = this.runtimes.get(id);
+    if (rt) return rt;
+    rt = new ModuleRuntime({
+      id,
+      prepare: () => this.prepareLaunch(id),
+      onRequest: (method, params) => this.onHostRequest(id, method, params),
+      onUiSend: (channel, args, target) => this.uiSend(id, channel, args, target),
+      onLog: (line, stream) => this.onBackendLog(id, line, stream),
+      onStateChange: () => {
+        // A stopped/crashed backend can't handle its shortcuts any more
+        if (!rt?.running) this.releaseShortcuts(id);
+        this.emitChanged();
+      },
+    });
+    this.runtimes.set(id, rt);
+    return rt;
+  }
+
+  private prepareLaunch(id: string): { launch: RuntimeLaunch | null; error?: string } {
+    if (this.quitting) return { launch: null, error: 'Vice is quitting.' };
+    const entry = this.store.get(id);
+    if (!entry) return { launch: null, error: 'Module is not installed.' };
+    if (!entry.enabled) return { launch: null, error: 'Module is disabled.' };
+    const { manifest, error } = this.tryManifest(entry);
+    if (!manifest) return { launch: null, error };
+    const dir = this.dirOf(entry);
+    if (!manifest.backend) return { launch: null, error: 'Module has no backend.' };
+    const backendPath = resolveInsideModule(dir, manifest.backend);
+    if (!backendPath) return { launch: null, error: 'Invalid backend path.' };
+    if (!fs.existsSync(this.deps.hostScriptPath)) {
+      return { launch: null, error: `Module host missing: ${this.deps.hostScriptPath}` };
+    }
+    const dataDir = this.dataDirOf(id);
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const env: Record<string, string> = {};
+    for (const key of ENV_WHITELIST) {
+      const v = process.env[key];
+      if (typeof v === 'string') env[key] = v;
+    }
+    env.VICE_MODULE_ID = id;
+    env.VICE_MODULE_DIR = dir;
+    env.VICE_MODULE_DATA_DIR = dataDir;
+
+    const userPaths: Record<string, string> = {};
+    for (const name of ['home', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos'] as const) {
+      try {
+        userPaths[name] = app.getPath(name);
+      } catch {
+        /* not available */
+      }
+    }
+    const init: HostInitPayload = {
+      moduleId: id,
+      moduleDir: dir,
+      dataDir,
+      backendPath,
+      manifest: {
+        id,
+        name: manifest.name,
+        version: manifest.version,
+        permissions: manifest.permissions || [],
+      },
+      theme: this.currentTheme(),
+      locale: app.getLocale(),
+      viceVersion: app.getVersion(),
+      userPaths,
+      uiUrl: manifest.ui ? `${MODULE_SCHEME}://${id}/${manifest.ui.entry}` : '',
+      guests: Array.from(this.guests.get(id) || [])
+        .filter((wc) => !wc.isDestroyed())
+        .map((wc) => ({ guestId: wc.id, url: wc.getURL(), loaded: !wc.isLoading() })),
+    };
+    return { launch: { hostPath: this.deps.hostScriptPath, cwd: dir, env, init } };
+  }
+
+  private onBackendLog(id: string, line: string, stream: 'stdout' | 'stderr'): void {
+    if (this.deps.devMode) {
+      (stream === 'stderr' ? console.warn : console.log)(`[module ${id}] ${line}`);
+    }
+    const set = this.guests.get(id);
+    if (!set) return;
+    for (const wc of set) if (!wc.isDestroyed()) wc.send('vice-module:log', { stream, line });
+  }
+
+  private uiSend(id: string, channel: string, args: unknown[], target?: number): void {
+    const set = this.guests.get(id);
+    if (!set) return;
+    for (const wc of set) {
+      if (wc.isDestroyed()) continue;
+      if (typeof target === 'number' && wc.id !== target) continue;
+      try {
+        wc.send('vice-module:event', channel, args);
+      } catch (err) {
+        console.warn(`[modules] ${id}: could not deliver '${channel}' to the UI: ${errMessage(err)}`);
+      }
+    }
+  }
+
+  private hasPermission(id: string, perm: ViceModulePermission): boolean {
+    const entry = this.store.get(id);
+    if (!entry) return false;
+    const manifest = this.tryManifest(entry).manifest;
+    return Boolean(manifest?.permissions?.includes(perm));
+  }
+
+  private requestOpen(id: string, auto: boolean): void {
+    if (auto) {
+      const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
+      const recentlyOpened = Date.now() - (this.viewRequestedAt.get(id) ?? 0) < AUTO_OPEN_SUPPRESS_MS;
+      if (hasTab || recentlyOpened) return;
+    }
+    const win = this.deps.getMainWindow();
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      win.focus();
+    }
+    this.sendToRenderer('modules:openRequest', { id });
+  }
+
+  private isPathAllowedForModule(id: string, p: string): boolean {
+    const entry = this.store.get(id);
+    if (!entry) return false;
+    if (isInsideDir(p, this.dirOf(entry)) || isInsideDir(p, this.dataDirOf(id))) return true;
+    for (const picked of this.pickedPaths.get(id) || []) if (isInsideDir(p, picked)) return true;
+    return false;
+  }
+
+  private rememberPicked(id: string, paths: string[]): void {
+    let set = this.pickedPaths.get(id);
+    if (!set) {
+      set = new Set();
+      this.pickedPaths.set(id, set);
+    }
+    for (const p of paths) if (p && path.isAbsolute(p) && !isUncOrDevicePath(p)) set.add(path.resolve(p));
+  }
+
+  private moduleName(id: string): string {
+    const entry = this.store.get(id);
+    return (entry && this.tryManifest(entry).manifest?.name) || id;
+  }
+
+  private async showBox(opts: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
+    const win = this.deps.getMainWindow();
+    return win && !win.isDestroyed() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts);
+  }
+
+  private async onHostRequest(id: string, method: HostRequestMethod, params: Record<string, unknown>): Promise<unknown> {
+    const str = (v: unknown, max = 2000) => (typeof v === 'string' ? v.slice(0, max) : '');
+    switch (method) {
+      case 'ui.open':
+        if (!this.get(id).manifest.ui) throw new Error('This module has no UI (add "ui" to vice-module.json).');
+        this.requestOpen(id, params.auto === true);
+        return null;
+      case 'ui.close':
+        // BrowserWindow stub .close(): the renderer may close the tab (optional onCloseRequest).
+        this.sendToRenderer('modules:closeRequest', { id });
+        return null;
+      case 'ui.reload':
+        for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+        return null;
+      case 'notify': {
+        if (!this.hasPermission(id, 'notifications')) {
+          throw new Error('Notifications need the "notifications" permission in vice-module.json.');
+        }
+        if (!Notification.isSupported()) return null;
+        const nid = this.nextNotificationId++;
+        const n = new Notification({
+          title: str(params.title, 200) || this.moduleName(id),
+          body: str(params.body, 2000),
+          silent: params.silent === true,
+        });
+        this.notifications.set(nid, n);
+        const forget = () => this.notifications.delete(nid);
+        n.on('click', () => {
+          forget();
+          this.runtimes.get(id)?.notify({ t: 'notification-click', nid: Number(params.nid) || 0 });
+          if (this.get(id).manifest.ui) this.requestOpen(id, false);
+        });
+        n.on('close', forget);
+        n.show();
+        setTimeout(forget, 10 * 60_000);
+        return null;
+      }
+      case 'shell.openExternal': {
+        const url = str(params.url).trim();
+        if (!/^(https?:\/\/|mailto:)/i.test(url)) throw new Error('Only http(s) and mailto: links can be opened.');
+        await shell.openExternal(url);
+        return null;
+      }
+      case 'shell.openPath':
+      case 'shell.showItemInFolder': {
+        const p = str(params.path, 2000);
+        if (!p || !path.isAbsolute(p) || isUncOrDevicePath(p)) throw new Error('An absolute local path is required.');
+        // The backend already runs with the user's rights, so any existing local (non-UNC) path
+        // may be opened; folders open in Explorer and executables/scripts need a confirmation
+        // unless they live inside the module's own folders or were picked by the user.
+        const resolved = path.resolve(p);
+        if (!fs.existsSync(resolved)) return method === 'shell.openPath' ? `Path not found: ${resolved}` : null;
+        try {
+          if (isUncOrDevicePath(fs.realpathSync.native(resolved))) throw new Error('Network (UNC) paths cannot be opened.');
+        } catch (err) {
+          throw new Error(errMessage(err));
+        }
+        if (method === 'shell.showItemInFolder') {
+          shell.showItemInFolder(resolved);
+          return null;
+        }
+        if (
+          !fs.statSync(resolved).isDirectory() &&
+          EXECUTABLE_EXT.has(path.extname(resolved).toLowerCase()) &&
+          !this.isPathAllowedForModule(id, resolved)
+        ) {
+          const choice = await this.showBox({
+            type: 'warning',
+            title: 'Run file?',
+            message: `The module "${this.moduleName(id)}" wants to run "${path.basename(resolved)}".`,
+            detail: `${resolved}\n\nOnly run files you trust.`,
+            buttons: ['Run', 'Cancel'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          });
+          if (choice.response !== 0) return 'Cancelled by the user.';
+        }
+        return shell.openPath(resolved);
+      }
+      case 'dialog.open':
+      case 'dialog.save': {
+        const o = (params.options || {}) as Record<string, unknown>;
+        const filters = Array.isArray(o.filters)
+          ? (o.filters as Array<Record<string, unknown>>)
+              .filter((f) => f && typeof f.name === 'string' && Array.isArray(f.extensions))
+              .slice(0, 20)
+              .map((f) => ({
+                name: str(f.name, 100),
+                extensions: (f.extensions as unknown[]).filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 20)).slice(0, 50),
+              }))
+          : undefined;
+        const defaultPath = str(o.defaultPath, 2000);
+        const base = {
+          title: str(o.title, 200) || this.moduleName(id),
+          buttonLabel: str(o.buttonLabel, 60) || undefined,
+          message: str(o.message, 500) || undefined,
+          defaultPath: defaultPath && !isUncOrDevicePath(defaultPath) ? defaultPath : undefined,
+          filters,
+        };
+        const win = this.deps.getMainWindow();
+        if (method === 'dialog.open') {
+          const allowedProps = ['openFile', 'openDirectory', 'multiSelections', 'showHiddenFiles', 'createDirectory', 'promptToCreate', 'dontAddToRecent'];
+          const properties = (Array.isArray(o.properties) ? o.properties : ['openFile']).filter(
+            (p): p is 'openFile' => typeof p === 'string' && allowedProps.includes(p)
+          );
+          const opts: Electron.OpenDialogOptions = { ...base, properties };
+          const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+          if (!res.canceled) this.rememberPicked(id, res.filePaths);
+          return { canceled: res.canceled, filePaths: res.filePaths };
+        }
+        const opts: Electron.SaveDialogOptions = { ...base, nameFieldLabel: str(o.nameFieldLabel, 60) || undefined };
+        const res = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+        if (!res.canceled && res.filePath) this.rememberPicked(id, [res.filePath]);
+        return { canceled: res.canceled, filePath: res.filePath };
+      }
+      case 'dialog.message':
+      case 'dialog.error': {
+        const o = (params.options || {}) as Record<string, unknown>;
+        const types = ['none', 'info', 'error', 'question', 'warning'];
+        const buttons = Array.isArray(o.buttons)
+          ? (o.buttons as unknown[]).filter((b): b is string => typeof b === 'string').slice(0, 8).map((b) => b.slice(0, 60))
+          : undefined;
+        const opts: Electron.MessageBoxOptions = {
+          type: method === 'dialog.error' ? 'error' : types.includes(String(o.type)) ? (o.type as 'info') : 'none',
+          title: str(o.title, 200) || this.moduleName(id),
+          message: str(o.message, 4000) || ' ',
+          detail: str(o.detail, 8000) || undefined,
+          buttons: buttons && buttons.length ? buttons : undefined,
+          defaultId: typeof o.defaultId === 'number' ? o.defaultId : undefined,
+          cancelId: typeof o.cancelId === 'number' ? o.cancelId : undefined,
+          checkboxLabel: str(o.checkboxLabel, 200) || undefined,
+          checkboxChecked: o.checkboxChecked === true,
+          noLink: true,
+        };
+        const res = await this.showBox(opts);
+        return { response: res.response, checkboxChecked: res.checkboxChecked };
+      }
+      case 'shell.beep':
+        shell.beep();
+        return null;
+      case 'clipboard.writeText':
+        clipboard.writeText(str(params.text, 10 * 1024 * 1024));
+        return null;
+      case 'terminal.open': {
+        if (!this.hasPermission(id, 'terminal')) {
+          throw new Error('vice.terminal.open needs the "terminal" permission in vice-module.json.');
+        }
+        const tool = str(params.tool, 20) as ModuleTerminalTool;
+        if (!TERMINAL_TOOLS.includes(tool)) throw new Error(`tool must be one of: ${TERMINAL_TOOLS.join(', ')}`);
+        const cwdRaw = str(params.cwd, 2000);
+        if (!cwdRaw || !path.isAbsolute(cwdRaw) || isUncOrDevicePath(cwdRaw)) {
+          throw new Error('cwd must be an absolute local folder path.');
+        }
+        const cwd = path.resolve(cwdRaw);
+        let isDir = false;
+        try {
+          isDir = fs.statSync(cwd).isDirectory();
+        } catch {
+          /* missing */
+        }
+        if (!isDir) throw new Error(`Folder not found: ${cwd}`);
+        this.deps.openTerminal(cwd, tool);
+        return null;
+      }
+      case 'shortcut.register': {
+        const accel = str(params.accelerator, 100).trim();
+        if (!accel) throw new Error('Missing accelerator.');
+        for (const [owner, set] of this.shortcuts) {
+          if (owner !== id && Array.from(set).some((a) => a.toLowerCase() === accel.toLowerCase())) {
+            throw new Error(`"${accel}" is already used by another module.`);
+          }
+        }
+        if (this.shortcuts.get(id)?.has(accel)) return true;
+        if (globalShortcut.isRegistered(accel)) throw new Error(`"${accel}" is already used by Vice.`);
+        let ok = false;
+        try {
+          ok = globalShortcut.register(accel, () => {
+            this.runtimes.get(id)?.notify({ t: 'shortcut', accelerator: accel });
+          });
+        } catch (err) {
+          throw new Error(`Invalid accelerator "${accel}": ${(err as Error).message}`);
+        }
+        if (!ok) throw new Error(`"${accel}" is taken by another application.`);
+        if (!this.shortcuts.has(id)) this.shortcuts.set(id, new Set());
+        this.shortcuts.get(id)!.add(accel);
+        return true;
+      }
+      case 'shortcut.unregister': {
+        if (params.all === true) this.releaseShortcuts(id);
+        else this.releaseShortcuts(id, str(params.accelerator, 100).trim());
+        return null;
+      }
+      case 'app.quit':
+        setTimeout(() => this.runtimes.get(id)?.stop().catch(() => {}), 0);
+        return null;
+      case 'app.relaunch':
+        setTimeout(() => this.runtimes.get(id)?.restart().catch(() => {}), 0);
+        return null;
+      default:
+        throw new Error(`Unknown request: ${String(method)}`);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Webview (module tab) hardening + guest IPC
+  // ---------------------------------------------------------------------------
+
+  /** Main window 'will-attach-webview': allow ONLY enabled module UIs in their own partition. */
+  handleWillAttachWebview(
+    event: Electron.Event,
+    webPreferences: Electron.WebPreferences,
+    params: Record<string, string>
+  ): void {
+    const deny = (why: string) => {
+      event.preventDefault();
+      console.warn(`[modules] blocked <webview>: ${why}`);
+    };
+    const src = String(params?.src || '');
+    let url: URL;
+    try {
+      url = new URL(src);
+    } catch {
+      deny(`invalid src "${src.slice(0, 200)}"`);
+      return;
+    }
+    if (url.protocol !== `${MODULE_SCHEME}:`) {
+      deny(`src must be ${MODULE_SCHEME}:// (got ${url.protocol})`);
+      return;
+    }
+    const id = url.host;
+    const entry = isValidModuleId(id) ? this.store.get(id) : undefined;
+    if (!entry || !entry.enabled) {
+      deny(`module "${id}" is not installed or disabled`);
+      return;
+    }
+    if (!src.startsWith(`${MODULE_SCHEME}://${id}/`)) {
+      deny('src must be vice-module://<id>/...');
+      return;
+    }
+    const manifest = this.tryManifest(entry).manifest;
+    if (!manifest?.ui) {
+      deny(`module "${id}" has no UI`);
+      return;
+    }
+    const partition = String(params.partition ?? (webPreferences as { partition?: string }).partition ?? '');
+    if (partition !== modulePartition(id)) {
+      deny(`partition must be ${modulePartition(id)} (got "${partition}")`);
+      return;
+    }
+    this.ensureSession(id);
+    const wp = webPreferences as Electron.WebPreferences & Record<string, unknown>;
+    delete wp.preloadURL;
+    delete wp.enableBlinkFeatures;
+    delete wp.additionalArguments;
+    wp.preload = this.deps.preloadScriptPath;
+    wp.nodeIntegration = false;
+    wp.nodeIntegrationInSubFrames = false;
+    wp.nodeIntegrationInWorker = false;
+    wp.contextIsolation = true;
+    wp.sandbox = true;
+    wp.webSecurity = true;
+    wp.allowRunningInsecureContent = false;
+    wp.webviewTag = false;
+    wp.experimentalFeatures = false;
+    wp.navigateOnDragDrop = false;
+    wp.partition = modulePartition(id);
+    delete params.allowpopups;
+    delete params.disablewebsecurity;
+    delete params.preload;
+  }
+
+  /** Main window 'did-attach-webview': bind the guest to its module. */
+  handleDidAttachWebview(guest: WebContents): void {
+    const id = moduleIdForSession(guest.session);
+    if (!id || !this.store.get(id)?.enabled) {
+      console.warn('[modules] closing unexpected <webview> guest');
+      try {
+        guest.close();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    let set = this.guests.get(id);
+    if (!set) {
+      set = new Set();
+      this.guests.set(id, set);
+    }
+    set.add(guest);
+    const guestId = guest.id;
+    const prefix = `${MODULE_SCHEME}://${id}/`;
+    const openExternalIfWeb = (url: string) => {
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => {});
+    };
+    guest.setWindowOpenHandler(({ url }) => {
+      openExternalIfWeb(url);
+      return { action: 'deny' };
+    });
+    guest.on('will-navigate', (e, url) => {
+      if (!url.startsWith(prefix)) {
+        e.preventDefault();
+        openExternalIfWeb(url);
+      }
+    });
+    guest.on('will-redirect', (e, url) => {
+      if (!url.startsWith(prefix)) e.preventDefault();
+    });
+    guest.on('will-attach-webview', (e) => e.preventDefault());
+    guest.on('did-finish-load', () => {
+      // Replay recent backend output so it shows up in this tab's DevTools console.
+      const rt = this.runtimes.get(id);
+      if (rt) {
+        for (const l of rt.logs.slice(-100)) guest.send('vice-module:log', { stream: l.stream, line: l.line, replay: true });
+      }
+      rt?.notify({ t: 'ui-loaded', guestId, url: guest.getURL() });
+    });
+    guest.once('destroyed', () => {
+      this.guests.get(id)?.delete(guest);
+      this.runtimes.get(id)?.notify({ t: 'ui-detached', guestId });
+    });
+    const rt = this.runtimeFor(id);
+    rt.notify({ t: 'ui-attached', guestId, url: guest.getURL() });
+    const manifest = this.tryManifest(this.store.get(id)!).manifest;
+    if (manifest?.backend && !rt.running) rt.start().catch(() => {});
+  }
+
+  private ensureSession(id: string): void {
+    ensureModuleSession(id, {
+      getServeDir: (mid) => {
+        const entry = this.store.get(mid);
+        if (!entry || !entry.enabled) return null;
+        const manifest = this.tryManifest(entry).manifest;
+        return manifest?.ui ? this.dirOf(entry) : null;
+      },
+      allowPermission: (mid, perm) => perm === 'notifications' && this.hasPermission(mid, 'notifications'),
+    });
+  }
+
+  /** Module id of an IPC sender, only for main-frame module guests we attached. */
+  private guestModule(e: IpcMainEvent | IpcMainInvokeEvent): string | null {
+    const id = moduleIdForSession(e.sender.session);
+    if (!id) return null;
+    if (!this.guests.get(id)?.has(e.sender)) return null;
+    if (e.senderFrame && e.senderFrame.parent) return null; // sub-frames never get the bridge
+    if (!this.store.get(id)?.enabled) return null;
+    return id;
+  }
+
+  private registerGuestIpc(): void {
+    ipcMain.on('vice-module:preload-init', (e) => {
+      const id = this.guestModule(e);
+      if (!id) {
+        e.returnValue = null;
+        return;
+      }
+      let preload: { source: string; filename: string } | null = null;
+      try {
+        const entry = this.store.get(id)!;
+        const manifest = this.tryManifest(entry).manifest;
+        if (manifest?.ui?.preload) {
+          const file = resolveInsideModule(this.dirOf(entry), manifest.ui.preload);
+          if (file) {
+            preload = {
+              source: fs.readFileSync(file, 'utf8'),
+              filename: `${MODULE_SCHEME}://${id}/${manifest.ui.preload.replace(/\\/g, '/')}`,
+            };
+          }
+        }
+      } catch (err) {
+        console.warn(`[modules] ${id}: could not read ui.preload: ${errMessage(err)}`);
+      }
+      e.returnValue = { moduleId: id, theme: this.currentTheme(), preload };
+    });
+
+    ipcMain.handle('vice-module:invoke', async (e, channel: unknown, args: unknown) => {
+      const id = this.guestModule(e);
+      if (!id) throw new Error('Not a Vice module view.');
+      if (typeof channel !== 'string' || !channel || channel.length > 256) throw new Error('Invalid channel.');
+      // Handler errors are returned (not thrown) so module exceptions don't spam Vice's console;
+      // modulePreload rethrows them with Electron's exact "Error invoking remote method" text.
+      try {
+        const manifest = this.tryManifest(this.store.get(id)!).manifest;
+        if (!manifest?.backend) throw new Error(`No handler registered for '${channel}' (this module has no backend).`);
+        const value = await this.runtimeFor(id).invoke(channel, Array.isArray(args) ? args : [], e.sender.id, e.senderFrame?.url || '');
+        return { ok: true, value };
+      } catch (err) {
+        return { ok: false, error: errMessage(err) };
+      }
+    });
+
+    ipcMain.on('vice-module:send', (e, channel: unknown, args: unknown) => {
+      const id = this.guestModule(e);
+      if (!id || typeof channel !== 'string' || !channel || channel.length > 256) return;
+      const manifest = this.tryManifest(this.store.get(id)!).manifest;
+      if (!manifest?.backend) return;
+      this.runtimeFor(id)
+        .send(channel, Array.isArray(args) ? args : [], e.sender.id, e.senderFrame?.url || '')
+        .catch(() => {});
+    });
+
+    ipcMain.handle('vice-module:open-external', async (e, url: unknown) => {
+      if (!this.guestModule(e)) return;
+      if (typeof url === 'string' && /^(https?:\/\/|mailto:)/i.test(url.trim())) await shell.openExternal(url.trim());
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Renderer API (window.termdesk.modules)
+  // ---------------------------------------------------------------------------
+
+  private registerRendererIpc(): void {
+    const fromMain = (e: IpcMainInvokeEvent) => {
+      const win = this.deps.getMainWindow();
+      if (!win || win.isDestroyed() || e.sender !== win.webContents) throw new Error('Not allowed.');
+    };
+    const h = (channel: string, fn: (...args: any[]) => unknown) =>
+      ipcMain.handle(channel, (e, ...args) => {
+        fromMain(e);
+        return fn(...args);
+      });
+    h('modules:list', () => this.list());
+    h('modules:registry', (force?: boolean) => this.getRegistry(Boolean(force)));
+    h('modules:installFromGit', (repo: unknown, ref?: unknown) => this.installFromGit(repo, ref));
+    h('modules:addLocal', () => this.addLocal());
+    h('modules:create', () => this.create());
+    h('modules:uninstall', (id: unknown) => this.uninstall(String(id)));
+    h('modules:setEnabled', (id: unknown, enabled: unknown) => this.setEnabled(String(id), Boolean(enabled)));
+    h('modules:checkUpdates', () => this.checkUpdates());
+    h('modules:update', (id: unknown) => this.update(String(id)));
+    h('modules:reload', (id: unknown) => this.reload(String(id)));
+    h('modules:getViewInfo', (id: unknown) => this.getViewInfo(String(id)));
+    h('modules:openFolder', (id: unknown) => this.openFolder(String(id)));
+  }
+
+  getRegistry(force: boolean): Promise<ModuleRegistryResult> {
+    return this.registry.get(force);
+  }
+
+  getViewInfo(id: string): ModuleViewInfo | null {
+    const entry = this.store.get(id);
+    if (!entry || !entry.enabled) return null;
+    const manifest = this.tryManifest(entry).manifest;
+    if (!manifest?.ui) return null;
+    this.ensureSession(id);
+    this.viewRequestedAt.set(id, Date.now());
+    if (manifest.backend) this.runtimeFor(id).start().catch(() => {});
+    return {
+      id,
+      title: manifest.ui.title || manifest.name,
+      src: `${MODULE_SCHEME}://${id}/${manifest.ui.entry.split('/').map(encodeURIComponent).join('/')}`,
+      partition: modulePartition(id),
+      iconUrl: this.iconUrlFor(this.dirOf(entry), manifest),
+    };
+  }
+
+  private async pickFolder(title: string, create: boolean): Promise<string | null> {
+    const win = this.deps.getMainWindow();
+    const opts: Electron.OpenDialogOptions = {
+      title,
+      properties: create ? ['openDirectory', 'createDirectory', 'promptToCreate'] : ['openDirectory'],
+    };
+    const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || !res.filePaths[0]) return null;
+    const dir = path.resolve(res.filePaths[0]);
+    if (isUncOrDevicePath(dir)) throw new Error('Network (UNC) folders are not supported for modules.');
+    return dir;
+  }
+
+  async addLocal(): Promise<InstalledModule | null> {
+    const dir = await this.pickFolder('Load unpacked Vice module (folder with vice-module.json)', false);
+    if (!dir) return null;
+    return this.addLocalDir(dir);
+  }
+
+  private addLocalDir(dir: string): InstalledModule {
+    if (!path.isAbsolute(dir) || isUncOrDevicePath(dir)) throw new Error('A local absolute folder is required.');
+    if (isInsideDir(dir, this.modulesRoot)) throw new Error('Pick your own development folder, not one inside Vice\'s modules folder.');
+    const manifest = readManifest(dir);
+    const existing = this.store.get(manifest.id);
+    if (existing) {
+      if (existing.source === 'local' && existing.dir && isInsideDir(dir, existing.dir) && isInsideDir(existing.dir, dir)) {
+        if (!existing.enabled) this.store.patch(manifest.id, { enabled: true });
+        this.emitChanged();
+        return this.get(manifest.id);
+      }
+      throw new Error(
+        existing.source === 'git'
+          ? `A module with id "${manifest.id}" is already installed from ${existing.repo || 'git'}. Uninstall it first.`
+          : `A local module with id "${manifest.id}" is already loaded from ${existing.dir}. Remove it first.`
+      );
+    }
+    this.store.set({
+      id: manifest.id,
+      source: 'local',
+      dir,
+      enabled: true,
+      installedAt: Date.now(),
+      grantedPermissions: manifest.permissions || [],
+    });
+    if (manifest.backend && !manifest.ui) this.runtimeFor(manifest.id).start().catch(() => {});
+    this.emitChanged();
+    return this.get(manifest.id);
+  }
+
+  async create(): Promise<InstalledModule | null> {
+    const dir = await this.pickFolder('Choose an empty folder for the new Vice module', true);
+    if (!dir) return null;
+    fs.mkdirSync(dir, { recursive: true });
+    const entries = fs.readdirSync(dir).filter((n) => n !== 'desktop.ini' && n !== '.DS_Store');
+    if (entries.includes('vice-module.json')) return this.addLocalDir(dir);
+    if (entries.length > 0) throw new Error(`The folder is not empty: ${dir}\nPick an empty or new folder.`);
+    let id = slugToModuleId(path.basename(dir));
+    if (!isValidModuleId(id)) id = 'my-module';
+    let n = 2;
+    const base = id;
+    while (this.store.get(id)) id = `${base.slice(0, 60)}-${n++}`;
+    const name = path.basename(dir).trim() || id;
+    const templateDir = path.join(this.deps.appRoot, 'examples', 'modules', 'hello-vice');
+    const sdkTypes = path.join(this.deps.appRoot, 'sdk', 'vice-module.d.ts');
+    if (!fs.existsSync(templateDir)) throw new Error(`Module template not found: ${templateDir}`);
+    scaffoldModule(templateDir, sdkTypes, dir, id, name);
+    return this.addLocalDir(dir);
+  }
+
+  private async confirmInstall(
+    manifest: ViceModuleManifest,
+    repo: string,
+    ref: string | undefined,
+    commit: string,
+    hasDeps: boolean,
+    replacing: boolean
+  ): Promise<boolean> {
+    if (this.devNoConfirm) return true;
+    const perms = manifest.permissions?.length ? manifest.permissions.join(', ') : 'none';
+    const res = await this.showBox({
+      type: 'warning',
+      title: replacing ? 'Update Vice module' : 'Install Vice module',
+      message: `${replacing ? 'Update' : 'Install'} "${manifest.name}" ${manifest.version}?`,
+      detail:
+        `From: ${repo}${ref ? ` (${ref})` : ''}\nCommit: ${commit.slice(0, 10)}` +
+        (manifest.author ? `\nAuthor: ${manifest.author}` : '') +
+        `\n\nRequested permissions: ${perms}` +
+        `\n\nModules run with your Windows user's permissions: the backend is a full Node.js process` +
+        (hasDeps ? ' and npm install scripts of its dependencies will run' : '') +
+        '. Only install modules from people you trust.',
+      buttons: [replacing ? 'Update' : 'Install', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    return res.response === 0;
+  }
+
+  installFromGit(repoRaw: unknown, refRaw?: unknown): Promise<InstalledModule> {
+    return this.installInternal(repoRaw, refRaw, null);
+  }
+
+  private async installInternal(repoRaw: unknown, refRaw: unknown, expectId: string | null): Promise<InstalledModule> {
+    const repo = typeof repoRaw === 'string' ? repoRaw.trim() : '';
+    if (!isValidRepoUrl(repo, this.devNoConfirm)) throw new Error('Repository must be an https:// git URL (e.g. https://github.com/user/my-module).');
+    const ref = typeof refRaw === 'string' && refRaw.trim() ? refRaw.trim() : undefined;
+    if (ref !== undefined && !isValidGitRef(ref)) throw new Error('Invalid branch / tag / commit.');
+    if (expectId && this.busy.has(expectId)) throw new Error('This module is already being installed.');
+
+    fs.mkdirSync(this.stagingRoot, { recursive: true });
+    const staging = fs.mkdtempSync(path.join(this.stagingRoot, 'i-'));
+    const lockIds: string[] = [];
+    try {
+      const cloneDir = path.join(staging, 'src');
+      const commit = await gitClone(repo, ref, cloneDir);
+      const manifest = readManifest(cloneDir);
+      const id = manifest.id;
+      if (expectId && id !== expectId) {
+        throw new Error(`The repository now contains module "${id}" instead of "${expectId}".`);
+      }
+      // Installs of a registry-listed repo must contain the module id the registry showed.
+      const listedId = expectId ? null : this.registry.expectedIdFor(repo, ref);
+      if (listedId && id !== listedId) {
+        throw new Error(`The repository contains module "${id}", but the registry lists it as "${listedId}".`);
+      }
+      if (this.busy.has(id)) throw new Error(`Module "${id}" is already being installed.`);
+      this.busy.add(id);
+      lockIds.push(id);
+      const existing = this.store.get(id);
+      if (existing?.source === 'local') {
+        throw new Error(`A local (unpacked) module with id "${id}" is loaded from ${existing.dir}. Remove it first.`);
+      }
+      const hasDeps = hasNpmDependencies(cloneDir);
+      const granted = new Set(existing?.grantedPermissions || []);
+      const newPerms = (manifest.permissions || []).some((p) => !granted.has(p));
+      const needConfirm = !expectId || newPerms;
+      if (needConfirm && !(await this.confirmInstall(manifest, repo, ref, commit, hasDeps, Boolean(existing)))) {
+        throw new Error('Installation cancelled.');
+      }
+      removeDirSync(path.join(cloneDir, '.git'));
+      if (hasDeps && !fs.existsSync(path.join(cloneDir, 'node_modules'))) {
+        await npmInstallProduction(cloneDir, (l) => console.log(`[modules] ${l}`));
+      }
+      // Re-validate after npm (install scripts could have touched files).
+      const finalManifest = readManifest(cloneDir);
+      if (finalManifest.id !== id) throw new Error('Module id changed during install.');
+
+      await this.runtimes.get(id)?.stop();
+      const target = path.join(this.modulesRoot, id);
+      if (!isStrictChildOf(target, this.modulesRoot)) throw new Error('Invalid module folder.');
+      if (fs.existsSync(target)) {
+        const old = path.join(staging, 'old');
+        await retryFs(() => fs.renameSync(target, old));
+      }
+      await retryFs(() => fs.renameSync(cloneDir, target));
+
+      const now = Date.now();
+      this.store.set({
+        id,
+        source: 'git',
+        repo,
+        ref,
+        commit,
+        enabled: existing ? existing.enabled : true,
+        installedAt: existing?.installedAt ?? now,
+        updatedAt: now,
+        grantedPermissions: finalManifest.permissions || [],
+      });
+      this.updates.delete(id);
+      const entry = this.store.get(id)!;
+      if (entry.enabled) {
+        const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
+        if (finalManifest.backend && (!finalManifest.ui || hasTab)) this.runtimeFor(id).start().catch(() => {});
+        for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+      }
+      this.emitChanged();
+      return this.get(id);
+    } finally {
+      for (const id of lockIds) this.busy.delete(id);
+      try {
+        removeDirSync(staging);
+      } catch (err) {
+        console.warn(`[modules] could not clean staging ${staging}: ${errMessage(err)}`);
+      }
+    }
+  }
+
+  async uninstall(id: string): Promise<void> {
+    const entry = this.store.get(id);
+    if (!entry) return;
+    if (this.busy.has(id)) throw new Error('This module is being installed / updated.');
+    this.busy.add(id);
+    try {
+      await this.runtimes.get(id)?.stop();
+      this.runtimes.delete(id);
+      this.store.remove(id);
+      if (entry.source === 'git') {
+        const dir = path.join(this.modulesRoot, id);
+        if (isStrictChildOf(dir, this.modulesRoot) && fs.existsSync(dir)) await this.removeOrTrash(dir);
+      }
+      const data = this.dataDirOf(id);
+      if (isStrictChildOf(data, this.dataRoot) && fs.existsSync(data)) {
+        try {
+          await this.removeOrTrash(data);
+        } catch (err) {
+          console.warn(`[modules] could not remove data of ${id}: ${errMessage(err)}`);
+        }
+      }
+      forgetModuleSession(id);
+      this.updates.delete(id);
+      this.pickedPaths.delete(id);
+      for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
+    } finally {
+      this.busy.delete(id);
+      this.emitChanged();
+    }
+  }
+
+  /** Delete a folder; if it stays locked, move it into .staging (wiped on next start). */
+  private async removeOrTrash(dir: string): Promise<void> {
+    try {
+      await retryFs(() => removeDirSync(dir));
+    } catch (err) {
+      fs.mkdirSync(this.stagingRoot, { recursive: true });
+      const trash = path.join(this.stagingRoot, `trash-${path.basename(dir)}-${Date.now()}`);
+      try {
+        await retryFs(() => fs.renameSync(dir, trash), 2000);
+        console.warn(`[modules] ${dir} was locked; moved to ${trash} for cleanup on next start`);
+      } catch {
+        throw err;
+      }
+    }
+  }
+
+  async setEnabled(id: string, enabled: boolean): Promise<InstalledModule> {
+    const entry = this.store.get(id);
+    if (!entry) throw new Error(`Module "${id}" is not installed.`);
+    this.store.patch(id, { enabled });
+    if (!enabled) {
+      await this.runtimes.get(id)?.stop();
+      for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
+    } else {
+      const manifest = this.tryManifest(entry).manifest;
+      if (manifest?.backend && !manifest.ui) this.runtimeFor(id).start().catch(() => {});
+    }
+    this.emitChanged();
+    return this.get(id);
+  }
+
+  async checkUpdates(): Promise<InstalledModule[]> {
+    const gitModules = this.store.list().filter((e) => e.source === 'git' && e.repo);
+    await Promise.all(
+      gitModules.map(async (e) => {
+        try {
+          const latest = await gitLsRemote(e.repo!, e.ref);
+          if (latest) {
+            const updateAvailable = Boolean(e.commit) && latest.toLowerCase() !== String(e.commit).toLowerCase();
+            const latestVersion = updateAvailable ? await this.registry.remoteVersion(e.repo!, latest) : undefined;
+            this.updates.set(e.id, { latestCommit: latest, updateAvailable, latestVersion });
+          }
+        } catch (err) {
+          console.warn(`[modules] update check failed for ${e.id}: ${errMessage(err)}`);
+        }
+      })
+    );
+    this.emitChanged();
+    return this.list();
+  }
+
+  async update(id: string): Promise<InstalledModule> {
+    const entry = this.store.get(id);
+    if (!entry) throw new Error(`Module "${id}" is not installed.`);
+    if (entry.source !== 'git' || !entry.repo) throw new Error('Only modules installed from git can be updated. Use Reload for local modules.');
+    return this.installInternal(entry.repo, entry.ref, id);
+  }
+
+  async reload(id: string): Promise<void> {
+    const entry = this.store.get(id);
+    if (!entry) throw new Error(`Module "${id}" is not installed.`);
+    const { manifest, error } = this.tryManifest(entry);
+    this.emitChanged();
+    if (!manifest) throw new Error(error || 'Invalid module.');
+    if (entry.enabled && manifest.backend) {
+      const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
+      const rt = this.runtimeFor(id);
+      if (rt.running || hasTab || !manifest.ui || rt.state === 'crashed') await rt.restart();
+    }
+    for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+  }
+
+  async openFolder(id: string): Promise<void> {
+    const entry = this.store.get(id);
+    if (!entry) return;
+    const dir = this.dirOf(entry);
+    if (fs.existsSync(dir)) await shell.openPath(dir);
+  }
+
+  /** Random id helper kept for future per-install tokens. */
+  static token(): string {
+    return crypto.randomBytes(8).toString('hex');
+  }
+
+  /** Thrown errors from readManifest are user-facing; keep the class reachable for callers. */
+  static isManifestError(err: unknown): boolean {
+    return err instanceof ManifestError;
+  }
+}

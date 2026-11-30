@@ -56,7 +56,10 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "modules/registry.json",
+      "examples/modules/hello-vice/**/*",
+      "sdk/**/*"
     ],
     "asarUnpack": [
       "node_modules/node-pty/**/*"

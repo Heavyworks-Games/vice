@@ -1,0 +1,14 @@
+{
+  "id": "compat-fixture",
+  "name": "Electron Compat Fixture",
+  "version": "2.3.4",
+  "description": "Regression fixture: an unmodified-style Electron tray app (main.js + preload.js + renderer) run as a Vice module.",
+  "author": "Vice",
+  "backend": "src/main/main.js",
+  "ui": {
+    "entry": "src/renderer/index.html",
+    "preload": "src/preload.js",
+    "title": "Compat Fixture"
+  },
+  "permissions": ["notifications", "network", "filesystem"]
+}

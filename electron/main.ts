@@ -50,6 +50,7 @@ import { listProjectDir, searchProjectFiles } from './services/fileExplorer';
 import { sendWebhookNotification } from './services/notifier';
 import { extractOpenTool, syncExplorerContextMenu } from './services/explorerMenu';
 import type { ExplorerLaunchTool } from './services/explorerMenu';
+import { ModuleManager } from './services/modules/moduleManager';
 import {
   classifyFileKind,
   getFileExtension,
@@ -76,6 +77,17 @@ protocol.registerSchemesAsPrivileged([
       // no bypassCSP: the renderer CSP explicitly allows vice-file: for img/media/frame
     },
   },
+  {
+    // Vice module UIs (<webview> tabs). Each module's isolated session serves only its own folder.
+    scheme: 'vice-module',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
 ]);
 
 // Ensure Windows taskbar, shortcuts, and notifications brand as Vice Terminal (never default Electron)
@@ -90,6 +102,7 @@ let isQuitting = false;
 let settingsStore: SettingsStore;
 let ptyManager: PtyManager;
 let remoteBridge: RemoteBridge;
+let moduleManager: ModuleManager | null = null;
 let pendingLaunchFolder: string | null = null;
 
 const isDev = !app.isPackaged && Boolean(process.env.VITE_DEV_SERVER_URL || process.argv.includes('--dev'));
@@ -398,7 +411,8 @@ function createWindow(): void {
       nodeIntegration: false,
       // preload only uses contextBridge / ipcRenderer / webUtils -> works sandboxed
       sandbox: true,
-      webviewTag: false,
+      // Only for Vice module tabs; every attach is validated in will-attach-webview below.
+      webviewTag: true,
     },
   });
 
@@ -470,7 +484,18 @@ function createWindow(): void {
   };
   mainWindow.webContents.on('will-navigate', blockNavigation);
   mainWindow.webContents.on('will-redirect', blockNavigation);
-  mainWindow.webContents.on('will-attach-webview', (e) => e.preventDefault());
+  // <webview> is allowed ONLY for enabled modules (vice-module://<id>/ in persist:vicemod-<id>),
+  // with forced sandboxed webPreferences and the Vice module preload.
+  mainWindow.webContents.on('will-attach-webview', (e, webPreferences, params) => {
+    if (!moduleManager) {
+      e.preventDefault();
+      return;
+    }
+    moduleManager.handleWillAttachWebview(e, webPreferences, params);
+  });
+  mainWindow.webContents.on('did-attach-webview', (_e, guest) => {
+    moduleManager?.handleDidAttachWebview(guest);
+  });
 
   if (devUrl) {
     mainWindow.loadURL(devUrl);
@@ -593,6 +618,7 @@ function registerIpc(): void {
     }
     const updated = settingsStore.update(patch);
     applySystemIntegrationSettings(updated);
+    moduleManager?.onSettingsChanged(updated);
     return maskSettingsForRenderer(updated);
   });
   ipcMain.handle(
@@ -1214,6 +1240,25 @@ if (!gotSingleInstanceLock) {
     if (!initialToolRequest) settingsStore.pinFolder(pendingLaunchFolder);
   }
   registerIpc();
+  moduleManager = new ModuleManager({
+    getMainWindow: () => mainWindow,
+    getSettings: () => settingsStore.peek(),
+    openTerminal: (folder, tool) => {
+      pathPolicy.addRoot(folder);
+      if (!queueLaunchRequest(folder, tool)) return;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+      sendToRenderer('workspace:launchRequest', null);
+    },
+    hostScriptPath: path.join(__dirname, 'moduleHost.js'),
+    preloadScriptPath: path.join(__dirname, 'modulePreload.js'),
+    appRoot: app.getAppPath(),
+    devMode: !app.isPackaged,
+  });
+  moduleManager.init();
   createTray();
   createWindow();
   applySystemIntegrationSettings(settingsStore.get());
@@ -1255,15 +1300,33 @@ if (!gotSingleInstanceLock) {
   });
 });
 
-  app.on('before-quit', () => {
+  let modulesStopped = false;
+  app.on('before-quit', (e) => {
+    // Let module backends run their own before-quit/will-quit handlers (max ~2 s), then quit.
+    if (moduleManager && !modulesStopped && moduleManager.hasRunningBackends()) {
+      e.preventDefault();
+      isQuitting = true;
+      modulesStopped = true;
+      moduleManager.stopAll(2000).finally(() => app.quit());
+      return;
+    }
+    modulesStopped = true;
     isQuitting = true;
     globalShortcut.unregisterAll();
     remoteBridge?.stop().catch(() => {});
     ptyManager?.killAll();
+    moduleManager?.shutdown();
     if (tray) {
       tray.destroy();
       tray = null;
     }
+  });
+
+  // Defense in depth: no webContents other than the main window may attach <webview>s.
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (ev) => {
+      if (!mainWindow || mainWindow.isDestroyed() || contents !== mainWindow.webContents) ev.preventDefault();
+    });
   });
 
   app.on('window-all-closed', () => {

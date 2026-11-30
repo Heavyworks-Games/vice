@@ -1,0 +1,4 @@
+{
+  "$comment": "Vice community modules. To list yours: make your module a PUBLIC GitHub repo with vice-module.json at its root, then open a pull request that appends { \"repo\": \"https://github.com/<owner>/<name>\" } (optionally with \"ref\": \"<branch or tag>\") to \"modules\". Name, description, version, icon and permissions are read from your vice-module.json - do not duplicate them here. See docs/modules.md.",
+  "modules": []
+}

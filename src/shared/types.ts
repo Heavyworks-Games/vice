@@ -462,6 +462,153 @@ export interface PreviewTab {
   reloadNonce: number;
 }
 
+/* ============================================================================
+   Vice Modules (extensions) — shared contract between main and renderer
+   ============================================================================ */
+
+/** Capabilities a module asks for; shown on install. Backend code runs with the user's rights. */
+export type ViceModulePermission = 'terminal' | 'notifications' | 'network' | 'filesystem' | 'shell';
+
+/** vice-module.json at the module root. */
+export interface ViceModuleManifest {
+  /** Unique id: lowercase letters, digits, '.', '-' (e.g. "steampipe" or "dev.ali.steampipe"). */
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  /** Relative path to a png/svg/ico icon inside the module. */
+  icon?: string;
+  repository?: string;
+  /** Minimum Vice version, e.g. ">=0.1.0" (informational for now). */
+  engines?: { vice?: string };
+  /** Node entry (relative) run in its own utility process. `require('electron')` is a Vice
+   *  compatibility layer (ipcMain, BrowserWindow stub, app.getPath, shell, dialog, Notification);
+   *  `require('vice')` is the Vice module API. */
+  backend?: string;
+  /** Module UI shown as a tab (rendered from vice-module://<id>/<entry>). */
+  ui?: {
+    entry: string;
+    /** Optional Electron-style preload (contextBridge + ipcRenderer) run in the tab. */
+    preload?: string;
+    /** Tab title (defaults to name). */
+    title?: string;
+    /** Allow several tabs of this module at once (default false: focus the existing one). */
+    multiInstance?: boolean;
+  };
+  permissions?: ViceModulePermission[];
+}
+
+export type ViceModuleRuntimeState = 'stopped' | 'starting' | 'running' | 'crashed';
+
+export interface InstalledModule {
+  id: string;
+  manifest: ViceModuleManifest;
+  /** Absolute module folder. */
+  dir: string;
+  /** git = installed by Vice from a repository; local = "Load unpacked" dev folder (live). */
+  source: 'git' | 'local';
+  repo?: string;
+  /** Installed commit (git modules). */
+  commit?: string;
+  enabled: boolean;
+  installedAt: number;
+  state: ViceModuleRuntimeState;
+  error?: string;
+  /** vice-module://<id>/<icon> or undefined. */
+  iconUrl?: string;
+  /** Set by checkUpdates(): remote has a newer commit. */
+  updateAvailable?: boolean;
+  latestCommit?: string;
+  /** Set by checkUpdates() for GitHub modules with an update: manifest version at latestCommit. */
+  latestVersion?: string;
+}
+
+/** One entry of modules/registry.json (the community module list in the Vice repo). */
+/**
+ * modules/registry.json only lists repositories:
+ *   { "modules": [ { "repo": "https://github.com/<owner>/<name>", "ref"?: "<branch|tag>" } ] }
+ * Everything else is read from each repo's own vice-module.json (fetched from
+ * raw.githubusercontent.com/<owner>/<name>/<ref|HEAD>/vice-module.json), so authors keep their
+ * metadata in one place. Entries whose manifest is missing/invalid are returned with valid=false.
+ */
+export interface RegistryEntry {
+  /** Public https GitHub repository URL. */
+  repo: string;
+  /** Optional branch / tag / commit to install (default: the repo's default branch). */
+  ref?: string;
+}
+
+export interface RegistryModule {
+  /** From the manifest (falls back to the repo name when the manifest can't be read). */
+  id: string;
+  name: string;
+  description?: string;
+  author?: string;
+  /** Git clone URL (https). */
+  repo: string;
+  /** Optional branch / tag / commit to install. */
+  ref?: string;
+  /** Absolute https URL of an icon (raw.githubusercontent.com URL of manifest.icon). */
+  icon?: string;
+  tags?: string[];
+  /** Manifest version at the listed ref. */
+  version?: string;
+  permissions?: ViceModulePermission[];
+  /** Parsed manifest (when valid). */
+  manifest?: ViceModuleManifest;
+  /** false when the repo/manifest couldn't be fetched or failed validation (not installable). */
+  valid?: boolean;
+  /** Human-readable reason when valid === false. */
+  invalidReason?: string;
+  /** listed = in modules/registry.json; community = public repo with the `vice-module` GitHub topic. */
+  origin?: 'listed' | 'community';
+  /** Community entries: GitHub stars and last push time (ms) from the search result. */
+  stars?: number;
+  updatedAt?: number;
+}
+
+export interface ModuleRegistryResult {
+  modules: RegistryModule[];
+  /** Where the list came from (URL or bundled file). */
+  source: string;
+  fetchedAt: number;
+  error?: string;
+}
+
+/** What the renderer needs to mount a module tab as <webview>. */
+export interface ModuleViewInfo {
+  id: string;
+  title: string;
+  src: string;
+  partition: string;
+  iconUrl?: string;
+}
+
+export interface ModulesAPI {
+  list: () => Promise<InstalledModule[]>;
+  registry: (force?: boolean) => Promise<ModuleRegistryResult>;
+  /** Clone + install (npm deps for Electron ABI) + start; asks the user to confirm in main. */
+  installFromGit: (repoUrl: string, ref?: string) => Promise<InstalledModule>;
+  /** Folder picker -> add a local (dev) module. null if cancelled. */
+  addLocal: () => Promise<InstalledModule | null>;
+  /** Folder picker -> scaffold a new module there, then add it as local. null if cancelled. */
+  create: () => Promise<InstalledModule | null>;
+  uninstall: (id: string) => Promise<void>;
+  setEnabled: (id: string, enabled: boolean) => Promise<InstalledModule>;
+  checkUpdates: () => Promise<InstalledModule[]>;
+  update: (id: string) => Promise<InstalledModule>;
+  /** Restart the backend and reload open module tabs. */
+  reload: (id: string) => Promise<void>;
+  getViewInfo: (id: string) => Promise<ModuleViewInfo | null>;
+  openFolder: (id: string) => Promise<void>;
+  onChanged: (cb: (modules: InstalledModule[]) => void) => () => void;
+  /** Backend/module asked Vice to open its tab (e.g. BrowserWindow stub .show()). */
+  onOpenRequest: (cb: (payload: { id: string }) => void) => () => void;
+  /** Optional (additive): backend asked Vice to close its tab(s) (BrowserWindow stub .close()). */
+  onCloseRequest?: (cb: (payload: { id: string }) => void) => () => void;
+}
+
 export interface TermDeskAPI {
   // Settings & Profiles
   getSettings: () => Promise<AppSettings>;
@@ -590,6 +737,8 @@ export interface TermDeskAPI {
   /** Explorer "Vice ▸ <tool>" requests queued in main (pull after bootstrap / on notify). */
   consumeLaunchRequests: () => Promise<Array<{ folder: string; tool: ToolKind }>>;
   onLaunchRequest: (cb: () => void) => () => void;
+  /** Vice Modules (extensions). */
+  modules: ModulesAPI;
 }
 
 declare global {

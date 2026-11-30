@@ -1,0 +1,273 @@
+/**
+ * Vice module SDK typings.
+ *
+ * Copy this file next to your module (Vice's "Create module" does it for you) and reference it:
+ *   // @ts-check
+ *   /// <reference path="./vice-module.d.ts" />
+ *
+ * Covers:
+ *  - `require('vice')`      — the Vice module API (backend)
+ *  - `require('electron')`  — the Electron compatibility subset available to backends
+ *  - `window.vice`          — the bridge Vice injects into every module tab (UI)
+ *
+ * Docs: https://github.com/OxygenButBeta/vice/blob/main/docs/modules.md
+ */
+
+declare namespace ViceModule {
+  type Permission = 'terminal' | 'notifications' | 'network' | 'filesystem' | 'shell';
+  type TerminalTool = 'claude' | 'codex' | 'agy' | 'shell';
+
+  /** vice-module.json */
+  interface Manifest {
+    /** Unique id: ^[a-z0-9][a-z0-9.-]{1,63}$ (e.g. "steampipe" or "dev.ali.steampipe"). */
+    id: string;
+    name: string;
+    version: string;
+    description?: string;
+    author?: string;
+    /** Relative path to a png/svg/ico icon. */
+    icon?: string;
+    repository?: string;
+    engines?: { vice?: string };
+    /** Relative path of the Node.js backend (.js / .cjs / .mjs), run in its own process. */
+    backend?: string;
+    ui?: {
+      /** Relative path of the tab's HTML page. */
+      entry: string;
+      /** Optional Electron-style preload (contextBridge + ipcRenderer). */
+      preload?: string;
+      title?: string;
+      multiInstance?: boolean;
+    };
+    permissions?: Permission[];
+  }
+
+  interface Theme {
+    id: string;
+    name: string;
+    isLight: boolean;
+    dark: boolean;
+    colors: {
+      bg: string;
+      panel: string;
+      elevated: string;
+      hover: string;
+      text: string;
+      textSecondary: string;
+      textMuted: string;
+      border: string;
+      borderStrong: string;
+      accent: string;
+      accentSoft: string;
+      danger: string;
+      success: string;
+    };
+  }
+
+  /** `require('vice')` inside a module backend. */
+  interface BackendApi {
+    readonly moduleId: string;
+    /** Module folder (where vice-module.json lives). */
+    readonly moduleDir: string;
+    /** Private, persistent data folder (also app.getPath('userData')). Removed on uninstall. */
+    readonly dataDir: string;
+    readonly viceVersion: string;
+    ui: {
+      /** Send an event to every open tab of this module (ipcRenderer.on / window.vice.on). */
+      send(channel: string, ...args: unknown[]): void;
+      /** Open (or focus) this module's tab. */
+      open(): Promise<void>;
+      /** true while at least one tab of this module is open. */
+      isOpen(): boolean;
+    };
+    /** Desktop notification. Needs the "notifications" permission. */
+    notify(title: string, body?: string): Promise<void>;
+    /** Small JSON key/value store in dataDir/vice-storage.json (synchronous). */
+    storage: {
+      get<T = unknown>(key: string, fallback?: T): T;
+      set(key: string, value: unknown): void;
+      delete(key: string): void;
+      all(): Record<string, unknown>;
+    };
+    terminal: {
+      /** Open a Vice terminal tab running `tool` in `cwd`. Needs the "terminal" permission. */
+      open(options: { tool: TerminalTool; cwd: string }): Promise<void>;
+    };
+    theme: {
+      get(): Theme;
+    };
+    on(event: 'theme', cb: (theme: Theme) => void): () => void;
+    on(event: 'ui-open' | 'ui-close', cb: (info: { guestId: number }) => void): () => void;
+    off(event: string, cb: (...args: any[]) => void): void;
+    log(...args: unknown[]): void;
+  }
+
+  // -------------------------------------------------------------------------
+  // Electron compatibility subset (backend). Everything not listed either is a harmless
+  // no-op (cosmetic BrowserWindow/Tray methods) or throws "not available in Vice modules".
+  // -------------------------------------------------------------------------
+
+  interface IpcMainEvent {
+    sender: WebContents;
+    senderFrame: { url: string; send(channel: string, ...args: unknown[]): void };
+    frameId: number;
+    processId: number;
+    returnValue: unknown;
+    /** Send `channel` back to the tab that sent this message. */
+    reply(channel: string, ...args: unknown[]): void;
+  }
+  type IpcMainInvokeEvent = Omit<IpcMainEvent, 'reply' | 'returnValue'>;
+
+  interface IpcMain {
+    handle(channel: string, handler: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void;
+    handleOnce(channel: string, handler: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void;
+    removeHandler(channel: string): void;
+    on(channel: string, listener: (event: IpcMainEvent, ...args: any[]) => void): this;
+    once(channel: string, listener: (event: IpcMainEvent, ...args: any[]) => void): this;
+    removeListener(channel: string, listener: (...args: any[]) => void): this;
+    off(channel: string, listener: (...args: any[]) => void): this;
+    removeAllListeners(channel?: string): this;
+  }
+
+  interface WebContents {
+    readonly id: number;
+    /** Deliver an event to the module tab(s) (ipcRenderer.on in the preload). */
+    send(channel: string, ...args: unknown[]): void;
+    isDestroyed(): boolean;
+    isLoading(): boolean;
+    getURL(): string;
+    reload(): void;
+    on(event: 'did-finish-load' | 'dom-ready' | 'destroyed' | string, listener: (...args: any[]) => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
+    [cosmetic: string]: any;
+  }
+
+  interface BrowserWindow {
+    readonly id: number;
+    readonly webContents: WebContents;
+    /** No-op: the UI comes from vice-module.json "ui". */
+    loadFile(file: string): Promise<void>;
+    loadURL(url: string): Promise<void>;
+    /** Open / focus the module tab. */
+    show(): void;
+    focus(): void;
+    restore(): void;
+    /** Asks Vice to close the module tab (if the Vice UI supports it). Emits 'close' (preventable) and 'closed'. */
+    close(): void;
+    destroy(): void;
+    hide(): void;
+    isVisible(): boolean;
+    isFocused(): boolean;
+    isDestroyed(): boolean;
+    isMinimized(): boolean;
+    isMaximized(): boolean;
+    getBounds(): { x: number; y: number; width: number; height: number };
+    /** 'ready-to-show' fires when the module tab has loaded. */
+    on(event: 'ready-to-show' | 'close' | 'closed' | string, listener: (...args: any[]) => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
+    /** Any other BrowserWindow method is accepted and ignored. */
+    [cosmetic: string]: any;
+  }
+
+  interface App {
+    /** Assignable flag used by tray apps. */
+    isQuitting: boolean;
+    readonly isPackaged: true;
+    getName(): string;
+    getVersion(): string;
+    /** Module folder. */
+    getAppPath(): string;
+    /** userData/appData/sessionData -> module data dir; temp/cache/logs -> subfolders of it; home/desktop/documents/downloads/... -> real folders. */
+    getPath(name: string): string;
+    getLocale(): string;
+    whenReady(): Promise<void>;
+    isReady(): boolean;
+    requestSingleInstanceLock(): boolean;
+    /** Emits before-quit / will-quit / quit, then stops the module backend. */
+    quit(): void;
+    exit(code?: number): void;
+    /** Restart the module backend. */
+    relaunch(): void;
+    on(event: 'ready' | 'before-quit' | 'will-quit' | 'quit' | 'window-all-closed' | 'second-instance' | string, listener: (...args: any[]) => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
+    [noop: string]: any;
+  }
+
+  interface ElectronCompat {
+    app: App;
+    ipcMain: IpcMain;
+    BrowserWindow: {
+      new (options?: Record<string, unknown>): BrowserWindow;
+      getAllWindows(): BrowserWindow[];
+      getFocusedWindow(): BrowserWindow | null;
+      fromWebContents(wc: unknown): BrowserWindow | null;
+    };
+    dialog: {
+      showOpenDialog(options: Record<string, unknown>): Promise<{ canceled: boolean; filePaths: string[] }>;
+      showOpenDialog(win: BrowserWindow | undefined, options: Record<string, unknown>): Promise<{ canceled: boolean; filePaths: string[] }>;
+      showSaveDialog(options: Record<string, unknown>): Promise<{ canceled: boolean; filePath?: string }>;
+      showSaveDialog(win: BrowserWindow | undefined, options: Record<string, unknown>): Promise<{ canceled: boolean; filePath?: string }>;
+      showMessageBox(options: Record<string, unknown>): Promise<{ response: number; checkboxChecked: boolean }>;
+      showMessageBox(win: BrowserWindow | undefined, options: Record<string, unknown>): Promise<{ response: number; checkboxChecked: boolean }>;
+      showErrorBox(title: string, content: string): void;
+    };
+    shell: {
+      /** http(s) and mailto: only. */
+      openExternal(url: string): Promise<void>;
+      /** Any existing local path; running a program/script asks the user first. Resolves '' or an error string. */
+      openPath(path: string): Promise<string>;
+      showItemInFolder(path: string): void;
+      beep(): void;
+    };
+    Notification: {
+      new (options: { title?: string; body?: string; silent?: boolean; icon?: unknown }): {
+        show(): void;
+        close(): void;
+        on(event: 'click' | 'show' | 'failed', listener: (...args: any[]) => void): any;
+      };
+      isSupported(): boolean;
+    };
+    nativeTheme: { readonly shouldUseDarkColors: boolean; themeSource: string; on(event: 'updated', cb: () => void): any };
+    clipboard: { readText(): string; writeText(text: string): void; clear(): void };
+    /** Windows DPAPI (current user). Ciphertext is only readable by Vice modules of the same user. */
+    safeStorage: { isEncryptionAvailable(): boolean; encryptString(text: string): Buffer; decryptString(data: Buffer): string };
+    /** Inert stubs (no tray / global shortcuts / menus inside a tab). */
+    Tray: new (image?: unknown) => any;
+    Menu: { setApplicationMenu(menu: unknown): void; buildFromTemplate(template: unknown[]): any };
+    MenuItem: new (options?: Record<string, unknown>) => any;
+    globalShortcut: { register(accelerator: string, cb: () => void): boolean; unregister(a: string): void; unregisterAll(): void };
+    nativeImage: { createFromPath(path: string): any; createEmpty(): any };
+    screen: { getPrimaryDisplay(): any; getAllDisplays(): any[] };
+    /** Real Electron `net` (utility process). */
+    net: any;
+    [unsupported: string]: any;
+  }
+
+  /** `window.vice` in a module tab. */
+  interface UiBridge {
+    readonly moduleId: string;
+    readonly inVice: true;
+    /** Theme at load time; see getTheme()/onTheme() for updates. */
+    readonly theme: Theme;
+    getTheme(): Theme;
+    onTheme(cb: (theme: Theme) => void): () => void;
+    /** ipcMain.handle(channel) in the backend. */
+    invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T>;
+    /** ipcMain.on(channel) in the backend. */
+    send(channel: string, ...args: unknown[]): void;
+    /** Events from webContents.send / vice.ui.send / event.reply. Returns an unsubscribe function. */
+    on(channel: string, cb: (...args: any[]) => void): () => void;
+    /** Open an http(s)/mailto link in the user's browser. */
+    openExternal(url: string): Promise<void>;
+  }
+}
+
+declare module 'vice' {
+  const vice: ViceModule.BackendApi;
+  export = vice;
+}
+
+interface Window {
+  /** Injected by Vice into module tabs. Also sets <html data-vice="1" class="in-vice" data-vice-theme="dark|light"> and --vice-* CSS variables. */
+  vice: ViceModule.UiBridge;
+}

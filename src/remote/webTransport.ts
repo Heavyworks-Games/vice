@@ -355,6 +355,24 @@ export function installRemoteBrowserTransport(): void {
     onOpenFolder: () => () => {},
     consumeLaunchRequests: () => Promise.resolve([]),
     onLaunchRequest: () => () => {},
+
+    // Vice Modules run only on the PC (webview tabs + local backends): inert on the phone client.
+    modules: {
+      list: () => Promise.resolve([]),
+      registry: () => Promise.resolve({ modules: [], source: 'remote', fetchedAt: Date.now(), error: 'PC only' }),
+      installFromGit: () => Promise.reject(new Error('Modules can only be managed on the PC.')),
+      addLocal: () => Promise.resolve(null),
+      create: () => Promise.resolve(null),
+      uninstall: () => Promise.reject(new Error('Modules can only be managed on the PC.')),
+      setEnabled: () => Promise.reject(new Error('Modules can only be managed on the PC.')),
+      checkUpdates: () => Promise.resolve([]),
+      update: () => Promise.reject(new Error('Modules can only be managed on the PC.')),
+      reload: () => Promise.resolve(),
+      getViewInfo: () => Promise.resolve(null),
+      openFolder: () => Promise.resolve(),
+      onChanged: () => () => {},
+      onOpenRequest: () => () => {},
+    },
   };
 
   window.termdesk = api;

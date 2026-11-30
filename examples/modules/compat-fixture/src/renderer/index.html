@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
+    />
+    <title>Compat Fixture</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="titlebar">
+      <span>Compat Fixture</span>
+      <span class="window-controls">
+        <button data-win="minimize">_</button>
+        <button data-win="maximize">□</button>
+        <button data-win="close">×</button>
+      </span>
+    </div>
+    <main>
+      <button id="ping">Ping</button>
+      <pre id="out">waiting…</pre>
+      <pre id="events"></pre>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

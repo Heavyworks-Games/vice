@@ -154,6 +154,37 @@ const api: TermDeskAPI = {
     ipcRenderer.on('workspace:openFolder', handler);
     return () => ipcRenderer.removeListener('workspace:openFolder', handler);
   },
+
+  // Vice Modules (extensions)
+  modules: {
+    list: () => ipcRenderer.invoke('modules:list'),
+    registry: (force) => ipcRenderer.invoke('modules:registry', Boolean(force)),
+    installFromGit: (repoUrl, ref) => ipcRenderer.invoke('modules:installFromGit', repoUrl, ref),
+    addLocal: () => ipcRenderer.invoke('modules:addLocal'),
+    create: () => ipcRenderer.invoke('modules:create'),
+    uninstall: (id) => ipcRenderer.invoke('modules:uninstall', id),
+    setEnabled: (id, enabled) => ipcRenderer.invoke('modules:setEnabled', id, Boolean(enabled)),
+    checkUpdates: () => ipcRenderer.invoke('modules:checkUpdates'),
+    update: (id) => ipcRenderer.invoke('modules:update', id),
+    reload: (id) => ipcRenderer.invoke('modules:reload', id),
+    getViewInfo: (id) => ipcRenderer.invoke('modules:getViewInfo', id),
+    openFolder: (id) => ipcRenderer.invoke('modules:openFolder', id),
+    onChanged: (cb) => {
+      const handler = (_e: Electron.IpcRendererEvent, list: Parameters<typeof cb>[0]) => cb(list);
+      ipcRenderer.on('modules:changed', handler);
+      return () => ipcRenderer.removeListener('modules:changed', handler);
+    },
+    onOpenRequest: (cb) => {
+      const handler = (_e: Electron.IpcRendererEvent, payload: { id: string }) => cb(payload);
+      ipcRenderer.on('modules:openRequest', handler);
+      return () => ipcRenderer.removeListener('modules:openRequest', handler);
+    },
+    onCloseRequest: (cb) => {
+      const handler = (_e: Electron.IpcRendererEvent, payload: { id: string }) => cb(payload);
+      ipcRenderer.on('modules:closeRequest', handler);
+      return () => ipcRenderer.removeListener('modules:closeRequest', handler);
+    },
+  },
 };
 
 contextBridge.exposeInMainWorld('termdesk', api);

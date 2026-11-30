@@ -61,6 +61,21 @@ await Promise.all([
     format: 'cjs',
     sourcemap: false,
   }),
+  // Vice module backend host: forked per module with utilityProcess.fork (works from app.asar).
+  // Must not import main-process code; `electron` here is the utility-process module.
+  esbuild.build({
+    ...shared,
+    entryPoints: ['electron/moduleHost.ts'],
+    outfile: 'dist-electron/moduleHost.js',
+    format: 'cjs',
+  }),
+  // Sandboxed preload for module tabs (<webview>): only `electron` (+ events/timers/url) exist there.
+  esbuild.build({
+    ...shared,
+    entryPoints: ['electron/modulePreload.ts'],
+    outfile: 'dist-electron/modulePreload.js',
+    format: 'cjs',
+  }),
 ]);
 
-console.log('Electron main, preload & history worker built successfully.');
+console.log('Electron main, preload, history worker & module host/preload built successfully.');
