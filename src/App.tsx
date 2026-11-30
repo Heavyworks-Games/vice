@@ -1581,10 +1581,17 @@ export default function App() {
       inNewPane?: boolean;
       targetLeafId?: string;
     }) => {
+      // No sidebar folder ("Any"): start where the user is working (focused tab's folder) instead
+      // of silently falling back to the home directory.
+      let cwd = opts.cwd;
+      if (!cwd) {
+        const focused = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
+        cwd = focused?.cwd || '';
+      }
       await createAndShowSession(
         {
           tool: opts.tool,
-          cwd: opts.cwd,
+          cwd,
           profileId: opts.tool === 'claude' ? opts.profileId || activeProfile.id : undefined,
           extraArgs: opts.extraArgs,
           continueLatest: opts.continueLatest,

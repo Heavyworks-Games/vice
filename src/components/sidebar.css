@@ -27,6 +27,9 @@
 
 .sb-picker {
   height: 28px;
+  /* the folder name truncates first, so the Explorer / pin icon and New stay visible */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .sb-picker-caret {
   flex-shrink: 0;
@@ -319,8 +322,7 @@
 }
 
 @container sb (max-width: 279px) {
-  .sb-seg-btn svg,
-  .sb-header-row > .icon-btn {
+  .sb-seg-btn svg {
     display: none;
   }
   .sb-git-chip > span:nth-child(2) {
@@ -328,6 +330,13 @@
   }
   .sb-git-chip {
     max-width: none;
+  }
+}
+
+/* Only a really narrow sidebar drops the Explorer / pin icon (it used to vanish at the default width) */
+@container sb (max-width: 200px) {
+  .sb-header-row > .icon-btn {
+    display: none;
   }
 }
 
