@@ -1493,3 +1493,407 @@
   height: 16px;
   object-fit: contain;
 }
+
+/* ---------------------------------------------------------------------------
+   Dependencies: requires list, hints, cascade prompt
+   --------------------------------------------------------------------------- */
+.modlib-requires {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.modlib-require {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.modlib-require-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-danger);
+  background: color-mix(in srgb, var(--accent-danger) 12%, transparent);
+}
+.modlib-require.is-ok .modlib-require-icon {
+  color: var(--accent-shell);
+  background: color-mix(in srgb, var(--accent-shell) 14%, transparent);
+}
+.modlib-require.is-disabled .modlib-require-icon {
+  color: var(--accent-claude);
+  background: color-mix(in srgb, var(--accent-claude) 12%, transparent);
+}
+.modlib-require.is-planned .modlib-require-icon {
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+}
+.modlib-require-name {
+  font-weight: 590;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.modlib-require-range {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.modlib-require-state {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.modlib-require.is-missing .modlib-require-state,
+.modlib-require.is-version .modlib-require-state,
+.modlib-require.is-broken .modlib-require-state {
+  color: var(--accent-danger);
+}
+.modlib-require.is-disabled .modlib-require-state {
+  color: var(--accent-claude);
+}
+.modlib-requires-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.modlib-requires-hint svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.modlib-requires-hint.is-unmet {
+  color: var(--accent-claude);
+  background: color-mix(in srgb, var(--accent-claude) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-claude) 24%, transparent);
+}
+.modlib-requires-hint.is-unmet svg {
+  color: var(--accent-claude);
+}
+.modlib-cascade {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 6px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--accent-claude) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-claude) 28%, transparent);
+  cursor: default;
+}
+.modlib-cascade > svg {
+  flex-shrink: 0;
+  color: var(--accent-claude);
+}
+.modlib-cascade-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  user-select: text;
+}
+.modlib-cascade-text b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.modlib-cascade-btns {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.modlib-perm-from {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+/* ---------------------------------------------------------------------------
+   Install review modal (portal to <body>)
+   --------------------------------------------------------------------------- */
+.modinst-card {
+  max-width: 600px;
+  outline: none;
+}
+.modinst-card .modal-header h3 {
+  font-size: 13.5px;
+}
+.modinst-body {
+  gap: 14px;
+}
+.modinst-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.modinst-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.modinst-head-name {
+  font-size: 15px;
+  font-weight: 640;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.modinst-head-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.modinst-head-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  user-select: text;
+}
+.modinst-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.modinst-error {
+  align-items: center;
+}
+.modinst-error > span {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.modinst-blocked {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent-danger) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-danger) 28%, transparent);
+  font-size: 12px;
+  color: var(--text-secondary);
+  user-select: text;
+}
+.modinst-blocked-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 620;
+  color: var(--accent-danger);
+}
+.modinst-blocked ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  line-height: 1.45;
+}
+.modinst-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--accent-claude) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-claude) 24%, transparent);
+}
+.modinst-warn > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--accent-claude);
+}
+.modinst-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.modinst-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-root) 40%, transparent);
+  overflow: hidden;
+}
+.modinst-list > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+.modinst-dep,
+.modinst-opt > label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  min-width: 0;
+}
+.modinst-opt > label {
+  cursor: pointer;
+}
+.modinst-opt.is-unavailable > label {
+  cursor: default;
+}
+.modinst-opt.is-checked {
+  background: color-mix(in srgb, var(--accent-primary) 7%, transparent);
+}
+.modinst-opt input[type='checkbox'] {
+  margin: 7px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--accent-primary);
+  width: 14px;
+  height: 14px;
+}
+.modinst-opt.is-unavailable .module-icon {
+  opacity: 0.55;
+}
+.modinst-dep-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.modinst-dep-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+}
+.modinst-dep-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.modinst-opt.is-unavailable .modinst-dep-name {
+  color: var(--text-secondary);
+}
+.modinst-dep-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.modinst-dep-sub.is-reason {
+  color: var(--accent-claude);
+}
+.modinst-dep-desc {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.modinst-dep-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--accent-danger);
+  user-select: text;
+}
+.modinst-dep-error svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.modinst-dep-action {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  margin-top: 4px;
+  padding: 0 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 26%, transparent);
+}
+.modinst-dep-action.is-update {
+  color: color-mix(in srgb, var(--accent-agy) 85%, var(--text-primary));
+  background: color-mix(in srgb, var(--accent-agy) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent-agy) 26%, transparent);
+}
+.modinst-dep-action.is-enable {
+  color: var(--accent-shell);
+  background: color-mix(in srgb, var(--accent-shell) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent-shell) 26%, transparent);
+}
+.modinst-dep-action.is-blocked {
+  color: var(--accent-danger);
+  background: color-mix(in srgb, var(--accent-danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent-danger) 28%, transparent);
+}
+.modinst-dep.is-blocked .module-icon {
+  opacity: 0.6;
+}
+.mod-chip.is-installed-sm {
+  color: var(--accent-shell);
+  background: color-mix(in srgb, var(--accent-shell) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent-shell) 26%, transparent);
+}
+.modinst-already {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.modinst-already svg {
+  flex-shrink: 0;
+  color: var(--accent-shell);
+}
+.modinst-footer {
+  gap: 12px;
+}
+.modinst-footer-note {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.modinst-footer-btns {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}

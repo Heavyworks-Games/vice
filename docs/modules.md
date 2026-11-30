@@ -54,6 +54,7 @@ and loads it as a local module.
   },
   "permissions": ["notifications", "network", "filesystem"],
   "uses": ["agent-tools"],
+  "requires": { "steam-core": "^1.2.0" },
   "titlebar": { "icon": "titlebar.svg", "title": "Open Steam Pipe" },
   "engines": { "vice": ">=0.1.0" }
 }
@@ -71,7 +72,8 @@ and loads it as a local module.
 | `ui.title` | no | Tab title (defaults to `name`). |
 | `ui.multiInstance` | no | Allow several tabs of the module (default: focus the existing tab). |
 | `permissions` | no | `terminal`, `notifications`, `network`, `filesystem`, `shell` (see below). |
-| `uses` | no | Other module ids this module can work with (max 16), e.g. `["agent-tools"]`. Informational: shown as "Works with" in the Module Library. The module must keep working when they are not installed — check with `vice.modules.isAvailable()` (see [Module to module](#module-to-module)). |
+| `uses` | no | **Optional** (soft) dependencies: other module ids this module can work with (max 16), e.g. `["agent-tools"]`. Offered as opt-in add-ons (unchecked) when the user installs the module and shown as "Works with" in the Module Library. The module must keep working when they are not installed — check with `vice.modules.isAvailable()` (see [Module to module](#module-to-module) and [Dependencies](#dependencies)). |
+| `requires` | no | **Hard** dependencies: `{ "<module id>": "<range>" }` (max 16), e.g. `{ "steam-core": "^1.2.0" }`. Ranges: `*`, `1.2.3` (exact), `>=1.2.3`, `^1.2.3`, `~1.2.3`. Installed automatically with the module; see [Dependencies](#dependencies). |
 | `backgroundStart` | no | `true`: start the backend with Vice (and when the module is enabled / installed) even when no tab is open — for hubs / services other modules call. Costs memory, use only when needed. Needs `backend`; shown as "Runs in background". |
 | `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can hide it (right-click the button, or Module Library → the module → "Show in title bar"). |
 
@@ -208,14 +210,69 @@ await vice.modules.open('agent-tools'); // open / focus another module's tab
   (default 60 s, `timeoutMs` up to 30 min). An error thrown by the handler is rethrown with its
   message (and its `code`, if it is a string).
 - `vice.modules.isAvailable(id)` (installed **and** enabled) and `vice.modules.list()`
-  (`{ id, name, version, enabled, uses, iconDataUrl }` of every installed module) are synchronous
+  (`{ id, name, version, enabled, uses, requires, iconDataUrl }` of every installed module) are synchronous
   and kept up to date by Vice; `vice.modules.on('change')` / `vice.on('modules-change')` fire when
   they change. `iconDataUrl` is the module's icon as a `data:` URL (icons up to 64 KB), so your
   tab can show other modules' icons (module tabs can't load other modules' files).
 - `vice.modules.open(id)` opens / focuses another module's tab; it rejects with `code`
   `'MODULE_UNAVAILABLE'` (not installed / disabled) or `'NO_UI'` (no tab).
 - List optional partners in the manifest's `uses` so users see "Works with ..." in the Module
-  Library. Never require them: a module must work on its own.
+  Library and can add them at install time. A module must work on its own without them; if it
+  truly can't, use `requires` instead (see [Dependencies](#dependencies)).
+
+### Dependencies
+
+Two kinds, both by **module id** (the `id` in the other module's `vice-module.json`):
+
+| | `requires` (hard) | `uses` (optional) |
+| --- | --- | --- |
+| Meaning | Your module can't work without it (e.g. a shared "Steam Core" package with the Steam API / steamcmd that "SteamPipe Uploader" builds on). | Extra features when it is there (e.g. AI tools through "Agent Tools"). |
+| Install | Installed **automatically** together with your module, after one confirmation that lists them (name, version, Trusted / not reviewed, permissions). Already-installed ones in range are reused; a turned-off one is turned on; an installed git module outside the range is updated when the module list has a version in range. | Offered as **opt-in checkboxes** (unchecked) in the install dialog, with the module's description. |
+| Missing at runtime | Your module can't be turned on (and its backend doesn't start). | Your module runs; keep those features off (`vice.modules.isAvailable(id)`). |
+| Versions | Range checked against the dependency's `version` (`x.y.z`, prerelease allowed). | Not checked. |
+
+**Version ranges:** `*` any version · `1.2.3` exactly · `>=1.2.3` that or newer · `^1.2.3`
+`>=1.2.3 <2.0.0` (`^0.2.3` = `<0.3.0`, `^0.0.3` = only `0.0.3`) · `~1.2.3` `>=1.2.3 <1.3.0`.
+
+**Where dependencies come from:** Vice looks the id up in the module list — the reviewed (Trusted)
+list first, then Community modules (GitHub topic `vice-module`) — and installs the repository that
+publishes that id. Required modules must therefore be published (see [Publishing](#6-publishing));
+for a private one, install it first with *Add from Git URL*. Dependencies of dependencies are
+resolved too (up to 4 levels; cycles are rejected). If a required module can't be found or no
+published version is in range, the install is blocked with the reason.
+
+**Install flow:** *Install* (Browse, *Add from Git URL*) first clones the module and shows a review
+dialog: the module, **Will also install (required)**, **Optional add-ons** and the combined
+permissions. Confirming installs the required modules first (each one is cloned and validated
+again: same id, version still in range), then your module, then the add-ons the user ticked (an
+add-on that fails doesn't undo the install).
+
+**Disable / uninstall:** turning off or uninstalling a module that others require asks
+"Steam Core is required by SteamPipe Uploader — turn it off / uninstall it too?"; confirming does
+that to the dependents first. Uninstalling a module never removes its dependencies (other modules
+may use them).
+
+**Updates:** when a new version adds or changes `requires`, *Update* shows the same review dialog
+for the new dependencies. Updating a dependency to a version outside another installed module's
+range is refused (or, for the module itself, shown as a warning).
+
+**Startup:** the backends of required modules (if they have one) start before yours, so a
+`vice.modules.call('steam-core', ...)` from your top-level code finds them running.
+
+**Providers** (a "core" module others build on) can restrict exports to dependents: check that the
+caller's `vice.modules.list()` entry has your id in `requires`. Every entry always carries
+`requires` (an array of required module ids, `[]` when the module has none), so the field's presence
+also tells a provider that this Vice version supports `requires`:
+
+```js
+vice.exports.handle('upload', (ctx, args) => {
+  const caller = vice.modules.list().find((m) => m.id === ctx.from);
+  if (!caller || !Array.isArray(caller.requires) || !caller.requires.includes(vice.moduleId)) {
+    throw new Error('Declare "requires": { "steam-core": "^1.0.0" } in your vice-module.json');
+  }
+  // ...
+});
+```
 
 ### Terminal sessions
 
@@ -342,8 +399,9 @@ at the repository root**. Publishing needs **no approval from anyone**:
 For both, Vice fetches `https://raw.githubusercontent.com/<owner>/<name>/<ref or HEAD>/vice-module.json`
 and validates it; broken manifests are shown as not installable with the reason. When a user
 installs, Vice clones the repository (`git clone --depth 1`), **re-validates the manifest from the
-cloned files** (its `id` must match the listed one), shows a confirmation with the name, author,
-version, repository and permissions, installs npm dependencies and starts the module.
+cloned files** (its `id` must match the listed one), resolves its `requires` / `uses`, shows a
+review with the name, author, version, repository, permissions and dependencies, installs the
+required modules, npm dependencies and starts the module.
 
 **Updates:** push to the branch. Vice compares the installed commit with `git ls-remote` and offers
 an update; updating reinstalls at the latest commit and keeps the enabled state. New permissions

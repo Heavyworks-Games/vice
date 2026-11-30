@@ -35,6 +35,9 @@ export interface HostModuleInfo {
   /** Installed AND enabled with a valid manifest (= vice.modules.isAvailable(id)). */
   enabled: boolean;
   uses?: string[];
+  /** Ids of the module's hard dependencies (manifest "requires"). ALWAYS present (`[]` when none):
+   *  provider modules detect Vice support for `requires` by the presence of this field. */
+  requires: string[];
   /** The module icon as a data: URL (<= 64 KB), so other modules' tabs can show it. */
   iconDataUrl?: string;
 }

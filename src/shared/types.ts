@@ -500,8 +500,12 @@ export interface ViceModuleManifest {
     multiInstance?: boolean;
   };
   permissions?: ViceModulePermission[];
-  /** Other module ids this module can work with (optional, informational), e.g. ["agent-tools"]. */
+  /** Other module ids this module can work with (optional / soft dependencies), e.g. ["agent-tools"].
+   *  Offered as opt-in add-ons when installing; the module must work without them. */
   uses?: string[];
+  /** Hard dependencies: module id -> version range ("*", "1.2.3", ">=1.2.3", "^1.2.3", "~1.2.3"), max 16.
+   *  Installed automatically with the module; the module can't be enabled while one is missing / disabled. */
+  requires?: Record<string, string>;
   /** Start the backend with Vice (and on enable/install) even when no tab is open, for hubs /
    *  services other modules call. Costs memory: use only when needed. Needs a "backend". */
   backgroundStart?: boolean;
@@ -520,6 +524,8 @@ export interface InstalledModule {
   /** git = installed by Vice from a repository; local = "Load unpacked" dev folder (live). */
   source: 'git' | 'local';
   repo?: string;
+  /** Branch / tag / commit the git module was installed from (undefined = default branch). */
+  ref?: string;
   /** Installed commit (git modules). */
   commit?: string;
   enabled: boolean;
@@ -535,7 +541,136 @@ export interface InstalledModule {
   titlebar?: { iconUrl?: string; title: string; hidden: boolean };
   /** Set by checkUpdates() for GitHub modules with an update: manifest version at latestCommit. */
   latestVersion?: string;
+  /** Only on the value returned by installFromGit / update: what else happened (dependencies
+   *  installed / enabled, optional add-ons installed or failed). */
+  installNotes?: string[];
 }
+
+/** An installed module that hard-requires another one (modules.dependents). */
+export interface ModuleDependent {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** The version range it requires (for indirect dependents: of the module in `via`). */
+  range: string;
+  /** Indirect dependents: the module through which it depends on the queried one. */
+  via?: string;
+}
+
+/** What happens to a hard dependency when the plan runs. */
+export type InstallPlanAction = 'none' | 'install' | 'update' | 'enable';
+
+/** One hard dependency ("requires") of a planned install, resolved recursively. */
+export interface InstallPlanRequirement {
+  id: string;
+  /** Version range from the requiring manifest. */
+  range: string;
+  /** Id of the module whose manifest requires it (the planned module or another dependency). */
+  requiredBy: string;
+  /** Installed version (when installed). */
+  installedVersion?: string;
+  installedEnabled?: boolean;
+  /** Installed and the installed version is in range. */
+  satisfied: boolean;
+  action: InstallPlanAction;
+  /** Resolved from the registry (install / update). */
+  repo?: string;
+  ref?: string;
+  name?: string;
+  /** Version that will be installed (install / update) or is installed. */
+  version?: string;
+  description?: string;
+  author?: string;
+  permissions?: ViceModulePermission[];
+  /** On the reviewed (listed) module list. */
+  trusted?: boolean;
+  iconUrl?: string;
+  /** Why this dependency can't be satisfied (makes the plan blocked). */
+  error?: string;
+}
+
+/** One optional add-on ("uses") offered at install time. */
+export interface InstallPlanOptional {
+  id: string;
+  installed: boolean;
+  enabled?: boolean;
+  repo?: string;
+  ref?: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  permissions?: ViceModulePermission[];
+  trusted?: boolean;
+  iconUrl?: string;
+  /** Can be opted in (not installed, found in the registry, its own dependencies resolvable). */
+  available: boolean;
+  /** Why it can't be opted in (available === false and not installed). */
+  reason?: string;
+  /** Hard dependencies of the add-on that would be installed / enabled along with it. */
+  alsoInstalls?: Array<{
+    id: string;
+    name: string;
+    version?: string;
+    action: InstallPlanAction;
+    permissions?: ViceModulePermission[];
+    trusted?: boolean;
+  }>;
+}
+
+/** modules.planInstall(): what installFromGit(repo, ref, { planId }) will do. Valid for 10 minutes. */
+export interface InstallPlan {
+  planId: string;
+  expiresAt: number;
+  module: {
+    id: string;
+    name: string;
+    version: string;
+    author?: string;
+    description?: string;
+    repo: string;
+    ref?: string;
+    commit: string;
+    permissions: ViceModulePermission[];
+    trusted: boolean;
+    iconUrl?: string;
+    /** The module is already installed (this plan updates / reinstalls it). */
+    update: boolean;
+    installedVersion?: string;
+    /** Runs npm install (its dependencies' install scripts run too). */
+    hasNpmDependencies: boolean;
+  };
+  /** Hard dependencies, in install order (dependencies first). */
+  requires: InstallPlanRequirement[];
+  /** Optional add-ons from the manifest's "uses". */
+  uses: InstallPlanOptional[];
+  /** true when a hard dependency can't be satisfied: installFromGit with this plan rejects. */
+  blocked: boolean;
+  /** Plan-level problems (cycles, depth, conflicts) in addition to per-row `error`s. */
+  errors: string[];
+  /** Non-blocking notes (e.g. an installed module requires a version range this update leaves). */
+  warnings: string[];
+}
+
+export interface InstallFromGitOptions {
+  /** A plan from planInstall() for the same repo/ref: skips Vice's native confirmation (the
+   *  renderer's install dialog was the confirmation) and installs its dependencies first. */
+  planId?: string;
+  /** Ids from plan.uses (available) to install after the module. */
+  withOptional?: string[];
+}
+
+/**
+ * Error codes of rejected module operations. Electron IPC only keeps the message, so the code (and
+ * data) travel as a trailing "[[vice-code:CODE:{json}]]" tag; parse it with parseModuleOpError()
+ * (src/shared/moduleErrors.ts).
+ */
+export type ModuleOpErrorCode =
+  | 'HAS_DEPENDENTS'
+  | 'NEEDS_PLAN'
+  | 'MISSING_DEPENDENCIES'
+  | 'PLAN_EXPIRED'
+  | 'PLAN_BLOCKED';
 
 /** One entry of modules/registry.json (the community module list in the Vice repo). */
 /**
@@ -608,18 +743,30 @@ export type ModuleWorkspaceRequest =
 export interface ModulesAPI {
   list: () => Promise<InstalledModule[]>;
   registry: (force?: boolean) => Promise<ModuleRegistryResult>;
-  /** Clone + install (npm deps for Electron ABI) + start; asks the user to confirm in main. */
-  installFromGit: (repoUrl: string, ref?: string) => Promise<InstalledModule>;
+  /** Clone the repo (staged) and resolve its hard / optional dependencies through the registry. */
+  planInstall: (repoUrl: string, ref?: string) => Promise<InstallPlan>;
+  /** Clone + install (npm deps for Electron ABI) + start. Without a planId main asks the user to
+   *  confirm natively (listing required dependencies); with one the plan's dependencies are
+   *  installed first and `withOptional` add-ons after. */
+  installFromGit: (repoUrl: string, ref?: string, options?: InstallFromGitOptions) => Promise<InstalledModule>;
   /** Folder picker -> add a local (dev) module. null if cancelled. */
   addLocal: () => Promise<InstalledModule | null>;
   /** Folder picker -> scaffold a new module there, then add it as local. null if cancelled. */
   create: () => Promise<InstalledModule | null>;
-  uninstall: (id: string) => Promise<void>;
-  setEnabled: (id: string, enabled: boolean) => Promise<InstalledModule>;
+  /** Rejects with HAS_DEPENDENTS when installed modules require it, unless `cascade` (then they
+   *  are uninstalled first). */
+  uninstall: (id: string, options?: { cascade?: boolean }) => Promise<void>;
+  /** Enabling rejects with MISSING_DEPENDENCIES when a hard dependency is missing / disabled.
+   *  Disabling rejects with HAS_DEPENDENTS when enabled modules require it, unless `cascade`. */
+  setEnabled: (id: string, enabled: boolean, options?: { cascade?: boolean }) => Promise<InstalledModule>;
+  /** Installed modules that require `id` (direct first, then indirect ones with `via`). */
+  dependents: (id: string) => Promise<ModuleDependent[]>;
   /** Show / hide the module's title-bar button (user preference). */
   setTitlebarHidden: (id: string, hidden: boolean) => Promise<InstalledModule>;
   checkUpdates: () => Promise<InstalledModule[]>;
-  update: (id: string) => Promise<InstalledModule>;
+  /** Rejects with NEEDS_PLAN when the new version needs dependencies that aren't installed /
+   *  enabled: planInstall(repo, ref), show it, then update(id, { planId }). */
+  update: (id: string, options?: InstallFromGitOptions) => Promise<InstalledModule>;
   /** Restart the backend and reload open module tabs. */
   reload: (id: string) => Promise<void>;
   getViewInfo: (id: string) => Promise<ModuleViewInfo | null>;

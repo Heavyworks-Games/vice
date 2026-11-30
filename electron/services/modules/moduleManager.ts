@@ -26,7 +26,7 @@ import {
   resolveInsideModule,
 } from './manifest';
 import { ModuleStateStore, type ModuleStateEntry } from './store';
-import { ModuleRegistry, isValidGitRef, isValidRepoUrl } from './registry';
+import { ModuleRegistry, isValidGitRef, isValidRepoUrl, normalizeRepoUrl } from './registry';
 import {
   gitClone,
   gitLsRemote,
@@ -39,10 +39,19 @@ import {
 import { ModuleCallError, ModuleRuntime, type RuntimeLaunch } from './runtime';
 import { ensureModuleSession, forgetModuleSession, modulePartition, moduleIdForSession, MODULE_SCHEME } from './protocol';
 import type { HostInitPayload, HostModuleInfo, HostRequestMethod, HostSessionInfo, ViceThemeInfo } from './hostProtocol';
+import { satisfies } from '../../../src/shared/semver';
+import { encodeModuleOpError } from '../../../src/shared/moduleErrors';
 import type {
   AppSettings,
+  InstallFromGitOptions,
+  InstallPlan,
+  InstallPlanOptional,
+  InstallPlanRequirement,
   InstalledModule,
+  ModuleDependent,
+  ModuleOpErrorCode,
   ModuleRegistryResult,
+  RegistryModule,
   ModuleWorkspaceRequest,
   TerminalSession,
   ModuleViewInfo,
@@ -107,6 +116,89 @@ const ICON_MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.gif': 'image/gif',
 };
+
+/** Install plans (modules.planInstall) stay valid this long. */
+const PLAN_TTL_MS = 10 * 60_000;
+const MAX_LIVE_PLANS = 8;
+/** Max nesting of hard dependencies (module -> dep -> dep's dep ...). */
+const MAX_DEP_DEPTH = 4;
+
+/** A rejected module operation with a machine-readable code (sent to the renderer as a tag). */
+export class ModuleOpError extends Error {
+  constructor(
+    message: string,
+    readonly code: ModuleOpErrorCode,
+    readonly data?: unknown
+  ) {
+    super(message);
+  }
+}
+
+/** A repository cloned into .staging with its validated manifest. */
+interface StagedClone {
+  staging: string;
+  cloneDir: string;
+  commit: string;
+  manifest: ViceModuleManifest;
+  repo: string;
+  ref?: string;
+}
+
+/** One actionable dependency step of a plan (deps first). */
+interface PlanStep {
+  id: string;
+  name: string;
+  action: 'install' | 'update' | 'enable';
+  repo?: string;
+  ref?: string;
+  /** Every range some manifest in the plan requires for this id. */
+  ranges: string[];
+  requiredBy: string;
+}
+
+interface PlanState {
+  plan: InstallPlan;
+  root: StagedClone;
+  steps: PlanStep[];
+  optional: Map<string, { steps: PlanStep[]; repo: string; ref?: string; name: string }>;
+  timer: NodeJS.Timeout | null;
+}
+
+interface ResolveCtx {
+  rootId: string;
+  rows: Map<string, InstallPlanRequirement>;
+  ranges: Map<string, string[]>;
+  order: string[];
+  errors: string[];
+  reg: (id: string) => Promise<RegistryModule | null>;
+}
+
+/** An unmet hard dependency of an installed module. */
+interface UnmetRequirement {
+  id: string;
+  name: string;
+  range: string;
+  problem: 'missing' | 'disabled' | 'version' | 'broken';
+  installedVersion?: string;
+}
+
+function describeUnmet(u: UnmetRequirement): string {
+  switch (u.problem) {
+    case 'missing':
+      return `${u.name} (not installed)`;
+    case 'disabled':
+      return `${u.name} (turned off)`;
+    case 'version':
+      return `${u.name} ${u.installedVersion ?? '?'} (needs ${u.range})`;
+    default:
+      return `${u.name} (broken install)`;
+  }
+}
+
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
 
 /** Backends that start with Vice / on enable+install (not only when their tab opens). */
 function startsInBackground(manifest: ViceModuleManifest | undefined): boolean {
@@ -177,6 +269,8 @@ export class ModuleManager {
   private changedTimer: NodeJS.Timeout | null = null;
   private lastThemeId = '';
   private quitting = false;
+  private readonly plans = new Map<string, PlanState>();
+  private readonly devRegistryFile: string | undefined;
 
   constructor(private readonly deps: ModuleManagerDeps) {
     const userData = app.getPath('userData');
@@ -190,9 +284,13 @@ export class ModuleManager {
       /* ignore */
     }
     this.store = new ModuleStateStore(path.join(this.modulesRoot, 'state.json'));
+    // Dev-only: VICE_MODULES_DEV_REGISTRY=<json> replaces the online registry (ignored when packaged).
+    const devReg = deps.devMode ? String(process.env.VICE_MODULES_DEV_REGISTRY || '').trim() : '';
+    this.devRegistryFile = devReg && path.isAbsolute(devReg) ? path.resolve(devReg) : undefined;
     this.registry = new ModuleRegistry(
       path.join(this.modulesRoot, '.registry-cache.json'),
-      path.join(deps.appRoot, 'modules', 'registry.json')
+      path.join(deps.appRoot, 'modules', 'registry.json'),
+      this.devRegistryFile
     );
     this.lastThemeId = String(deps.getSettings().theme || '');
   }
@@ -210,7 +308,8 @@ export class ModuleManager {
       for (const entry of this.store.list()) {
         if (!entry.enabled) continue;
         const manifest = this.tryManifest(entry).manifest;
-        if (startsInBackground(manifest)) this.runtimeFor(entry.id).start().catch(() => {});
+        // Hard dependencies' backends start first (startBackend).
+        if (startsInBackground(manifest)) this.startBackend(entry.id).catch(() => {});
       }
     }, 1500);
   }
@@ -231,6 +330,11 @@ export class ModuleManager {
 
   private get devNoConfirm(): boolean {
     return this.deps.devMode && process.env.VICE_MODULES_DEV_NOCONFIRM === '1';
+  }
+
+  /** Dev builds: file:// repositories are accepted (tests with local bare repos). */
+  private get devLocalRepos(): boolean {
+    return this.devNoConfirm || Boolean(this.devRegistryFile);
   }
 
   shutdown(): void {
@@ -321,6 +425,7 @@ export class ModuleManager {
       dir,
       source: entry.source,
       repo: entry.repo,
+      ref: entry.ref,
       commit: entry.commit,
       enabled: entry.enabled,
       installedAt: entry.installedAt,
@@ -376,8 +481,11 @@ export class ModuleManager {
         name: manifest?.name || entry.id,
         version: manifest?.version || '?',
         enabled: entry.enabled && Boolean(manifest),
+        // Always present ([] when none): providers detect requires-support by the field's presence.
+        requires: Object.keys(manifest?.requires || {}),
       };
       if (manifest?.uses?.length) info.uses = [...manifest.uses];
+
       const iconDataUrl = this.iconDataUrlFor(entry, manifest);
       if (iconDataUrl) info.iconDataUrl = iconDataUrl;
       return info;
@@ -506,6 +614,12 @@ export class ModuleManager {
     if (!manifest) return { launch: null, error };
     const dir = this.dirOf(entry);
     if (!manifest.backend) return { launch: null, error: 'Module has no backend.' };
+    if (!this.uninstalling.has(id)) {
+      const unmet = this.unmetRequires(manifest);
+      if (unmet.length) {
+        return { launch: null, error: `Required module${unmet.length > 1 ? 's' : ''} unavailable: ${unmet.map(describeUnmet).join(', ')}.` };
+      }
+    }
     const backendPath = resolveInsideModule(dir, manifest.backend);
     if (!backendPath) return { launch: null, error: 'Invalid backend path.' };
     if (!fs.existsSync(this.deps.hostScriptPath)) {
@@ -947,7 +1061,7 @@ export class ModuleManager {
     const timeoutErr = () => new ModuleCallError(`${target}.${name}() timed out after ${took}.`, 'TIMEOUT');
     const rt = this.runtimeFor(target);
     try {
-      await withTimeout(rt.start(), deadline - Date.now(), timeoutErr);
+      await withTimeout(this.startBackend(target), deadline - Date.now(), timeoutErr);
     } catch (err) {
       if (err instanceof ModuleCallError) throw err;
       throw unavailable(`its backend could not start (${errMessage(err)}).`);
@@ -1140,7 +1254,7 @@ export class ModuleManager {
     const rt = this.runtimeFor(id);
     rt.notify({ t: 'ui-attached', guestId, url: guest.getURL() });
     const manifest = this.tryManifest(this.store.get(id)!).manifest;
-    if (manifest?.backend && !rt.running) rt.start().catch(() => {});
+    if (manifest?.backend && !rt.running) this.startBackend(id).catch(() => {});
   }
 
   private ensureSession(id: string): void {
@@ -1232,23 +1346,36 @@ export class ModuleManager {
       const win = this.deps.getMainWindow();
       if (!win || win.isDestroyed() || e.sender !== win.webContents) throw new Error('Not allowed.');
     };
+    // Coded errors (HAS_DEPENDENTS, NEEDS_PLAN, ...) keep their code + data as a message tag: IPC
+    // only transports Error.message.
+    const encode = (err: unknown): unknown =>
+      err instanceof ModuleOpError ? new Error(encodeModuleOpError(err.message, err.code, err.data)) : err;
     const h = (channel: string, fn: (...args: any[]) => unknown) =>
-      ipcMain.handle(channel, (e, ...args) => {
+      ipcMain.handle(channel, async (e, ...args) => {
         fromMain(e);
-        return fn(...args);
+        try {
+          return await fn(...args);
+        } catch (err) {
+          throw encode(err);
+        }
       });
+    const cascadeOf = (o: unknown) => ({ cascade: Boolean(o && typeof o === 'object' && (o as { cascade?: unknown }).cascade === true) });
     h('modules:list', () => this.list());
     h('modules:registry', (force?: boolean) => this.getRegistry(Boolean(force)));
-    h('modules:installFromGit', (repo: unknown, ref?: unknown) => this.installFromGit(repo, ref));
+    h('modules:planInstall', (repo: unknown, ref?: unknown) => this.planInstall(repo, ref));
+    h('modules:installFromGit', (repo: unknown, ref?: unknown, options?: unknown) => this.installFromGit(repo, ref, options));
+    h('modules:dependents', (id: unknown) => this.dependents(String(id)));
     h('modules:addLocal', () => this.addLocal());
     h('modules:create', () => this.create());
-    h('modules:uninstall', (id: unknown) => this.uninstall(String(id)));
-    h('modules:setEnabled', (id: unknown, enabled: unknown) => this.setEnabled(String(id), Boolean(enabled)));
+    h('modules:uninstall', (id: unknown, options?: unknown) => this.uninstall(String(id), cascadeOf(options)));
+    h('modules:setEnabled', (id: unknown, enabled: unknown, options?: unknown) =>
+      this.setEnabled(String(id), Boolean(enabled), cascadeOf(options))
+    );
     h('modules:setTitlebarHidden', (id: unknown, hidden: unknown) =>
       this.setTitlebarHidden(String(id), Boolean(hidden))
     );
     h('modules:checkUpdates', () => this.checkUpdates());
-    h('modules:update', (id: unknown) => this.update(String(id)));
+    h('modules:update', (id: unknown, options?: unknown) => this.update(String(id), options));
     h('modules:reload', (id: unknown) => this.reload(String(id)));
     h('modules:getViewInfo', (id: unknown) => this.getViewInfo(String(id)));
     h('modules:openFolder', (id: unknown) => this.openFolder(String(id)));
@@ -1265,7 +1392,7 @@ export class ModuleManager {
     if (!manifest?.ui) return null;
     this.ensureSession(id);
     this.viewRequestedAt.set(id, Date.now());
-    if (manifest.backend) this.runtimeFor(id).start().catch(() => {});
+    if (manifest.backend) this.startBackend(id).catch(() => {});
     return {
       id,
       title: manifest.ui.title || manifest.name,
@@ -1301,7 +1428,7 @@ export class ModuleManager {
     const existing = this.store.get(manifest.id);
     if (existing) {
       if (existing.source === 'local' && existing.dir && isInsideDir(dir, existing.dir) && isInsideDir(existing.dir, dir)) {
-        if (!existing.enabled) this.store.patch(manifest.id, { enabled: true });
+        if (!existing.enabled && this.unmetRequires(manifest).length === 0) this.store.patch(manifest.id, { enabled: true });
         this.emitChanged();
         return this.get(manifest.id);
       }
@@ -1311,15 +1438,17 @@ export class ModuleManager {
           : `A local module with id "${manifest.id}" is already loaded from ${existing.dir}. Remove it first.`
       );
     }
+    // A module whose hard dependencies are missing is added turned off (the Library shows why).
+    const depsMet = this.unmetRequires(manifest).length === 0;
     this.store.set({
       id: manifest.id,
       source: 'local',
       dir,
-      enabled: true,
+      enabled: depsMet,
       installedAt: Date.now(),
       grantedPermissions: manifest.permissions || [],
     });
-    if (startsInBackground(manifest)) this.runtimeFor(manifest.id).start().catch(() => {});
+    if (depsMet && startsInBackground(manifest)) this.startBackend(manifest.id).catch(() => {});
     this.emitChanged();
     return this.get(manifest.id);
   }
@@ -1350,7 +1479,8 @@ export class ModuleManager {
     ref: string | undefined,
     commit: string,
     hasDeps: boolean,
-    replacing: boolean
+    replacing: boolean,
+    depLines: string[] = []
   ): Promise<boolean> {
     if (this.devNoConfirm) return true;
     const perms = manifest.permissions?.length ? manifest.permissions.join(', ') : 'none';
@@ -1361,11 +1491,12 @@ export class ModuleManager {
       message: `${replacing ? 'Update' : 'Install'} "${manifest.name}" ${manifest.version}?`,
       detail:
         (trusted
-          ? '\u2713 Trusted: this module is on the reviewed Vice module list.\n\n'
-          : '\u26A0 Not reviewed: this module is not on the trusted Vice module list (community / Git URL).\n\n') +
+          ? '✓ Trusted: this module is on the reviewed Vice module list.\n\n'
+          : '⚠ Not reviewed: this module is not on the trusted Vice module list (community / Git URL).\n\n') +
         `From: ${repo}${ref ? ` (${ref})` : ''}\nCommit: ${commit.slice(0, 10)}` +
         (manifest.author ? `\nAuthor: ${manifest.author}` : '') +
         `\n\nRequested permissions: ${perms}` +
+        (depLines.length ? `\n\nWill also install / turn on (required):\n${depLines.map((l) => `• ${l}`).join('\n')}` : '') +
         `\n\nModules run with your Windows user's permissions: the backend is a full Node.js process` +
         (hasDeps ? ' and npm install scripts of its dependencies will run' : '') +
         '. Only install modules from people you trust.',
@@ -1377,47 +1508,622 @@ export class ModuleManager {
     return res.response === 0;
   }
 
-  installFromGit(repoRaw: unknown, refRaw?: unknown): Promise<InstalledModule> {
-    return this.installInternal(repoRaw, refRaw, null);
+  // ---------------------------------------------------------------------------
+  // Dependencies ("requires" = hard, "uses" = optional add-ons)
+  // ---------------------------------------------------------------------------
+
+  /** Hard dependencies of `manifest` that are not installed + enabled + in range. */
+  private unmetRequires(manifest: ViceModuleManifest | undefined): UnmetRequirement[] {
+    const out: UnmetRequirement[] = [];
+    for (const [depId, range] of Object.entries(manifest?.requires || {})) {
+      const entry = this.store.get(depId);
+      if (!entry) {
+        out.push({ id: depId, name: depId, range, problem: 'missing' });
+        continue;
+      }
+      const m = this.tryManifest(entry).manifest;
+      if (!m) out.push({ id: depId, name: depId, range, problem: 'broken' });
+      else if (!satisfies(m.version, range)) out.push({ id: depId, name: m.name, range, problem: 'version', installedVersion: m.version });
+      else if (!entry.enabled) out.push({ id: depId, name: m.name, range, problem: 'disabled', installedVersion: m.version });
+    }
+    return out;
   }
 
-  private async installInternal(repoRaw: unknown, refRaw: unknown, expectId: string | null): Promise<InstalledModule> {
+  /** Installed modules that hard-require `id`: direct ones first, then indirect ones (BFS, with `via`). */
+  dependents(id: string): ModuleDependent[] {
+    const out: ModuleDependent[] = [];
+    const seen = new Set<string>([id]);
+    let frontier = [id];
+    const entries = this.store.list().map((e) => ({ e, manifest: this.tryManifest(e).manifest }));
+    while (frontier.length) {
+      const next: string[] = [];
+      for (const target of frontier) {
+        for (const { e, manifest } of entries) {
+          if (seen.has(e.id)) continue;
+          const range = manifest?.requires?.[target];
+          if (range === undefined) continue;
+          seen.add(e.id);
+          const dep: ModuleDependent = { id: e.id, name: manifest?.name || e.id, enabled: e.enabled, range };
+          if (target !== id) dep.via = target;
+          out.push(dep);
+          next.push(e.id);
+        }
+      }
+      frontier = next;
+    }
+    return out;
+  }
+
+  /** Start a module's backend after the backends of its (enabled) hard dependencies. */
+  private async startBackend(id: string): Promise<void> {
+    await this.startDepsOf(id, new Set([id]));
+    await this.runtimeFor(id).start();
+  }
+
+  private async startDepsOf(id: string, seen: Set<string>): Promise<void> {
+    const entry = this.store.get(id);
+    const manifest = entry ? this.tryManifest(entry).manifest : undefined;
+    for (const depId of Object.keys(manifest?.requires || {})) {
+      if (seen.has(depId)) continue;
+      seen.add(depId);
+      const dep = this.store.get(depId);
+      if (!dep?.enabled) continue;
+      await this.startDepsOf(depId, seen);
+      if (!this.tryManifest(dep).manifest?.backend) continue;
+      try {
+        await this.runtimeFor(depId).start();
+      } catch (err) {
+        console.warn(`[modules] ${id}: required module ${depId} did not start: ${errMessage(err)}`);
+      }
+    }
+  }
+
+  private checkRepoRef(repoRaw: unknown, refRaw: unknown): { repo: string; ref?: string } {
     const repo = typeof repoRaw === 'string' ? repoRaw.trim() : '';
-    if (!isValidRepoUrl(repo, this.devNoConfirm)) throw new Error('Repository must be an https:// git URL (e.g. https://github.com/user/my-module).');
+    if (!isValidRepoUrl(repo, this.devLocalRepos)) {
+      throw new Error('Repository must be an https:// git URL (e.g. https://github.com/user/my-module).');
+    }
     const ref = typeof refRaw === 'string' && refRaw.trim() ? refRaw.trim() : undefined;
     if (ref !== undefined && !isValidGitRef(ref)) throw new Error('Invalid branch / tag / commit.');
-    if (expectId && this.busy.has(expectId)) throw new Error('This module is already being installed.');
+    return { repo, ref };
+  }
 
+  /** git clone into a fresh .staging folder and validate the manifest (caller removes `staging`). */
+  private async cloneStaged(repo: string, ref: string | undefined): Promise<StagedClone> {
     fs.mkdirSync(this.stagingRoot, { recursive: true });
     const staging = fs.mkdtempSync(path.join(this.stagingRoot, 'i-'));
-    const lockIds: string[] = [];
     try {
       const cloneDir = path.join(staging, 'src');
       const commit = await gitClone(repo, ref, cloneDir);
       const manifest = readManifest(cloneDir);
-      const id = manifest.id;
-      if (expectId && id !== expectId) {
-        throw new Error(`The repository now contains module "${id}" instead of "${expectId}".`);
+      return { staging, cloneDir, commit, manifest, repo, ref };
+    } catch (err) {
+      this.removeStaging(staging);
+      throw err;
+    }
+  }
+
+  private removeStaging(staging: string): void {
+    try {
+      removeDirSync(staging);
+    } catch (err) {
+      console.warn(`[modules] could not clean staging ${staging}: ${errMessage(err)}`);
+    }
+  }
+
+  /** Icon of a staged clone as a data: URL (the renderer can't load files from .staging). */
+  private stagedIconDataUrl(staged: StagedClone): string | undefined {
+    const file = staged.manifest.icon ? resolveInsideModule(staged.cloneDir, staged.manifest.icon) : null;
+    const mime = file ? ICON_MIME[path.extname(file).toLowerCase()] : undefined;
+    if (!file || !mime) return undefined;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > ICON_DATA_MAX_BYTES) return undefined;
+      return `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private fillFromRegistry(row: InstallPlanRequirement | InstallPlanOptional, reg: RegistryModule): void {
+    row.repo = reg.repo;
+    row.ref = reg.ref;
+    row.name = reg.name;
+    row.version = reg.version;
+    if (reg.description) row.description = reg.description;
+    if (reg.author) row.author = reg.author;
+    row.permissions = reg.permissions || reg.manifest?.permissions || [];
+    row.trusted = reg.origin === 'listed';
+    if (reg.icon && /^https:\/\//i.test(reg.icon)) row.iconUrl = reg.icon;
+  }
+
+  /**
+   * Resolve `requires` of `owner` recursively (depth-first, dependencies before dependents in
+   * ctx.order). Installed modules are used when their version is in range; otherwise the registry
+   * (listed first, then community; matched by manifest id) provides the install / update.
+   */
+  private async resolveRequires(
+    owner: { id: string; name: string },
+    requires: Record<string, string> | undefined,
+    depth: number,
+    stack: string[],
+    ctx: ResolveCtx
+  ): Promise<void> {
+    for (const [depId, range] of Object.entries(requires || {})) {
+      if (stack.includes(depId)) {
+        const msg = `Dependency cycle: ${[...stack, depId].join(' → ')}.`;
+        if (!ctx.errors.includes(msg)) ctx.errors.push(msg);
+        continue;
       }
-      // Installs of a registry-listed repo must contain the module id the registry showed.
-      const listedId = expectId ? null : this.registry.expectedIdFor(repo, ref);
+      const existing = ctx.rows.get(depId);
+      if (existing) {
+        ctx.ranges.get(depId)?.push(range);
+        if (!existing.error && existing.version !== undefined && !satisfies(existing.version, range)) {
+          existing.error = `${owner.name} needs ${existing.name || depId} ${range}, but ${existing.requiredBy} needs ${existing.range} (version ${existing.version}).`;
+        }
+        continue;
+      }
+      if (depth > MAX_DEP_DEPTH) {
+        ctx.errors.push(`Dependencies are nested more than ${MAX_DEP_DEPTH} levels deep ("${depId}", required by ${owner.name}).`);
+        continue;
+      }
+      const row: InstallPlanRequirement = { id: depId, range, requiredBy: owner.id, satisfied: false, action: 'none' };
+      ctx.rows.set(depId, row);
+      ctx.ranges.set(depId, [range]);
+      let next: Record<string, string> | undefined;
+      const entry = this.store.get(depId);
+      const reg = await ctx.reg(depId);
+      if (entry) {
+        const { manifest, error } = this.tryManifest(entry);
+        row.installedEnabled = entry.enabled;
+        if (!manifest) {
+          row.name = depId;
+          row.error = `${depId} is installed but its vice-module.json is broken (${error || 'invalid'}). Reinstall it.`;
+        } else {
+          row.installedVersion = manifest.version;
+          row.name = manifest.name;
+          row.version = manifest.version;
+          if (manifest.description) row.description = manifest.description;
+          if (manifest.author) row.author = manifest.author;
+          row.permissions = manifest.permissions || [];
+          row.trusted = entry.repo ? this.registry.isTrusted(entry.repo) : false;
+          if (satisfies(manifest.version, range)) {
+            row.satisfied = true;
+            row.action = entry.enabled ? 'none' : 'enable';
+            next = manifest.requires;
+          } else if (
+            entry.source === 'git' &&
+            entry.repo &&
+            reg?.manifest &&
+            normalizeRepoUrl(reg.repo) === normalizeRepoUrl(entry.repo) &&
+            satisfies(reg.version, range)
+          ) {
+            this.fillFromRegistry(row, reg);
+            row.action = 'update';
+            next = reg.manifest.requires;
+            const broken = this.dependents(depId).filter(
+              (d) => !d.via && d.id !== ctx.rootId && !satisfies(reg.version, d.range)
+            );
+            if (broken.length) {
+              row.error = `${owner.name} needs ${row.name} ${range}, but updating it to ${reg.version} would break ${joinNames(
+                broken.map((d) => `${d.name} (needs ${d.range})`)
+              )}.`;
+            }
+          } else {
+            row.error =
+              `${owner.name} needs ${manifest.name} ${range}, but ${manifest.version} is installed` +
+              (entry.source === 'local'
+                ? ' from a local folder (update that folder).'
+                : reg?.version
+                  ? ` and the module list only has ${reg.version}.`
+                  : '.');
+          }
+        }
+      } else if (!reg) {
+        row.name = depId;
+        row.error = `"${depId}" (required by ${owner.name}) was not found in the module list. Install it first (Add from Git URL), then try again.`;
+      } else if (!satisfies(reg.version, range)) {
+        this.fillFromRegistry(row, reg);
+        row.error = `${owner.name} needs ${reg.name} ${range}, but the module list has ${reg.version || 'an unknown version'}.`;
+      } else {
+        this.fillFromRegistry(row, reg);
+        row.action = 'install';
+        next = reg.manifest?.requires;
+      }
+      if (next && !row.error) await this.resolveRequires({ id: depId, name: row.name || depId }, next, depth + 1, [...stack, depId], ctx);
+      ctx.order.push(depId);
+    }
+  }
+
+  private stepsOf(ctx: ResolveCtx, ids: string[]): PlanStep[] {
+    const steps: PlanStep[] = [];
+    for (const id of ids) {
+      const row = ctx.rows.get(id);
+      if (!row || row.action === 'none' || row.error) continue;
+      steps.push({
+        id,
+        name: row.name || id,
+        action: row.action,
+        repo: row.repo,
+        ref: row.ref,
+        ranges: [...(ctx.ranges.get(id) || [row.range])],
+        requiredBy: row.requiredBy,
+      });
+    }
+    return steps;
+  }
+
+  /** Resolve the full plan for a staged clone (no side effects besides registry fetches). */
+  private async buildPlan(root: StagedClone): Promise<PlanState> {
+    const manifest = root.manifest;
+    const regCache = new Map<string, RegistryModule | null>();
+    let regError: string | undefined;
+    const reg = async (id: string): Promise<RegistryModule | null> => {
+      if (!regCache.has(id)) {
+        try {
+          regCache.set(id, await this.registry.findById(id));
+        } catch (err) {
+          regError = errMessage(err);
+          regCache.set(id, null);
+        }
+      }
+      return regCache.get(id) ?? null;
+    };
+    try {
+      await this.registry.get(false); // isTrusted() needs a loaded list
+    } catch {
+      /* rows will say "not found" */
+    }
+    const existing = this.store.get(manifest.id);
+    const ctx: ResolveCtx = { rootId: manifest.id, rows: new Map(), ranges: new Map(), order: [], errors: [], reg };
+    if (existing?.source === 'local') {
+      ctx.errors.push(`A local (unpacked) module with id "${manifest.id}" is loaded from ${existing.dir}. Remove it first.`);
+    }
+    await this.resolveRequires({ id: manifest.id, name: manifest.name }, manifest.requires, 1, [manifest.id], ctx);
+    if (regError) ctx.errors.push(`The module list could not be loaded: ${regError}`);
+
+    const warnings: string[] = [];
+    if (existing) {
+      for (const d of this.dependents(manifest.id)) {
+        if (!d.via && !satisfies(manifest.version, d.range)) {
+          warnings.push(`${d.name} requires ${manifest.name} ${d.range}; version ${manifest.version} is outside that range.`);
+        }
+      }
+    }
+
+    // Optional add-ons ("uses"): offered when not installed and resolvable.
+    const uses: InstallPlanOptional[] = [];
+    const optional = new Map<string, { steps: PlanStep[]; repo: string; ref?: string; name: string }>();
+    for (const uid of manifest.uses || []) {
+      if (uid === manifest.id || manifest.requires?.[uid] !== undefined) continue;
+      const inst = this.store.get(uid);
+      if (inst) {
+        const m = this.tryManifest(inst).manifest;
+        uses.push({
+          id: uid,
+          installed: true,
+          enabled: inst.enabled,
+          name: m?.name || uid,
+          version: m?.version,
+          description: m?.description,
+          available: false,
+        });
+        continue;
+      }
+      if (ctx.rows.has(uid)) {
+        uses.push({ id: uid, installed: false, name: ctx.rows.get(uid)!.name || uid, available: false, reason: 'Installed anyway as a required dependency.' });
+        continue;
+      }
+      const r = await reg(uid);
+      if (!r?.manifest) {
+        uses.push({ id: uid, installed: false, name: uid, available: false, reason: 'Not found in the module list.' });
+        continue;
+      }
+      const opt: InstallPlanOptional = { id: uid, installed: false, available: false };
+      this.fillFromRegistry(opt, r);
+      const sub: ResolveCtx = {
+        rootId: manifest.id,
+        rows: new Map(Array.from(ctx.rows, ([k, v]) => [k, { ...v }] as [string, InstallPlanRequirement])),
+        ranges: new Map(Array.from(ctx.ranges, ([k, v]) => [k, [...v]] as [string, string[]])),
+        order: [],
+        errors: [],
+        reg,
+      };
+      await this.resolveRequires({ id: uid, name: r.name }, r.manifest.requires, 2, [manifest.id, uid], sub);
+      const subErr = sub.errors[0] || sub.order.map((id) => sub.rows.get(id)?.error).find(Boolean);
+      if (subErr) {
+        opt.reason = `Can't be added: ${subErr}`;
+      } else {
+        opt.available = true;
+        const steps = this.stepsOf(sub, sub.order);
+        if (steps.length) {
+          opt.alsoInstalls = steps.map((st) => {
+            const row = sub.rows.get(st.id)!;
+            return { id: st.id, name: st.name, version: row.version, action: st.action, permissions: row.permissions, trusted: row.trusted };
+          });
+        }
+        optional.set(uid, { steps, repo: r.repo, ref: r.ref, name: r.name });
+      }
+      uses.push(opt);
+    }
+
+    const requires = ctx.order.map((id) => ctx.rows.get(id)!).filter(Boolean);
+    const blocked = ctx.errors.length > 0 || requires.some((r) => r.error);
+    const plan: InstallPlan = {
+      planId: crypto.randomUUID(),
+      expiresAt: Date.now() + PLAN_TTL_MS,
+      module: {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        author: manifest.author,
+        description: manifest.description,
+        repo: root.repo,
+        ref: root.ref,
+        commit: root.commit,
+        permissions: manifest.permissions || [],
+        trusted: this.registry.isTrusted(root.repo),
+        iconUrl: this.stagedIconDataUrl(root),
+        update: Boolean(existing),
+        installedVersion: existing ? this.tryManifest(existing).manifest?.version : undefined,
+        hasNpmDependencies: hasNpmDependencies(root.cloneDir),
+      },
+      requires,
+      uses,
+      blocked,
+      errors: ctx.errors,
+      warnings,
+    };
+    return { plan, root, steps: blocked ? [] : this.stepsOf(ctx, ctx.order), optional, timer: null };
+  }
+
+  private discardPlan(state: PlanState): void {
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = null;
+    this.plans.delete(state.plan.planId);
+    this.removeStaging(state.root.staging);
+  }
+
+  /** modules.planInstall: clone (staged, kept for the install) + resolve dependencies. */
+  async planInstall(repoRaw: unknown, refRaw?: unknown): Promise<InstallPlan> {
+    const { repo, ref } = this.checkRepoRef(repoRaw, refRaw);
+    const staged = await this.cloneStaged(repo, ref);
+    let state: PlanState;
+    try {
+      const listedId = this.registry.expectedIdFor(repo, ref);
+      if (listedId && staged.manifest.id !== listedId) {
+        throw new Error(`The repository contains module "${staged.manifest.id}", but the registry lists it as "${listedId}".`);
+      }
+      state = await this.buildPlan(staged);
+    } catch (err) {
+      this.removeStaging(staged.staging);
+      throw err;
+    }
+    // Keep a bounded number of live plans (each holds a staged clone).
+    while (this.plans.size >= MAX_LIVE_PLANS) {
+      const oldest = this.plans.values().next().value as PlanState | undefined;
+      if (!oldest) break;
+      this.discardPlan(oldest);
+    }
+    this.plans.set(state.plan.planId, state);
+    state.timer = setTimeout(() => this.discardPlan(state), PLAN_TTL_MS);
+    return state.plan;
+  }
+
+  private takePlan(planId: unknown, repo: string, ref: string | undefined): PlanState {
+    const state = typeof planId === 'string' ? this.plans.get(planId) : undefined;
+    if (!state || Date.now() > state.plan.expiresAt) {
+      if (state) this.discardPlan(state);
+      throw new ModuleOpError('This install review expired. Open it again to install.', 'PLAN_EXPIRED');
+    }
+    if (normalizeRepoUrl(state.root.repo) !== normalizeRepoUrl(repo) || (state.root.ref || '') !== (ref || '')) {
+      throw new Error('The install review belongs to another repository / ref.');
+    }
+    if (state.plan.blocked) {
+      throw new ModuleOpError(this.blockedText(state.plan), 'PLAN_BLOCKED', { planId: state.plan.planId });
+    }
+    // One use only: detach it from the map now (the caller discards the staging afterwards).
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = null;
+    this.plans.delete(state.plan.planId);
+    return state;
+  }
+
+  private blockedText(plan: InstallPlan): string {
+    const problems = [...plan.errors, ...plan.requires.map((r) => r.error).filter((e): e is string => Boolean(e))];
+    return `${plan.module.name} can't be installed:\n- ${problems.join('\n- ')}`;
+  }
+
+  private sanitizeInstallOptions(raw: unknown): InstallFromGitOptions {
+    const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+    const out: InstallFromGitOptions = {};
+    if (typeof o.planId === 'string' && o.planId.length <= 64) out.planId = o.planId;
+    if (Array.isArray(o.withOptional)) {
+      out.withOptional = o.withOptional.filter((x): x is string => isValidModuleId(x)).slice(0, 16);
+    }
+    return out;
+  }
+
+  installFromGit(repoRaw: unknown, refRaw?: unknown, optionsRaw?: unknown): Promise<InstalledModule> {
+    return this.installOrUpdate(repoRaw, refRaw, this.sanitizeInstallOptions(optionsRaw), null);
+  }
+
+  /**
+   * Install (expectId = null) or update (expectId = installed id) a git module.
+   * With a planId: run that reviewed plan (no native confirm). Without: build the plan from a fresh
+   * clone; installs confirm natively (listing required modules), updates reject with NEEDS_PLAN
+   * when the new version needs modules that aren't installed / enabled.
+   */
+  private async installOrUpdate(
+    repoRaw: unknown,
+    refRaw: unknown,
+    options: InstallFromGitOptions,
+    expectId: string | null
+  ): Promise<InstalledModule> {
+    const { repo, ref } = this.checkRepoRef(repoRaw, refRaw);
+    if (expectId && this.busy.has(expectId)) throw new Error('This module is already being installed.');
+    if (options.planId) {
+      const state = this.takePlan(options.planId, repo, ref);
+      try {
+        if (expectId && state.root.manifest.id !== expectId) {
+          throw new Error(`The repository now contains module "${state.root.manifest.id}" instead of "${expectId}".`);
+        }
+        return await this.executePlan(state, options.withOptional || [], expectId);
+      } finally {
+        this.discardPlan(state);
+      }
+    }
+    const staged = await this.cloneStaged(repo, ref);
+    const state: PlanState = { plan: undefined as unknown as InstallPlan, root: staged, steps: [], optional: new Map(), timer: null };
+    try {
+      const manifest = staged.manifest;
+      if (expectId && manifest.id !== expectId) {
+        throw new Error(`The repository now contains module "${manifest.id}" instead of "${expectId}".`);
+      }
+      if (!expectId) {
+        const listedId = this.registry.expectedIdFor(repo, ref);
+        if (listedId && manifest.id !== listedId) {
+          throw new Error(`The repository contains module "${manifest.id}", but the registry lists it as "${listedId}".`);
+        }
+      }
+      const built = await this.buildPlan(staged);
+      state.plan = built.plan;
+      state.steps = built.steps;
+      if (expectId && (built.plan.blocked || built.steps.length > 0)) {
+        const needed = built.plan.requires.filter((r) => r.action !== 'none' || r.error).map((r) => r.name || r.id);
+        throw new ModuleOpError(
+          `${manifest.name} ${manifest.version} needs ${joinNames(needed)}. Review the update in the Module Library to install ${needed.length > 1 ? 'them' : 'it'}.`,
+          'NEEDS_PLAN',
+          { id: expectId, repo, ref, requires: built.plan.requires.filter((r) => r.action !== 'none' || r.error).map((r) => r.id) }
+        );
+      }
+      if (built.plan.blocked) throw new ModuleOpError(this.blockedText(built.plan), 'PLAN_BLOCKED');
+      const existing = this.store.get(manifest.id);
+      const granted = new Set(existing?.grantedPermissions || []);
+      const newPerms = (manifest.permissions || []).some((p) => !granted.has(p));
+      if (!expectId || newPerms) {
+        const depLines = built.steps.map((st) => {
+          const row = built.plan.requires.find((r) => r.id === st.id);
+          const verb = st.action === 'enable' ? 'turn on' : st.action === 'update' ? 'update to' : 'install';
+          const perms = row?.permissions?.length ? ` — permissions: ${row.permissions.join(', ')}` : '';
+          const trust = st.action === 'enable' ? '' : row?.trusted ? ' (✓ Trusted)' : ' (not reviewed)';
+          return `${st.name}: ${verb}${row?.version && st.action !== 'enable' ? ` ${row.version}` : ''}${trust}${perms}`;
+        });
+        const ok = await this.confirmInstall(
+          manifest,
+          repo,
+          ref,
+          staged.commit,
+          hasNpmDependencies(staged.cloneDir),
+          Boolean(existing),
+          depLines
+        );
+        if (!ok) throw new Error('Installation cancelled.');
+      }
+      return await this.executePlan(state, [], expectId);
+    } finally {
+      this.removeStaging(staged.staging);
+    }
+  }
+
+  /** Run a plan: hard dependencies (in order), the module, then the opted-in add-ons. */
+  private async executePlan(state: PlanState, withOptional: string[], expectId: string | null): Promise<InstalledModule> {
+    const notes: string[] = [];
+    for (const step of state.steps) {
+      try {
+        await this.runStep(step, notes);
+      } catch (err) {
+        throw new Error(`Could not ${step.action === 'enable' ? 'turn on' : step.action} the required module ${step.name}: ${errMessage(err)}`);
+      }
+    }
+    const unmet = this.unmetRequires(state.root.manifest);
+    if (unmet.length) {
+      throw new Error(`Required modules are still unavailable: ${unmet.map(describeUnmet).join(', ')}. Try again.`);
+    }
+    const mod = await this.commitStaged(state.root, expectId, !expectId);
+    const allowed = state.plan.uses.filter((u) => u.available).map((u) => u.id);
+    for (const uid of Array.from(new Set(withOptional))) {
+      const opt = state.optional.get(uid);
+      if (!opt || !allowed.includes(uid)) {
+        notes.push(`${uid} was not installed: it is not an available add-on of ${mod.manifest.name}.`);
+        continue;
+      }
+      if (this.store.get(uid)) continue;
+      try {
+        for (const step of opt.steps) await this.runStep(step, notes);
+        const staged = await this.cloneStaged(opt.repo, opt.ref);
+        try {
+          if (staged.manifest.id !== uid) throw new Error(`the repository now contains "${staged.manifest.id}".`);
+          const unmetOpt = this.unmetRequires(staged.manifest);
+          if (unmetOpt.length) throw new Error(`needs ${unmetOpt.map(describeUnmet).join(', ')}.`);
+          const added = await this.commitStaged(staged, uid, false);
+          notes.push(`Installed add-on ${added.manifest.name} ${added.manifest.version}.`);
+        } finally {
+          this.removeStaging(staged.staging);
+        }
+      } catch (err) {
+        notes.push(`Add-on ${opt.name} was not installed: ${errMessage(err)}`);
+      }
+    }
+    const out = this.get(mod.id);
+    if (notes.length) out.installNotes = notes;
+    return out;
+  }
+
+  /** One dependency step: turn on, or clone + re-validate (id, version range, its own deps) + install. */
+  private async runStep(step: PlanStep, notes: string[]): Promise<void> {
+    const entry = this.store.get(step.id);
+    const cur = entry ? this.tryManifest(entry).manifest : undefined;
+    if (cur && entry?.enabled && step.ranges.every((r) => satisfies(cur.version, r))) return; // already fine
+    if (step.action === 'enable') {
+      if (!entry || !cur) throw new Error('it is no longer installed.');
+      await this.setEnabled(step.id, true);
+      notes.push(`Turned on ${cur.name} (required).`);
+      return;
+    }
+    if (!step.repo) throw new Error('no repository.');
+    const staged = await this.cloneStaged(step.repo, step.ref);
+    try {
+      const m = staged.manifest;
+      if (m.id !== step.id) throw new Error(`the repository now contains module "${m.id}" instead of "${step.id}".`);
+      const bad = step.ranges.find((r) => !satisfies(m.version, r));
+      if (bad) throw new Error(`the repository now has version ${m.version}, outside ${bad}. Review the install again.`);
+      const unmet = this.unmetRequires(m);
+      if (unmet.length) {
+        throw new Error(`its own requirements changed (${unmet.map(describeUnmet).join(', ')}). Review the install again.`);
+      }
+      const before = entry ? cur?.version : undefined;
+      const mod = await this.commitStaged(staged, step.id, false);
+      if (!mod.enabled) await this.setEnabled(step.id, true);
+      notes.push(
+        before
+          ? `Updated ${mod.manifest.name} ${before} → ${mod.manifest.version} (required).`
+          : `Installed ${mod.manifest.name} ${mod.manifest.version} (required).`
+      );
+    } finally {
+      this.removeStaging(staged.staging);
+    }
+  }
+
+  /** Move a validated staged clone into modules/<id> (npm deps, re-validation, state, start). */
+  private async commitStaged(staged: StagedClone, expectId: string | null, checkListedId: boolean): Promise<InstalledModule> {
+    const { cloneDir, commit, manifest, repo, ref, staging } = staged;
+    const id = manifest.id;
+    if (expectId && id !== expectId) throw new Error(`The repository now contains module "${id}" instead of "${expectId}".`);
+    if (checkListedId) {
+      const listedId = this.registry.expectedIdFor(repo, ref);
       if (listedId && id !== listedId) {
         throw new Error(`The repository contains module "${id}", but the registry lists it as "${listedId}".`);
       }
-      if (this.busy.has(id)) throw new Error(`Module "${id}" is already being installed.`);
-      this.busy.add(id);
-      lockIds.push(id);
+    }
+    if (this.busy.has(id)) throw new Error(`Module "${id}" is already being installed.`);
+    this.busy.add(id);
+    try {
       const existing = this.store.get(id);
       if (existing?.source === 'local') {
         throw new Error(`A local (unpacked) module with id "${id}" is loaded from ${existing.dir}. Remove it first.`);
       }
       const hasDeps = hasNpmDependencies(cloneDir);
-      const granted = new Set(existing?.grantedPermissions || []);
-      const newPerms = (manifest.permissions || []).some((p) => !granted.has(p));
-      const needConfirm = !expectId || newPerms;
-      if (needConfirm && !(await this.confirmInstall(manifest, repo, ref, commit, hasDeps, Boolean(existing)))) {
-        throw new Error('Installation cancelled.');
-      }
       removeDirSync(path.join(cloneDir, '.git'));
       if (hasDeps && !fs.existsSync(path.join(cloneDir, 'node_modules'))) {
         await npmInstallProduction(cloneDir, (l) => console.log(`[modules] ${l}`));
@@ -1451,22 +2157,37 @@ export class ModuleManager {
       const entry = this.store.get(id)!;
       if (entry.enabled) {
         const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
-        if (finalManifest.backend && (startsInBackground(finalManifest) || hasTab)) this.runtimeFor(id).start().catch(() => {});
+        if (finalManifest.backend && (startsInBackground(finalManifest) || hasTab)) this.startBackend(id).catch(() => {});
         for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
       }
       this.emitChanged();
       return this.get(id);
     } finally {
-      for (const id of lockIds) this.busy.delete(id);
-      try {
-        removeDirSync(staging);
-      } catch (err) {
-        console.warn(`[modules] could not clean staging ${staging}: ${errMessage(err)}`);
-      }
+      this.busy.delete(id);
     }
   }
 
-  async uninstall(id: string): Promise<void> {
+  /** Uninstall; with installed dependents rejects HAS_DEPENDENTS unless `cascade` (dependents go first). */
+  async uninstall(id: string, options: { cascade?: boolean } = {}): Promise<void> {
+    const entry = this.store.get(id);
+    if (!entry) return;
+    const dependents = this.dependents(id);
+    if (dependents.length) {
+      if (!options.cascade) {
+        const name = this.moduleName(id);
+        throw new ModuleOpError(
+          `${name} is required by ${joinNames(dependents.map((d) => d.name))}. Uninstall ${dependents.length > 1 ? 'them' : 'it'} too?`,
+          'HAS_DEPENDENTS',
+          { id, action: 'uninstall', dependents }
+        );
+      }
+      // Deepest dependents first (reverse BFS order).
+      for (const d of [...dependents].reverse()) await this.uninstallOne(d.id);
+    }
+    await this.uninstallOne(id);
+  }
+
+  private async uninstallOne(id: string): Promise<void> {
     const entry = this.store.get(id);
     if (!entry) return;
     if (this.busy.has(id)) throw new Error('This module is being installed / updated.');
@@ -1541,19 +2262,52 @@ export class ModuleManager {
     return this.get(id);
   }
 
-  async setEnabled(id: string, enabled: boolean): Promise<InstalledModule> {
+  /**
+   * Turning on needs every hard dependency installed + enabled + in range (MISSING_DEPENDENCIES).
+   * Turning off a module that enabled modules require rejects HAS_DEPENDENTS unless `cascade`.
+   */
+  async setEnabled(id: string, enabled: boolean, options: { cascade?: boolean } = {}): Promise<InstalledModule> {
     const entry = this.store.get(id);
     if (!entry) throw new Error(`Module "${id}" is not installed.`);
-    this.store.patch(id, { enabled });
-    if (!enabled) {
-      await this.runtimes.get(id)?.stop();
-      for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
-    } else {
+    if (enabled) {
       const manifest = this.tryManifest(entry).manifest;
-      if (startsInBackground(manifest)) this.runtimeFor(id).start().catch(() => {});
+      const unmet = this.unmetRequires(manifest);
+      if (unmet.length) {
+        throw new ModuleOpError(
+          `Can't turn on ${manifest?.name || id}: it requires ${unmet.map(describeUnmet).join(', ')}.`,
+          'MISSING_DEPENDENCIES',
+          { id, missing: unmet }
+        );
+      }
+      if (!entry.enabled) {
+        this.store.patch(id, { enabled: true });
+        if (startsInBackground(manifest)) this.startBackend(id).catch(() => {});
+      }
+      this.emitChanged();
+      return this.get(id);
     }
+    const active = this.dependents(id).filter((d) => d.enabled);
+    if (active.length) {
+      if (!options.cascade) {
+        throw new ModuleOpError(
+          `${this.moduleName(id)} is required by ${joinNames(active.map((d) => d.name))}. Turn ${active.length > 1 ? 'them' : 'it'} off too?`,
+          'HAS_DEPENDENTS',
+          { id, action: 'disable', dependents: active }
+        );
+      }
+      for (const d of [...active].reverse()) await this.disableOne(d.id);
+    }
+    await this.disableOne(id);
     this.emitChanged();
     return this.get(id);
+  }
+
+  private async disableOne(id: string): Promise<void> {
+    if (!this.store.get(id)) return;
+    this.store.patch(id, { enabled: false });
+    await this.runtimes.get(id)?.stop();
+    for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
+    this.emitChanged();
   }
 
   async checkUpdates(): Promise<InstalledModule[]> {
@@ -1576,11 +2330,12 @@ export class ModuleManager {
     return this.list();
   }
 
-  async update(id: string): Promise<InstalledModule> {
+  /** Without a plan rejects NEEDS_PLAN when the new version needs modules that aren't installed / on. */
+  async update(id: string, optionsRaw?: unknown): Promise<InstalledModule> {
     const entry = this.store.get(id);
     if (!entry) throw new Error(`Module "${id}" is not installed.`);
     if (entry.source !== 'git' || !entry.repo) throw new Error('Only modules installed from git can be updated. Use Reload for local modules.');
-    return this.installInternal(entry.repo, entry.ref, id);
+    return this.installOrUpdate(entry.repo, entry.ref, this.sanitizeInstallOptions(optionsRaw), id);
   }
 
   async reload(id: string): Promise<void> {

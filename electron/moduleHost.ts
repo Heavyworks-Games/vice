@@ -1044,7 +1044,8 @@ function buildViceApi(): any {
     },
     modules: {
       isAvailable: (id: string) => modulesList.some((m) => m.id === id && m.enabled),
-      list: () => modulesList.map((m) => ({ ...m, uses: m.uses ? [...m.uses] : undefined })),
+      list: () =>
+        modulesList.map((m) => ({ ...m, uses: m.uses ? [...m.uses] : undefined, requires: Array.isArray(m.requires) ? [...m.requires] : [] })),
       open: (id: string) => request<void>('modules.open', { id: String(id ?? '') }).then(() => undefined),
       call: (id: string, name: string, args?: unknown[], options?: { timeoutMs?: number }) => {
         let plainArgs: unknown;

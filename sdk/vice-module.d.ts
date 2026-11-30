@@ -41,11 +41,20 @@ declare namespace ViceModule {
     };
     permissions?: Permission[];
     /**
-     * Other modules this one can work with (optional, informational): e.g. ["agent-tools"].
-     * Shown in the Module Library ("Works with Agent Tools"). Use vice.modules.isAvailable()
-     * at runtime — a module must keep working when they are not installed.
+     * Optional (soft) dependencies: other modules this one can work with, e.g. ["agent-tools"].
+     * Offered as opt-in add-ons (unchecked) when the user installs this module, and shown as
+     * "Works with". Use vice.modules.isAvailable() at runtime — a module must keep working (with
+     * those features off) when they are not installed.
      */
     uses?: string[];
+    /**
+     * Hard dependencies: module id -> version range, e.g. { "steam-core": "^1.2.0" } (max 16).
+     * Ranges: "*", "1.2.3" (exact), ">=1.2.3", "^1.2.3" (same major; 0.x: same minor), "~1.2.3"
+     * (same minor). Vice installs them (from the module list, by manifest id) together with this
+     * module, starts their backends first, and won't enable this module while one is missing or
+     * turned off. Disabling / uninstalling a required module asks to do the same to this one.
+     */
+    requires?: Record<string, string>;
     /**
      * Start the backend with Vice (and when the module is enabled / installed) even when no tab
      * is open — for hubs / services other modules call. Costs memory: use only when needed.
@@ -135,7 +144,20 @@ declare namespace ViceModule {
       /** Installed AND enabled (synchronous; kept up to date by Vice). */
       isAvailable(id: string): boolean;
       /** `iconDataUrl`: the module icon as a data: URL (<= 64 KB) — usable in your tab's <img>. */
-      list(): Array<{ id: string; name: string; version: string; enabled: boolean; uses?: string[]; iconDataUrl?: string }>;
+      list(): Array<{
+        id: string;
+        name: string;
+        version: string;
+        enabled: boolean;
+        uses?: string[];
+        /**
+         * Ids of its hard dependencies ("requires"); always present (`[]` when none) on Vice versions
+         * that support `requires`. Provider modules can restrict exports to dependents: check that the
+         * caller's entry has your id in `requires`.
+         */
+        requires: string[];
+        iconDataUrl?: string;
+      }>;
       /**
        * Call an exported function of another module. Vice starts its backend if needed.
        * Rejects with an Error whose `code` is 'MODULE_UNAVAILABLE' (not installed / disabled),

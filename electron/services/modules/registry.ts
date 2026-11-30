@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { net } from 'electron';
 import { writeFileAtomicSync } from '../fsUtil';
+import { gitShowFile } from './installer';
 import { isValidModuleId, resolveInsideModule, validateManifest } from './manifest';
 import type { ModuleRegistryResult, RegistryEntry, RegistryModule } from '../../../src/shared/types';
 
@@ -154,9 +156,15 @@ export class ModuleRegistry {
   private memo: ModuleRegistryResult | null = null;
   private inflight: Promise<ModuleRegistryResult> | null = null;
 
+  /**
+   * `devRegistryFile` (dev builds only, VICE_MODULES_DEV_REGISTRY): a local JSON file used instead
+   * of the online registry + GitHub topic search: { "modules": [...listed], "community"?: [...] }.
+   * Its entries may be file:// repositories (manifest read with `git show`).
+   */
   constructor(
     private readonly cacheFile: string,
-    private readonly bundledFile: string
+    private readonly bundledFile: string,
+    private readonly devRegistryFile?: string
   ) {
     try {
       this.cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as CacheFile;
@@ -189,6 +197,13 @@ export class ModuleRegistry {
     return Boolean(this.memo?.modules.some((m) => m.origin === 'listed' && normalizeRepoUrl(m.repo) === key));
   }
 
+  /** Registry entry (valid, with manifest) for a module id: listed entries win over community ones. */
+  async findById(id: string): Promise<RegistryModule | null> {
+    const res = await this.get(false);
+    const hits = res.modules.filter((m) => m.valid !== false && m.id === id && m.manifest);
+    return hits.find((m) => m.origin === 'listed') || hits[0] || null;
+  }
+
   async get(force = false): Promise<ModuleRegistryResult> {
     if (!force && this.memo && Date.now() - this.memo.fetchedAt < LIST_TTL_MS) return this.memo;
     if (this.inflight) return this.inflight;
@@ -199,6 +214,14 @@ export class ModuleRegistry {
   }
 
   private async loadList(force: boolean): Promise<{ entries: RegistryEntry[]; source: string; fetchedAt: number; error?: string }> {
+    if (this.devRegistryFile) {
+      try {
+        const entries = parseRegistryList(JSON.parse(fs.readFileSync(this.devRegistryFile, 'utf8')));
+        return { entries, source: `dev registry ${this.devRegistryFile}`, fetchedAt: Date.now() };
+      } catch (err) {
+        return { entries: [], source: 'dev registry', fetchedAt: Date.now(), error: `Dev registry: ${(err as Error).message}` };
+      }
+    }
     const cached = this.cache.list;
     if (!force && cached && Date.now() - cached.fetchedAt < LIST_TTL_MS) {
       return { entries: cached.entries, source: `${cached.source} (cached)`, fetchedAt: cached.fetchedAt };
@@ -225,6 +248,15 @@ export class ModuleRegistry {
 
   /** GitHub topic search (unauthenticated, 10 req/min): cached 1 h; failures never fail registry(). */
   private async loadCommunity(force: boolean): Promise<{ items: CommunityItem[]; error?: string }> {
+    if (this.devRegistryFile) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.devRegistryFile, 'utf8')) as { community?: unknown };
+        const list = Array.isArray(raw?.community) ? parseRegistryList(raw.community) : [];
+        return { items: list.map((e) => ({ repo: e.repo, stars: 0, updatedAt: Date.now() })) };
+      } catch {
+        return { items: [] };
+      }
+    }
     const cached = this.cache.community;
     if (!force && cached && Date.now() - cached.fetchedAt < LIST_TTL_MS) return { items: cached.items };
     try {
@@ -325,7 +357,42 @@ export class ModuleRegistry {
     return result;
   }
 
+  /** Dev registry only: a file:// repository's manifest via `git show <ref>:vice-module.json`. */
+  private async resolveLocalEntry(entry: RegistryEntry): Promise<RegistryModule> {
+    const name = entry.repo.replace(/\/+$/, '').split('/').pop()?.replace(/\.git$/i, '') || 'module';
+    const invalid = (reason: string): RegistryModule => ({ id: name.toLowerCase(), name, repo: entry.repo, ref: entry.ref, valid: false, invalidReason: reason });
+    let raw: unknown;
+    try {
+      const text = await gitShowFile(fileURLToPath(entry.repo), entry.ref || 'HEAD', 'vice-module.json');
+      raw = JSON.parse(text.replace(/^\uFEFF/, ''));
+    } catch (err) {
+      return invalid(`vice-module.json could not be read: ${(err as Error).message}`);
+    }
+    let manifest;
+    try {
+      manifest = validateManifest(raw, REMOTE_BASE, false);
+    } catch (err) {
+      return invalid(`invalid manifest: ${(err as Error).message.replace(/^Invalid vice-module\.json:\s*/, '').replace(/\n- /g, ' ')}`);
+    }
+    const out: RegistryModule = {
+      id: manifest.id,
+      name: manifest.name,
+      repo: entry.repo,
+      ref: entry.ref,
+      version: manifest.version,
+      permissions: manifest.permissions || [],
+      manifest,
+      valid: true,
+    };
+    if (manifest.description) out.description = manifest.description;
+    if (manifest.author) out.author = manifest.author;
+    const tags = cleanTags((raw as Record<string, unknown>)?.tags);
+    if (tags) out.tags = tags;
+    return out;
+  }
+
   private async resolveEntry(entry: RegistryEntry, force: boolean): Promise<RegistryModule> {
+    if (this.devRegistryFile && /^file:\/\//i.test(entry.repo)) return this.resolveLocalEntry(entry);
     const gh = parseGithubRepo(entry.repo);
     const fallbackName = gh?.name || entry.repo.replace(/\/+$/, '').split('/').pop() || 'module';
     const fallbackId = fallbackName.toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^[^a-z0-9]+/, '') || 'module';

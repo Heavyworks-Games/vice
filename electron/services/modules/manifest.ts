@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isUncOrDevicePath } from '../pathPolicy';
+import { isValidRange } from '../../../src/shared/semver';
 import type { ViceModuleManifest, ViceModulePermission } from '../../../src/shared/types';
 
 export const MANIFEST_FILE = 'vice-module.json';
@@ -16,6 +17,8 @@ export const MODULE_PERMISSIONS: readonly ViceModulePermission[] = [
 
 /** Max entries of the informational "uses" list. */
 const MAX_USES = 16;
+/** Max hard dependencies ("requires"). */
+export const MAX_REQUIRES = 16;
 
 const WINDOWS_RESERVED =/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
 
@@ -188,6 +191,33 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
         else if (!uses.includes(u)) uses.push(u);
       }
       out.uses = uses;
+    }
+  }
+
+  if (m.requires !== undefined) {
+    if (!m.requires || typeof m.requires !== 'object' || Array.isArray(m.requires)) {
+      problems.push('"requires" must be an object of module id -> version range (e.g. { "steam-core": "^1.0.0" }).');
+    } else {
+      const entries = Object.entries(m.requires as Record<string, unknown>);
+      if (entries.length > MAX_REQUIRES) {
+        problems.push(`"requires" can list at most ${MAX_REQUIRES} modules.`);
+      } else {
+        const requires: Record<string, string> = {};
+        for (const [depId, range] of entries) {
+          if (!isValidModuleId(depId)) {
+            problems.push(`"requires" contains an invalid module id: ${JSON.stringify(depId)}.`);
+          } else if (depId === id) {
+            problems.push('"requires" must not list the module itself.');
+          } else if (typeof range !== 'string' || !isValidRange(range)) {
+            problems.push(
+              `"requires.${depId}" must be a version range: "*", "1.2.3", ">=1.2.3", "^1.2.3" or "~1.2.3" (got ${JSON.stringify(range)}).`
+            );
+          } else {
+            requires[depId] = range.trim();
+          }
+        }
+        if (Object.keys(requires).length) out.requires = requires;
+      }
     }
   }
 

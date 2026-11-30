@@ -96,6 +96,24 @@ export async function gitClone(repo: string, ref: string | undefined, dest: stri
   return stdout.trim();
 }
 
+/** Content of `file` at `ref` in a LOCAL repository folder (bare or not). Dev registry only. */
+export async function gitShowFile(repoDir: string, ref: string, file: string): Promise<string> {
+  const git = requireGit();
+  if (!path.isAbsolute(repoDir) || isUncOrDevicePath(repoDir)) throw new Error('A local repository folder is required.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(ref) || !/^[A-Za-z0-9._/-]{1,200}$/.test(file)) throw new Error('Invalid ref / file.');
+  const { stdout } = await run(git, [...GIT_SAFE, '--git-dir', resolveGitDir(repoDir), 'show', `${ref}:${file}`], {
+    cwd: os.tmpdir(),
+    timeout: 15_000,
+    env: gitEnv(),
+  });
+  return stdout;
+}
+
+function resolveGitDir(repoDir: string): string {
+  const dotGit = path.join(repoDir, '.git');
+  return fs.existsSync(dotGit) ? dotGit : repoDir;
+}
+
 /** Latest commit of `ref` (or the default branch) on the remote, or null when not resolvable. */
 export async function gitLsRemote(repo: string, ref?: string): Promise<string | null> {
   const git = requireGit();

@@ -21,6 +21,7 @@ import type {
   ViceModuleRuntimeState,
 } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
+import { stripModuleOpErrorTag } from '../shared/moduleErrors';
 import {
   PaneMenuButton,
   PaneTabbarCluster,
@@ -43,9 +44,9 @@ export function getModulesApi(): ModulesAPI | null {
   }
 }
 
-/** Strips Electron's "Error invoking remote method 'x': Error: " prefix from IPC errors. */
+/** Strips Electron's "Error invoking remote method 'x': Error: " prefix (and the error-code tag) from IPC errors. */
 export function moduleErrorText(err: unknown, fallback = 'Something went wrong'): string {
-  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const raw = stripModuleOpErrorTag(err instanceof Error ? err.message : typeof err === 'string' ? err : '');
   const clean = raw.replace(/^Error invoking remote method '[^']+':\s*/, '').replace(/^Error:\s*/, '');
   return clean.trim() || fallback;
 }

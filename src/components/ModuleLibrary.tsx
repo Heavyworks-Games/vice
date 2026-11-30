@@ -1,19 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  Bell,
   Blocks,
   BookOpen,
   Check,
   ChevronDown,
   CircleAlert,
-  Cpu,
   Download,
   FolderOpen,
   GitBranch,
-  Globe,
-  HardDrive,
   Info,
+  Link2,
   Loader2,
   PackagePlus,
   Play,
@@ -21,7 +18,6 @@ import {
   RotateCw,
   Search,
   ShieldAlert,
-  SquareTerminal,
   Star,
   Trash2,
   WandSparkles,
@@ -29,10 +25,23 @@ import {
 } from 'lucide-react';
 import type {
   InstalledModule,
+  ModuleDependent,
   ModuleRegistryResult,
   RegistryModule,
   ViceModulePermission,
 } from '../shared/types';
+import { parseModuleOpError } from '../shared/moduleErrors';
+import { describeRange } from '../shared/semver';
+import {
+  localDependents,
+  ModuleInstallModal,
+  PERMISSION_INFO,
+  PermissionIcons,
+  PermissionList,
+  requireStatus,
+  TRUST_NOTE,
+  type InstallModalState,
+} from './ModuleInstallModal';
 import type { DockDropZone } from '../shared/dockTree';
 import { PaneTabbarCluster, useTabbarActionsSlot } from './TerminalPane';
 import {
@@ -48,36 +57,7 @@ import './modules.css';
 type LibraryView = 'installed' | 'browse' | 'updates';
 type Selection = { kind: 'installed'; id: string } | { kind: 'registry'; id: string } | null;
 
-export const PERMISSION_INFO: Record<
-  ViceModulePermission,
-  { label: string; desc: string; Icon: React.FC<{ size?: number }> }
-> = {
-  terminal: {
-    label: 'Terminals',
-    desc: 'Can open terminals and CLI sessions (Claude, Codex, AGY, shells) inside Vice.',
-    Icon: SquareTerminal,
-  },
-  notifications: {
-    label: 'Notifications',
-    desc: 'Can show Windows notifications.',
-    Icon: Bell,
-  },
-  network: {
-    label: 'Network',
-    desc: 'Can connect to the internet and to services on your network.',
-    Icon: Globe,
-  },
-  filesystem: {
-    label: 'Files',
-    desc: 'Can read and change files on your computer.',
-    Icon: HardDrive,
-  },
-  shell: {
-    label: 'Run programs',
-    desc: 'Can start other programs and run commands.',
-    Icon: Cpu,
-  },
-};
+export { PERMISSION_INFO };
 
 const PUBLISH_DOCS_URL = 'https://github.com/OxygenButBeta/vice/blob/main/docs/modules.md';
 
@@ -127,31 +107,6 @@ const OriginBadge: React.FC<{ entry: RegistryModule }> = ({ entry }) =>
 function registryValid(r: RegistryModule): boolean {
   return r.valid !== false;
 }
-
-/** Compact permission icons for a registry card. */
-const PermissionIcons: React.FC<{ permissions: ViceModulePermission[] }> = ({ permissions }) => {
-  const list = permissions.filter((p) => PERMISSION_INFO[p]);
-  if (list.length === 0) return null;
-  return (
-    <span
-      className="modlib-perm-icons"
-      title={`Asks for: ${list.map((p) => PERMISSION_INFO[p].label).join(', ')}`}
-      aria-label={`Permissions: ${list.map((p) => PERMISSION_INFO[p].label).join(', ')}`}
-    >
-      {list.map((p) => {
-        const Icon = PERMISSION_INFO[p].Icon;
-        return (
-          <span key={p} className="modlib-perm-mini">
-            <Icon size={10} />
-          </span>
-        );
-      })}
-    </span>
-  );
-};
-
-const TRUST_NOTE =
-  "Modules run with your Windows user's permissions — install only from people you trust.";
 
 function normRepo(url: string | undefined): string {
   return (url || '')
@@ -247,24 +202,37 @@ const WorksWith: React.FC<{ uses?: string[]; installed: InstalledModule[] }> = (
   );
 };
 
-const PermissionList: React.FC<{ permissions?: ViceModulePermission[] }> = ({ permissions }) => {
-  const list = (permissions || []).filter((p) => PERMISSION_INFO[p]);
-  if (list.length === 0) {
-    return <div className="modlib-muted">No special permissions requested.</div>;
-  }
+/** Manifest "requires": hard dependencies with their installed status. */
+const RequiresList: React.FC<{
+  requires?: Record<string, string>;
+  installed: InstalledModule[];
+  /** Registry: names for modules that aren't installed. */
+  nameFor?: (id: string) => string | undefined;
+  /** Browse detail: a missing dependency "will be installed" instead of being a problem. */
+  planning?: boolean;
+}> = ({ requires, installed, nameFor, planning }) => {
+  const entries = Object.entries(requires || {});
+  if (!entries.length) return null;
   return (
-    <ul className="modlib-perms">
-      {list.map((p) => {
-        const info = PERMISSION_INFO[p];
+    <ul className="modlib-requires">
+      {entries.map(([id, range]) => {
+        const inst = installed.find((m) => m.id === id);
+        const { status, label } = requireStatus(inst, range);
+        const name = inst?.manifest.name || nameFor?.(id) || id;
+        const text =
+          status === 'missing' && planning
+            ? 'will be installed'
+            : status === 'disabled' && planning
+              ? `v${inst?.manifest.version} — will be turned on`
+              : label;
         return (
-          <li key={p}>
-            <span className="modlib-perm-icon">
-              <info.Icon size={13} />
+          <li key={id} className={`modlib-require is-${status === 'missing' && planning ? 'planned' : status}`} title={`${id} ${range}`}>
+            <span className="modlib-require-icon" aria-hidden>
+              {status === 'ok' ? <Check size={10} /> : status === 'missing' && planning ? <Download size={10} /> : <CircleAlert size={10} />}
             </span>
-            <span className="modlib-perm-text">
-              <span className="modlib-perm-label">{info.label}</span>
-              <span className="modlib-perm-desc">{info.desc}</span>
-            </span>
+            <span className="modlib-require-name">{name}</span>
+            <span className="modlib-require-range">{describeRange(range)}</span>
+            <span className="modlib-require-state">{text}</span>
           </li>
         );
       })}
@@ -326,7 +294,6 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
   const [gitOpen, setGitOpen] = useState(false);
   const [gitUrl, setGitUrl] = useState('');
   const [gitRef, setGitRef] = useState('');
-  const [gitBusy, setGitBusy] = useState(false);
   const [gitError, setGitError] = useState<string | null>(null);
 
   const [topBusy, setTopBusy] = useState<'local' | 'create' | null>(null);
@@ -337,6 +304,12 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [confirmUninstall, setConfirmUninstall] = useState<string | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
+  /** "X is required by A, B — turn them off / uninstall them too?" */
+  const [cascade, setCascade] = useState<{ id: string; action: 'disable' | 'uninstall'; names: string[] } | null>(null);
+  const [installModal, setInstallModal] = useState<InstallModalState | null>(null);
+  /** The Git URL form is locked while its install runs in the review modal. */
+  const gitBusy = Boolean(installModal && installModal.status === 'installing' && installModal.mode === 'install');
+  const planSeq = useRef(0);
 
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updatesError, setUpdatesError] = useState<string | null>(null);
@@ -456,16 +429,127 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
       if (ok) showNotice(true, ok);
       await onRefresh();
     } catch (err) {
-      setRowError(id, moduleErrorText(err, `Could not ${action}.`));
+      const parsed = parseModuleOpError<{ action?: 'disable' | 'uninstall'; dependents?: ModuleDependent[] }>(err);
+      if (parsed.code === 'HAS_DEPENDENTS' && parsed.data?.dependents?.length) {
+        setCascade({
+          id,
+          action: parsed.data.action === 'uninstall' ? 'uninstall' : 'disable',
+          names: parsed.data.dependents.map((d) => d.name),
+        });
+      } else {
+        setRowError(id, moduleErrorText(err, `Could not ${action}.`));
+      }
     } finally {
       setRowBusy(id, null);
     }
   };
 
-  const toggleEnabled = (m: InstalledModule, next: boolean) =>
-    runRow(m.id, next ? 'turn on' : 'turn off', () => api!.setEnabled(m.id, next));
-  const updateModule = (m: InstalledModule) =>
-    runRow(m.id, 'update', () => api!.update(m.id), `${m.manifest.name} updated.`);
+  const toggleEnabled = (m: InstalledModule, next: boolean) => {
+    if (!next) {
+      const active = localDependents(m.id, modules).filter((d) => d.enabled);
+      if (active.length) {
+        setRowError(m.id, null);
+        setCascade({ id: m.id, action: 'disable', names: active.map((d) => d.name) });
+        return;
+      }
+    }
+    setCascade((c) => (c?.id === m.id ? null : c));
+    return runRow(m.id, next ? 'turn on' : 'turn off', () => api!.setEnabled(m.id, next));
+  };
+
+  const confirmCascade = () => {
+    const c = cascade;
+    if (!c || !api) return;
+    setCascade(null);
+    const m = modules.find((x) => x.id === c.id);
+    const name = m?.manifest.name || c.id;
+    if (c.action === 'disable') {
+      void runRow(c.id, 'turn off', () => api.setEnabled(c.id, false, { cascade: true }), `${name} and ${c.names.length} dependent module${c.names.length > 1 ? 's' : ''} turned off.`);
+    } else {
+      void runRow(c.id, 'uninstall', () => api.uninstall(c.id, { cascade: true }), `${name} and ${c.names.join(', ')} uninstalled.`).then(() => {
+        setSelection((sel) => (sel && sel.kind === 'installed' && sel.id === c.id ? null : sel));
+      });
+    }
+  };
+
+  // ---- install review (plan) modal ------------------------------------------------
+
+  const openInstall = useCallback(
+    async (opts: { repo: string; ref?: string; title: string; iconUrl?: string; mode: 'install' | 'update'; updateId?: string }) => {
+      if (!api) return;
+      const seq = ++planSeq.current;
+      setInstallModal({ status: 'loading', optional: [], ...opts });
+      try {
+        const plan = await api.planInstall(opts.repo, opts.ref);
+        if (planSeq.current !== seq) return;
+        setInstallModal((cur) => (cur ? { ...cur, status: 'ready', plan, error: undefined, errorCode: null, optional: [] } : cur));
+      } catch (err) {
+        if (planSeq.current !== seq) return;
+        setInstallModal((cur) =>
+          cur ? { ...cur, status: 'ready', plan: undefined, error: moduleErrorText(err, 'Could not read the module.'), errorCode: parseModuleOpError(err).code } : cur
+        );
+      }
+    },
+    [api]
+  );
+
+  const runInstallPlan = async () => {
+    const st = installModal;
+    if (!api || !st?.plan || st.plan.blocked || st.status !== 'ready') return;
+    const options = { planId: st.plan.planId, withOptional: st.optional };
+    setInstallModal({ ...st, status: 'installing', error: undefined });
+    try {
+      const mod =
+        st.mode === 'update' && st.updateId
+          ? await api.update(st.updateId, options)
+          : await api.installFromGit(st.repo, st.ref, options);
+      setInstallModal(null);
+      onModuleUpdated(mod);
+      await onRefresh();
+      if (st.mode === 'install') {
+        setGitOpen(false);
+        setGitUrl('');
+        setGitRef('');
+      }
+      setSelection({ kind: 'installed', id: mod.id });
+      const notes = mod.installNotes?.length ? ` ${mod.installNotes.join(' ')}` : '';
+      const failedAddon = mod.installNotes?.some((n) => /was not installed/.test(n));
+      showNotice(!failedAddon, `${mod.manifest.name} ${st.mode === 'update' ? 'updated' : 'installed'}.${notes}`);
+    } catch (err) {
+      const parsed = parseModuleOpError(err);
+      setInstallModal((cur) =>
+        cur ? { ...cur, status: 'ready', error: moduleErrorText(err, 'Install failed.'), errorCode: parsed.code } : cur
+      );
+    }
+  };
+
+  const updateModule = async (m: InstalledModule) => {
+    if (!api || busy[m.id]) return;
+    setRowBusy(m.id, 'update');
+    setRowError(m.id, null);
+    try {
+      const mod = await api.update(m.id);
+      onModuleUpdated(mod);
+      showNotice(true, `${m.manifest.name} updated.`);
+      await onRefresh();
+    } catch (err) {
+      const parsed = parseModuleOpError<{ repo?: string; ref?: string }>(err);
+      if (parsed.code === 'NEEDS_PLAN' && (parsed.data?.repo || m.repo)) {
+        void openInstall({
+          repo: parsed.data?.repo || m.repo!,
+          ref: parsed.data?.ref ?? m.ref,
+          title: m.manifest.name,
+          iconUrl: m.iconUrl,
+          mode: 'update',
+          updateId: m.id,
+        });
+      } else {
+        setRowError(m.id, moduleErrorText(err, 'Could not update.'));
+      }
+    } finally {
+      setRowBusy(m.id, null);
+    }
+  };
   const reloadModule = (m: InstalledModule) =>
     runRow(m.id, 'reload', () => api!.reload(m.id), `${m.manifest.name} reloaded.`);
   const openFolder = (m: InstalledModule) => {
@@ -473,6 +557,13 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
   };
 
   const uninstall = (m: InstalledModule) => {
+    const deps = localDependents(m.id, modules);
+    if (deps.length) {
+      setRowError(m.id, null);
+      setConfirmUninstall(null);
+      setCascade({ id: m.id, action: 'uninstall', names: deps.map((d) => d.name) });
+      return;
+    }
     if (confirmUninstall !== m.id) {
       if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
       setConfirmUninstall(m.id);
@@ -486,49 +577,15 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
     });
   };
 
-  const installFromGit = async (url: string, ref?: string, key?: string): Promise<InstalledModule | null> => {
-    if (!api) return null;
-    const busyKey = key || `git:${url}`;
-    setRowBusy(busyKey, 'install');
-    setRowError(busyKey, null);
-    try {
-      const mod = await api.installFromGit(url, ref || undefined);
-      onModuleUpdated(mod);
-      await onRefresh();
-      showNotice(true, `${mod.manifest.name} installed.`);
-      return mod;
-    } catch (err) {
-      setRowError(busyKey, moduleErrorText(err, 'Install failed.'));
-      return null;
-    } finally {
-      setRowBusy(busyKey, null);
-    }
-  };
-
   const submitGit = async () => {
     const url = gitUrl.trim();
     if (!url || gitBusy) return;
-    if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(url)) {
+    if (!/^(https?:\/\/|git@|ssh:\/\/|file:\/\/)/i.test(url)) {
       setGitError('Enter a git clone URL, e.g. https://github.com/name/my-module.git');
       return;
     }
-    setGitBusy(true);
     setGitError(null);
-    try {
-      const mod = await api!.installFromGit(url, gitRef.trim() || undefined);
-      onModuleUpdated(mod);
-      await onRefresh();
-      setGitOpen(false);
-      setGitUrl('');
-      setGitRef('');
-      setView('installed');
-      setSelection({ kind: 'installed', id: mod.id });
-      showNotice(true, `${mod.manifest.name} installed.`);
-    } catch (err) {
-      setGitError(moduleErrorText(err, 'Install failed.'));
-    } finally {
-      setGitBusy(false);
-    }
+    void openInstall({ repo: url, ref: gitRef.trim() || undefined, title: prettyRepo(url).split('/').pop() || url, mode: 'install' });
   };
 
   const addLocal = async (kind: 'local' | 'create') => {
@@ -628,6 +685,45 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
     },
   });
 
+  /** Registry name for a module id (for "Requires Steam Core" hints of modules not installed). */
+  const registryNameFor = useCallback(
+    (id: string): string | undefined =>
+      modules.find((m) => m.id === id)?.manifest.name ||
+      registry?.modules.find((r) => r.id === id && registryValid(r))?.name,
+    [modules, registry]
+  );
+
+  const renderCascade = (m: InstalledModule) => {
+    if (cascade?.id !== m.id) return null;
+    const off = cascade.action === 'disable';
+    const them = cascade.names.length > 1 ? 'them' : 'it';
+    return (
+      <div className="modlib-cascade" role="alertdialog" aria-label="Dependent modules" onClick={(e) => e.stopPropagation()}>
+        <CircleAlert size={12} />
+        <span className="modlib-cascade-text">
+          <b>{m.manifest.name}</b> is required by <b>{cascade.names.join(', ')}</b> — {off ? `turn ${them} off` : `uninstall ${them}`} too?
+        </span>
+        <span className="modlib-cascade-btns">
+          <button type="button" className={`btn sm ${off ? 'primary' : 'danger'}`} onClick={confirmCascade}>
+            {off ? 'Turn all off' : 'Uninstall all'}
+          </button>
+          <button type="button" className="btn sm" onClick={() => setCascade(null)}>
+            Cancel
+          </button>
+        </span>
+      </div>
+    );
+  };
+
+  /** Short "Needs Steam Core (not installed)" for an installed module whose hard deps are unmet. */
+  const unmetHint = (m: InstalledModule): string | null => {
+    const bad = Object.entries(m.manifest.requires || {})
+      .map(([id, range]) => ({ id, range, st: requireStatus(modules.find((x) => x.id === id), range) }))
+      .filter((x) => x.st.status !== 'ok');
+    if (!bad.length) return null;
+    return `Needs ${bad.map((b) => `${registryNameFor(b.id) || b.id} (${b.st.label})`).join(', ')}`;
+  };
+
   const renderInstalledActions = (m: InstalledModule, inDetail: boolean) => {
     const rowBusy = busy[m.id];
     const armed = confirmUninstall === m.id;
@@ -703,6 +799,9 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
     );
   };
 
+  // The cascade prompt shows in the detail panel when that module is open there, else in its row.
+  const inDetailOnly = (m: InstalledModule) => selection?.kind === 'installed' && selection.id === m.id;
+
   const renderInstalledRow = (m: InstalledModule) => {
     const sel: Selection = { kind: 'installed', id: m.id };
     const isSel = selection?.kind === 'installed' && selection.id === m.id;
@@ -726,12 +825,18 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
             {m.manifest.author && <span className="modlib-author">{m.manifest.author}</span>}
             {m.manifest.description && <span className="modlib-desc">{m.manifest.description}</span>}
           </div>
+          {!inDetailOnly(m) && renderCascade(m)}
           {err && (
             <div className="modlib-row-error" role="alert">
               <CircleAlert size={11} /> {err}
             </div>
           )}
-          {!err && m.state === 'crashed' && m.error && (
+          {!err && unmetHint(m) && (
+            <div className="modlib-requires-hint is-unmet">
+              <Link2 size={10} /> {unmetHint(m)}
+            </div>
+          )}
+          {!err && !unmetHint(m) && m.state === 'crashed' && m.error && (
             <div className="modlib-row-error" title={m.error}>
               <CircleAlert size={11} /> {m.error.split('\n')[0]}
             </div>
@@ -776,13 +881,17 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
           className="btn sm primary"
           disabled={Boolean(rowBusy) || !api}
           title={`Install from ${prettyRepo(r.repo)}${r.ref ? ` (${r.ref})` : ''}`}
-          onClick={() => {
-            void installFromGit(r.repo, r.ref, key).then((mod) => {
-              if (mod) setSelection({ kind: 'installed', id: mod.id });
-            });
-          }}
+          onClick={() =>
+            void openInstall({
+              repo: r.repo,
+              ref: r.ref,
+              title: r.name,
+              iconUrl: isWebUrl(r.icon) ? r.icon : undefined,
+              mode: 'install',
+            })
+          }
         >
-          {rowBusy ? <Loader2 size={11} className="spin" /> : <Download size={11} />}
+          {rowBusy || (installModal && installModal.repo === r.repo) ? <Loader2 size={11} className="spin" /> : <Download size={11} />}
           {rowBusy ? 'Installing…' : 'Install'}
         </button>
       </div>
@@ -823,6 +932,14 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               </span>
             )}
           </div>
+          {valid && Object.keys(r.manifest?.requires || {}).length > 0 && (
+            <div className="modlib-requires-hint" title="Installed automatically with this module">
+              <Link2 size={10} /> Requires{' '}
+              {Object.keys(r.manifest!.requires!)
+                .map((id) => registryNameFor(id) || id)
+                .join(', ')}
+            </div>
+          )}
           {(r.tags?.length || 0) > 0 && (
             <div className="modlib-tags">
               {r.tags!.slice(0, 5).map((t) => (
@@ -876,6 +993,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
             </div>
           </div>
           {renderInstalledActions(m, true)}
+          {renderCascade(m)}
           {rowErrors[m.id] && (
             <div className="modlib-inline-error" role="alert">
               <CircleAlert size={12} /> {rowErrors[m.id]}
@@ -948,6 +1066,20 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
                   <dd>Runs in background (starts with Vice)</dd>
                 </>
               )}
+              {Object.keys(man.requires || {}).length > 0 && (
+                <>
+                  <dt>Requires</dt>
+                  <dd>
+                    <RequiresList requires={man.requires} installed={modules} nameFor={registryNameFor} />
+                  </dd>
+                </>
+              )}
+              {localDependents(m.id, modules).length > 0 && (
+                <>
+                  <dt>Required by</dt>
+                  <dd>{localDependents(m.id, modules).map((d) => `${d.name}${d.enabled ? '' : ' (off)'}`).join(', ')}</dd>
+                </>
+              )}
               {(man.uses?.length || 0) > 0 && (
                 <>
                   <dt>Works with</dt>
@@ -958,7 +1090,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               )}
               {man.engines?.vice && (
                 <>
-                  <dt>Requires</dt>
+                  <dt>Vice</dt>
                   <dd>Vice {man.engines.vice}</dd>
                 </>
               )}
@@ -1069,10 +1201,18 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               </div>
             </div>
           )}
-          {((r.manifest?.uses?.length || 0) > 0 || r.manifest?.backgroundStart) && (
+          {((r.manifest?.uses?.length || 0) > 0 || r.manifest?.backgroundStart || Object.keys(r.manifest?.requires || {}).length > 0) && (
             <div className="modlib-detail-section">
               <div className="modlib-detail-label">Details</div>
               <dl className="modlib-kv">
+                {Object.keys(r.manifest?.requires || {}).length > 0 && (
+                  <>
+                    <dt>Requires</dt>
+                    <dd>
+                      <RequiresList requires={r.manifest?.requires} installed={modules} nameFor={registryNameFor} planning={!inst} />
+                    </dd>
+                  </>
+                )}
                 {r.manifest?.backgroundStart && (
                   <>
                     <dt>Background</dt>
@@ -1301,7 +1441,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
           e.preventDefault();
           searchRef.current?.focus();
           searchRef.current?.select();
-        } else if (e.key === 'Escape' && hasDetail && !gitOpen) {
+        } else if (e.key === 'Escape' && hasDetail && !gitOpen && !installModal) {
           setSelection(null);
         }
       }}
@@ -1435,9 +1575,9 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
                 />
               </label>
               <div className="modlib-git-btns">
-                <button type="submit" className="btn sm primary" disabled={gitBusy || !gitUrl.trim()}>
+                <button type="submit" className="btn sm primary" disabled={gitBusy || !gitUrl.trim() || Boolean(installModal)}>
                   {gitBusy ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                  {gitBusy ? 'Installing…' : 'Install'}
+                  {gitBusy ? 'Installing…' : 'Review & install'}
                 </button>
                 <button type="button" className="btn sm" disabled={gitBusy} onClick={() => setGitOpen(false)}>
                   Cancel
@@ -1446,8 +1586,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
             </div>
             {gitBusy ? (
               <div className="modlib-row-progress">
-                <Loader2 size={11} className="spin" /> Cloning and installing dependencies — this can take a minute. Vice will
-                ask you to confirm the permissions.
+                <Loader2 size={11} className="spin" /> Cloning and installing dependencies — this can take a minute.
               </div>
             ) : gitError ? (
               <div className="modlib-inline-error" role="alert">
@@ -1602,6 +1741,31 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
           </aside>
         )}
       </div>
+
+      {installModal && (
+        <ModuleInstallModal
+          state={installModal}
+          onToggleOptional={(id) =>
+            setInstallModal((cur) =>
+              cur
+                ? {
+                    ...cur,
+                    optional: cur.optional.includes(id) ? cur.optional.filter((x) => x !== id) : [...cur.optional, id],
+                  }
+                : cur
+            )
+          }
+          onInstall={() => void runInstallPlan()}
+          onCancel={() => {
+            planSeq.current++;
+            setInstallModal(null);
+          }}
+          onRetry={() => {
+            const st = installModal;
+            void openInstall({ repo: st.repo, ref: st.ref, title: st.title, iconUrl: st.iconUrl, mode: st.mode, updateId: st.updateId });
+          }}
+        />
+      )}
 
       {dropZone && (
         <div className={`dock-zone-preview zone-${dropZone}`}>
