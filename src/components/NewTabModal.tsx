@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, FolderOpen, Plus, X, Zap } from 'lucide-react';
 import type { ClaudeProfile, ToolKind, WorkspaceFolder } from '../shared/types';
-import { AgyIcon, ClaudeIcon, ShellIcon } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon } from './ToolIcons';
 
 interface NewTabModalProps {
   folders: WorkspaceFolder[];
@@ -168,6 +168,20 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
 
             <button
               type="button"
+              className="newtab-card codex"
+              onClick={() => launch('codex')}
+            >
+              <div className="newtab-card-icon codex">
+                <CodexIcon size={18} className="tool-svg-codex" />
+              </div>
+              <div className="newtab-card-body">
+                <div className="newtab-card-title">Codex CLI</div>
+                <div className="newtab-card-sub">OpenAI Codex native CLI session</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
               className="newtab-card dual"
               onClick={launchDual}
             >
@@ -183,6 +197,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
             <button
               type="button"
               className="newtab-card shell"
+              style={{ gridColumn: '1 / -1' }}
               onClick={() => launch('shell')}
             >
               <div className="newtab-card-icon shell">

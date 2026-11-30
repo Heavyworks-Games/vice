@@ -56,7 +56,7 @@ interface CommandPaletteProps {
   onFocusSession: (sessionId: string) => void;
   onResumeHistory: (item: HistoryItem) => void;
   onSelectProfile: (profileId: string) => void;
-  onLaunchNew: (tool: 'claude' | 'agy' | 'shell', cwd: string, profileId?: string) => void;
+  onLaunchNew: (tool: 'claude' | 'agy' | 'codex' | 'shell', cwd: string, profileId?: string) => void;
   onLaunchDual: (cwd: string) => void;
   onLaunchPreset?: (preset: WorkspacePreset) => void;
   onSaveCurrentAsPreset?: (name: string) => void;
@@ -199,6 +199,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           sublabel: selectedFolder,
           icon: <ToolLogo tool="agy" size={14} />,
           run: () => onLaunchNew('agy', selectedFolder),
+        },
+        {
+          id: 'new-codex',
+          group: 'Quick Launch',
+          label: 'New OpenAI Codex CLI Session',
+          sublabel: selectedFolder,
+          icon: <ToolLogo tool="codex" size={14} />,
+          run: () => onLaunchNew('codex', selectedFolder),
         },
         {
           id: 'new-dual',
@@ -411,7 +419,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: (
           <History
             size={14}
-            color={h.tool === 'claude' ? 'var(--accent-claude)' : 'var(--accent-agy)'}
+            color={
+              h.tool === 'claude'
+                ? 'var(--accent-claude)'
+                : h.tool === 'agy'
+                  ? 'var(--accent-agy)'
+                  : 'var(--accent-codex)'
+            }
           />
         ),
         run: () => onResumeHistory(h),

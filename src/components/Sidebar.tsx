@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Columns2,
-  Copy,
   FileSearch,
   Folder,
   FolderOpen,
@@ -18,8 +17,10 @@ import {
   Pin,
   PinOff,
   RefreshCw,
+  RotateCcw,
   Search,
   SlidersHorizontal,
+  Trash2,
   X,
   Zap,
 } from 'lucide-react';
@@ -30,9 +31,10 @@ import type {
   HistoryItem,
   TerminalSession,
   ToolKind,
+  TrashedChatEntry,
   WorkspaceFolder,
 } from '../shared/types';
-import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
 
 interface SidebarProps {
   width: number;
@@ -45,6 +47,8 @@ interface SidebarProps {
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
   chatAliases: Record<string, string>;
+  pinnedChats: string[];
+  trashedChats: TrashedChatEntry[];
   isScanning: boolean;
   onSelectFolder: (folderPath: string | null) => void;
   onAddFolder: () => void;
@@ -66,11 +70,16 @@ interface SidebarProps {
     opts?: { fork?: boolean; inNewPane?: boolean; profileId?: string }
   ) => void;
   onSetChatAlias: (item: HistoryItem, alias: string) => void;
+  onTogglePinChat: (item: HistoryItem) => void;
+  onTrashChat: (item: HistoryItem) => void;
+  onRestoreChat: (entry: TrashedChatEntry) => void;
+  onPermanentDeleteChat: (entry: TrashedChatEntry) => void;
+  onEmptyTrash: () => void;
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
 }
 
-type SidebarView = 'history' | 'sessions' | 'folders';
+type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
 
 function parseShellArgs(input: string): string[] {
   const args: string[] = [];
@@ -116,6 +125,14 @@ function formatRelativeTime(ts: number, now: number): string {
   return `${months}mo`;
 }
 
+function formatDaysLeft(expiresAt: number, now: number): string {
+  const diffMs = expiresAt - now;
+  if (diffMs <= 0) return 'expiring';
+  const days = Math.ceil(diffMs / 86_400_000);
+  if (days <= 1) return '<1d left';
+  return `${days}d left`;
+}
+
 function formatParentPath(fullPath: string): string {
   if (!fullPath) return '';
   const parts = fullPath.replace(/[\\/]+$/, '').split(/[\\/]/);
@@ -134,6 +151,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   profiles,
   activeProfile,
   chatAliases,
+  pinnedChats,
+  trashedChats,
   isScanning,
   onSelectFolder,
   onAddFolder,
@@ -145,6 +164,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLaunchDual,
   onResumeHistory,
   onSetChatAlias,
+  onTogglePinChat,
+  onTrashChat,
+  onRestoreChat,
+  onPermanentDeleteChat,
+  onEmptyTrash,
   onFocusSession,
   onTerminateSession,
 }) => {
@@ -157,7 +181,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
 
-  const [toolFilter, setToolFilter] = useState<'all' | 'claude' | 'agy'>('all');
+  // 2-click inline confirmations for permanent deletion
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+
+  const [toolFilter, setToolFilter] = useState<'all' | 'claude' | 'agy' | 'codex'>('all');
   const [showAllFoldersHistory, setShowAllFoldersHistory] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [claudeMenuOpen, setClaudeMenuOpen] = useState(false);
@@ -173,6 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [claudePermMode, setClaudePermMode] = useState('');
   const [claudeEffort, setClaudeEffort] = useState('');
   const [agyMode, setAgyMode] = useState('');
+  const [codexMode, setCodexMode] = useState('');
   const [customArgs, setCustomArgs] = useState('');
 
   useEffect(() => {
@@ -239,6 +268,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     setHistoryAcctMenu({ item, x, y });
   };
 
+  const pinnedChatSet = useMemo(() => new Set(pinnedChats), [pinnedChats]);
+
   const filteredFolders = useMemo(() => {
     const q = folderQuery.trim().toLowerCase();
     if (!q) return folders;
@@ -267,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const filteredHistory = useMemo(() => {
     const q = historyQuery.trim().toLowerCase();
-    return historyItems.filter((item) => {
+    const list = historyItems.filter((item) => {
       if (!showingAllFolders && selectedFolder) {
         if (item.cwd.toLowerCase() !== selectedFolder.toLowerCase()) return false;
       }
@@ -279,7 +310,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }
       return true;
     });
-  }, [historyItems, chatAliases, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
+
+    // Pinned chats always stay cleanly at the top, preserving recency order inside each group
+    return list.sort((a, b) => {
+      const aPin = pinnedChatSet.has(`${a.tool}:${a.id}`);
+      const bPin = pinnedChatSet.has(`${b.tool}:${b.id}`);
+      if (aPin !== bPin) return aPin ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    });
+  }, [historyItems, chatAliases, pinnedChatSet, selectedFolder, showingAllFolders, toolFilter, historyQuery]);
 
   const startRenameChat = (item: HistoryItem) => {
     const key = `${item.tool}:${item.id}`;
@@ -289,7 +328,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const commitRenameChat = (item: HistoryItem) => {
     const clean = renameDraft.trim();
-    // If user types the exact original title or clears it, clear the custom alias
     onSetChatAlias(item, clean === item.title ? '' : clean);
     setRenamingKey(null);
   };
@@ -302,11 +340,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const totalCounts = useMemo(() => {
     let claude = 0;
     let agy = 0;
+    let codex = 0;
     for (const item of historyItems) {
       if (item.tool === 'claude') claude++;
-      else agy++;
+      else if (item.tool === 'agy') agy++;
+      else codex++;
     }
-    return { claude, agy };
+    return { claude, agy, codex };
   }, [historyItems]);
 
   const buildExtraArgs = (tool: ToolKind): string[] => {
@@ -316,6 +356,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (claudeEffort) args.push('--effort', claudeEffort);
     } else if (tool === 'agy') {
       if (agyMode) args.push('--mode', agyMode);
+    } else if (tool === 'codex') {
+      if (codexMode === 'full-auto') args.push('--full-auto');
+      else if (codexMode) args.push('--ask-for-approval', codexMode);
     }
     if (customArgs.trim()) {
       args.push(...parseShellArgs(customArgs.trim()));
@@ -474,6 +517,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           <button
+            className="launch-btn"
+            title="Start OpenAI Codex CLI session"
+            onClick={() =>
+              onLaunchNew({
+                tool: 'codex',
+                cwd: launchCwd,
+                extraArgs: buildExtraArgs('codex'),
+              })
+            }
+          >
+            <CodexIcon size={12} className="tool-svg-codex" />
+            <span>Codex</span>
+          </button>
+
+          <button
             className="launch-btn icon-compact"
             title="Launch Claude + AGY Side-by-Side"
             onClick={() => onLaunchDual(launchCwd)}
@@ -521,11 +579,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </select>
             </div>
             <div className="flag-row">
+              <span>Codex Approval</span>
+              <select value={codexMode} onChange={(e) => setCodexMode(e.target.value)}>
+                <option value="">Default</option>
+                <option value="full-auto">full-auto</option>
+                <option value="on-request">on-request</option>
+                <option value="untrusted">untrusted</option>
+                <option value="never">never</option>
+              </select>
+            </div>
+            <div className="flag-row">
               <span>Extra Args</span>
               <input
                 value={customArgs}
                 onChange={(e) => setCustomArgs(e.target.value)}
-                placeholder="--model opus"
+                placeholder="--model ..."
                 style={{ width: 120 }}
               />
             </div>
@@ -533,7 +601,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Ultra-Clean 2-Tab Terminal Switcher (History | Active) — Folders opens via workspace header */}
+      {/* Ultra-Clean Terminal Switcher: Chats | Active | Trash */}
       <div className="sidebar-mode-tabs">
         <button
           className={`sidebar-mode-tab ${activeView === 'history' ? 'active' : ''}`}
@@ -553,9 +621,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {sessions.length}
           </span>
         </button>
+        <button
+          className={`sidebar-mode-tab ${activeView === 'trash' ? 'active' : ''}`}
+          onClick={() => {
+            setConfirmDeleteKey(null);
+            setConfirmEmptyTrash(false);
+            setActiveView('trash');
+          }}
+          title="Deleted chats (kept 14 days before permanent disk deletion)"
+        >
+          <Trash2 size={12} />
+          <span>Trash</span>
+          {trashedChats.length > 0 && (
+            <span className="sidebar-mode-count">{trashedChats.length}</span>
+          )}
+        </button>
       </div>
 
-      {/* VIEW: Chat History + Full-Text Search */}
+      {/* VIEW: Chat History + Pin + Rename + Full-Text Search + Soft Delete */}
       {activeView === 'history' && (
         <div className="sidebar-panel-body">
           <div className="sidebar-toolbar">
@@ -617,6 +700,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 AGY
               </button>
+              <button
+                className={`seg-pill ${toolFilter === 'codex' ? 'active' : ''}`}
+                onClick={() => setToolFilter('codex')}
+              >
+                Codex
+              </button>
             </div>
 
             {selectedFolder && (
@@ -643,7 +732,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   const alias = getAlias(item);
                   return (
                     <div
-                      key={`ft-${item.tool}-${item.profileId || 'agy'}-${item.id}`}
+                      key={`ft-${item.tool}-${item.profileId || 'default'}-${item.id}`}
                       className="hist-row"
                       onClick={() => onResumeHistory(item)}
                       title={`${alias ? `${alias}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
@@ -692,11 +781,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               filteredHistory.slice(0, 150).map((item) => {
                 const chatKey = `${item.tool}:${item.id}`;
                 const alias = getAlias(item);
+                const isPinned = pinnedChatSet.has(chatKey);
                 const isRenaming = renamingKey === chatKey;
                 return (
                   <div
-                    key={`${item.tool}-${item.profileId || 'agy'}-${item.id}`}
-                    className="hist-row"
+                    key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
+                    className={`hist-row ${isPinned ? 'pinned' : ''}`}
                     onClick={() => {
                       if (!isRenaming) onResumeHistory(item);
                     }}
@@ -713,6 +803,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <div className="hist-row-top">
                       <ToolLogo tool={item.tool} size={12} />
+                      {isPinned && (
+                        <Pin size={10} color="var(--accent-primary)" style={{ flexShrink: 0 }} />
+                      )}
                       {isRenaming ? (
                         <input
                           className="hist-rename-input"
@@ -776,6 +869,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                       <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
                         <button
+                          className={`mini-action-btn ${isPinned ? 'active' : ''}`}
+                          title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+                          onClick={() => onTogglePinChat(item)}
+                        >
+                          {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
+                        </button>
+                        <button
                           className="mini-action-btn"
                           title={alias ? 'Edit / Clear custom alias' : 'Rename / Set alias'}
                           onClick={() => startRenameChat(item)}
@@ -811,11 +911,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           </button>
                         )}
                         <button
-                          className="mini-action-btn"
-                          title="Copy Session ID"
-                          onClick={() => navigator.clipboard.writeText(item.id).catch(() => {})}
+                          className="mini-action-btn danger"
+                          title="Move to Trash (auto-deletes after 14 days)"
+                          onClick={() => onTrashChat(item)}
                         >
-                          <Copy size={11} />
+                          <Trash2 size={11} />
                         </button>
                       </div>
                     </div>
@@ -869,6 +969,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="folder-row-name">Any</div>
                   <div className="folder-row-meta">
                     All folders · {totalCounts.claude} Claude · {totalCounts.agy} AGY
+                    {totalCounts.codex > 0 ? ` · ${totalCounts.codex} Codex` : ''}
                   </div>
                 </div>
               </div>
@@ -882,6 +983,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               const counts: string[] = [];
               if (folder.claudeCount > 0) counts.push(`${folder.claudeCount}C`);
               if (folder.agyCount > 0) counts.push(`${folder.agyCount}A`);
+              if ((folder.codexCount || 0) > 0) counts.push(`${folder.codexCount}X`);
 
               return (
                 <div
@@ -992,6 +1094,120 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       End
                     </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW: Trash (14-Day Soft Delete Queue -> Restore or Delete Forever) */}
+      {activeView === 'trash' && (
+        <div className="sidebar-panel-body">
+          <div className="sidebar-section-bar">
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+              Auto-deletes after 14 days
+            </span>
+            {trashedChats.length > 0 && (
+              confirmEmptyTrash ? (
+                <div style={{ display: 'inline-flex', gap: 4 }}>
+                  <button
+                    className="mini-action-btn danger active"
+                    onClick={() => {
+                      setConfirmEmptyTrash(false);
+                      onEmptyTrash();
+                    }}
+                  >
+                    Confirm?
+                  </button>
+                  <button
+                    className="mini-action-btn"
+                    onClick={() => setConfirmEmptyTrash(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="mini-action-btn danger"
+                  onClick={() => setConfirmEmptyTrash(true)}
+                  title="Permanently delete all trashed chats from disk"
+                >
+                  Empty
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="scroll-list flat-list">
+            {trashedChats.length === 0 ? (
+              <div className="sidebar-empty-state">
+                <Trash2 size={18} color="var(--text-muted)" />
+                <div>Trash is empty.</div>
+                <div style={{ fontSize: 11 }}>
+                  Deleted chats wait here for 14 days before permanent removal from disk.
+                </div>
+              </div>
+            ) : (
+              trashedChats.map((entry) => {
+                const isConfirming = confirmDeleteKey === entry.key;
+                return (
+                  <div
+                    key={entry.key}
+                    className="hist-row trash-row"
+                    title={`${entry.title}\n${entry.cwd}\nExpires: ${new Date(entry.expiresAt).toLocaleDateString()}`}
+                  >
+                    <div className="hist-row-top">
+                      <ToolLogo tool={entry.tool} size={12} />
+                      <span className="hist-row-title">{entry.title}</span>
+                      <span className="trash-expiry-pill">
+                        {formatDaysLeft(entry.expiresAt, nowTick)}
+                      </span>
+                    </div>
+                    <div className="hist-row-bottom">
+                      <div className="hist-row-meta">
+                        {entry.cwd && <span className="meta-folder">{entry.cwd.split('\\').pop()}</span>}
+                        {entry.profileName && profiles.length > 1 && (
+                          <span className="inline-dot-meta">
+                            <span
+                              className="color-dot"
+                              style={{ background: entry.profileColor || '#d49a6a' }}
+                            />
+                            {entry.profileName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="trash-row-actions">
+                        <button
+                          className="mini-action-btn"
+                          title="Restore back to Chats"
+                          onClick={() => onRestoreChat(entry)}
+                        >
+                          <RotateCcw size={11} /> Restore
+                        </button>
+                        {isConfirming ? (
+                          <button
+                            className="mini-action-btn danger active"
+                            title="Click again to permanently delete local files from disk"
+                            onClick={() => {
+                              setConfirmDeleteKey(null);
+                              onPermanentDeleteChat(entry);
+                            }}
+                          >
+                            Delete?
+                          </button>
+                        ) : (
+                          <button
+                            className="mini-action-btn danger"
+                            title="Delete permanently from disk right now"
+                            onClick={() => setConfirmDeleteKey(entry.key)}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 );
               })

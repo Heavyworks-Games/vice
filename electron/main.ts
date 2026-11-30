@@ -20,7 +20,12 @@ import {
   Tray,
 } from 'electron';
 import { SettingsStore } from './services/settingsStore';
-import { scanAllHistory, searchHistoryFullText } from './services/historyScanner';
+import {
+  permanentlyDeleteHistoryItem,
+  purgeExpiredTrashedChats,
+  scanAllHistory,
+  searchHistoryFullText,
+} from './services/historyScanner';
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
 import { buildSessionFeed } from './services/sessionFeed';
@@ -539,7 +544,16 @@ function registerIpc(): void {
     }
   });
   ipcMain.handle('git:status', (_e, cwd: string, force?: boolean) => getGitStatus(cwd, Boolean(force)));
-  ipcMain.handle('history:scan', () => scanAllHistory(settingsStore.get()));
+  ipcMain.handle('history:scan', () => {
+    purgeExpiredTrashedChats(settingsStore);
+    return scanAllHistory(settingsStore.get());
+  });
+  ipcMain.handle(
+    'history:deletePermanent',
+    (_e, target: { id: string; tool: 'claude' | 'agy' | 'codex'; profileId?: string }) =>
+      permanentlyDeleteHistoryItem(settingsStore.get(), target)
+  );
+  ipcMain.handle('history:purgeTrash', () => purgeExpiredTrashedChats(settingsStore));
   ipcMain.handle('tools:check', () => ptyManager.checkTools());
   ipcMain.handle('transcript:save', async (_e, defaultFilename: string, content: string) => {
     const safeName = (defaultFilename || 'terminal-log.txt').replace(/[<>:"/\\|?*]+/g, '_');

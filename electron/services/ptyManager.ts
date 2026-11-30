@@ -151,6 +151,7 @@ export class PtyManager extends EventEmitter {
     const settings = this.settingsStore.get();
     const claudePath = whereFirst(settings.claudeCommand || 'claude');
     const agyPath = whereFirst(settings.agyCommand || 'agy');
+    const codexPath = whereFirst(settings.codexCommand || 'codex');
     const shellPath =
       whereFirst(settings.shellPath || 'powershell.exe') ||
       whereFirst('pwsh.exe') ||
@@ -184,9 +185,24 @@ export class PtyManager extends EventEmitter {
       }
     }
 
+    let codexVersion: string | undefined;
+    if (codexPath) {
+      try {
+        const resolved = resolveWindowsCommand(settings.codexCommand || 'codex', ['--version']);
+        codexVersion = execFileSync(resolved.file, resolved.args, {
+          encoding: 'utf8',
+          timeout: 4000,
+          windowsHide: true,
+        }).trim();
+      } catch {
+        // optional
+      }
+    }
+
     return {
       claude: { found: Boolean(claudePath), path: claudePath, version: claudeVersion },
       agy: { found: Boolean(agyPath), path: agyPath, version: agyVersion },
+      codex: { found: Boolean(codexPath), path: codexPath, version: codexVersion },
       shell: { found: Boolean(shellPath), path: shellPath },
     };
   }
@@ -286,6 +302,21 @@ export class PtyManager extends EventEmitter {
       };
     }
 
+    if (req.tool === 'codex') {
+      const args: string[] = [];
+      if (req.resumeId) {
+        args.push('resume', req.resumeId);
+      } else if (req.continueLatest) {
+        args.push('resume', '--last');
+      }
+      args.push(...userArgs);
+
+      return {
+        spawn: resolveWindowsCommand(settings.codexCommand || 'codex', args),
+        env,
+      };
+    }
+
     // Plain shell (PowerShell / pwsh / cmd)
     const shellCmd = settings.shellPath || 'powershell.exe';
     const resolvedShell = whereFirst(shellCmd) || 'powershell.exe';
@@ -374,6 +405,7 @@ export class PtyManager extends EventEmitter {
     const folder = path.basename(cwd) || cwd;
     if (tool === 'claude') return resumeId ? `Claude · ${folder}` : `Claude · ${folder}`;
     if (tool === 'agy') return resumeId ? `AGY · ${folder}` : `AGY · ${folder}`;
+    if (tool === 'codex') return `Codex · ${folder}`;
     return `Shell · ${folder}`;
   }
 

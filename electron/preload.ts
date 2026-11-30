@@ -99,9 +99,12 @@ const api: TermDeskAPI = {
   listProjectDir: (dirPath, rootPath) => ipcRenderer.invoke('files:listDir', dirPath, rootPath),
   searchProjectFiles: (rootPath, query) => ipcRenderer.invoke('files:search', rootPath, query),
 
-  // Full-Text History Search
+  // Full-Text History Search & Trash / Permanent Deletion
   searchHistoryFullText: (query, folderFilter) =>
     ipcRenderer.invoke('history:searchFullText', query, folderFilter ?? null),
+  permanentlyDeleteHistoryItem: (target) =>
+    ipcRenderer.invoke('history:deletePermanent', target),
+  purgeExpiredTrash: () => ipcRenderer.invoke('history:purgeTrash'),
 
   // Webhook Test
   testWebhook: (url) => ipcRenderer.invoke('notify:testWebhook', url),

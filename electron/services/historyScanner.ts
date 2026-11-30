@@ -10,7 +10,7 @@ import type {
   HistoryScanResult,
   WorkspaceFolder,
 } from '../../src/shared/types';
-import { normalizeWinPath } from './settingsStore';
+import { normalizeWinPath, type SettingsStore } from './settingsStore';
 
 function cleanPromptText(raw: string): string {
   let text = raw
@@ -519,6 +519,187 @@ function scanAgyHistory(errors: string[]): HistoryItem[] {
   return Array.from(map.values()).filter((item) => item.updatedAt > 0 || item.title);
 }
 
+function getCodexHome(): string {
+  if (process.env.CODEX_HOME && fs.existsSync(process.env.CODEX_HOME)) {
+    return normalizeWinPath(process.env.CODEX_HOME);
+  }
+  return normalizeWinPath(path.join(os.homedir(), '.codex'));
+}
+
+function collectJsonlFilesRecursive(rootDir: string, maxDepth = 4, depth = 0): string[] {
+  const results: string[] = [];
+  if (depth > maxDepth || !fs.existsSync(rootDir)) return results;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return results;
+  }
+  for (const entry of entries) {
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectJsonlFilesRecursive(full, maxDepth, depth + 1));
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+function parseCodexSessionFile(
+  filePath: string,
+  historyFallbackMap: Map<string, { text: string; ts: number }>
+): HistoryItem | null {
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size === 0) return null;
+
+    const lines = readHeadAndTail(filePath, 64 * 1024, 24 * 1024);
+    let sessionId = '';
+    let cwd = '';
+    let gitBranch = '';
+    let model = '';
+    let firstUserPrompt = '';
+    let lastUserPrompt = '';
+    let messageCount = 0;
+    let latestTs = stat.mtimeMs;
+
+    for (const line of lines) {
+      if (!line.startsWith('{')) continue;
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      const ts = parseTimestamp(obj.timestamp);
+      if (ts > latestTs) latestTs = ts;
+
+      const payload = (obj.payload && typeof obj.payload === 'object'
+        ? obj.payload
+        : {}) as Record<string, unknown>;
+
+      if (obj.type === 'session_meta') {
+        if (!sessionId && typeof payload.id === 'string') sessionId = payload.id.trim();
+        if (!cwd && typeof payload.cwd === 'string') cwd = normalizeWinPath(payload.cwd);
+        const gitObj = payload.git as Record<string, unknown> | undefined;
+        if (!gitBranch && gitObj && typeof gitObj.branch === 'string') {
+          gitBranch = gitObj.branch.trim();
+        }
+        if (!model && typeof payload.model === 'string') model = payload.model;
+      } else if (obj.type === 'turn_context') {
+        if (!cwd && typeof payload.cwd === 'string') cwd = normalizeWinPath(payload.cwd);
+        if (!model && typeof payload.model === 'string') model = payload.model;
+      } else if (obj.type === 'event_msg' && payload.type === 'user_message') {
+        messageCount++;
+        const cleaned = cleanPromptText(String(payload.message || ''));
+        if (cleaned) {
+          if (!firstUserPrompt) firstUserPrompt = cleaned;
+          lastUserPrompt = cleaned;
+        }
+      } else if (obj.type === 'response_item' && payload.type === 'message') {
+        const role = String(payload.role || '');
+        if (role === 'user' || role === 'assistant') {
+          messageCount++;
+          if (role === 'user') {
+            const contentArr = Array.isArray(payload.content) ? payload.content : [];
+            const texts = contentArr
+              .map((c: unknown) => {
+                if (typeof c === 'string') return c;
+                if (c && typeof c === 'object') {
+                  const rec = c as Record<string, unknown>;
+                  if (typeof rec.text === 'string') return rec.text;
+                }
+                return '';
+              })
+              .filter(Boolean)
+              .join(' ');
+            const cleaned = cleanPromptText(texts);
+            if (
+              cleaned &&
+              !cleaned.startsWith('# AGENTS.md') &&
+              !cleaned.startsWith('<environment_context') &&
+              !cleaned.startsWith('You are ')
+            ) {
+              if (!firstUserPrompt) firstUserPrompt = cleaned;
+              lastUserPrompt = cleaned;
+            }
+          }
+        }
+      }
+    }
+
+    if (!sessionId) {
+      // Fallback: extract trailing UUID from rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
+      const base = path.basename(filePath, '.jsonl');
+      const uuidMatch = base.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+      sessionId = uuidMatch ? uuidMatch[1] : base;
+    }
+
+    const fb = historyFallbackMap.get(sessionId);
+    const title = firstUserPrompt || fb?.text || '';
+    if (!title && messageCount === 0) return null;
+
+    return {
+      id: sessionId,
+      tool: 'codex',
+      cwd,
+      title: title || `Codex ${sessionId.slice(0, 8)}`,
+      preview: lastUserPrompt && lastUserPrompt !== title ? lastUserPrompt : undefined,
+      updatedAt: Math.max(latestTs, fb?.ts || 0),
+      messageCount,
+      gitBranch: gitBranch || undefined,
+      model: model || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function scanCodexHistory(errors: string[]): HistoryItem[] {
+  const codexHome = getCodexHome();
+  if (!fs.existsSync(codexHome)) return [];
+
+  const historyFallbackMap = new Map<string, { text: string; ts: number }>();
+  const histFile = path.join(codexHome, 'history.jsonl');
+  if (fs.existsSync(histFile)) {
+    try {
+      const lines = readHeadAndTail(histFile, 256 * 1024, 256 * 1024);
+      for (const line of lines) {
+        if (!line.startsWith('{')) continue;
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>;
+          const sid = String(obj.session_id || obj.sessionId || '').trim();
+          const text = cleanPromptText(String(obj.text || obj.prompt || ''));
+          const ts = parseTimestamp(obj.ts || obj.timestamp);
+          if (sid && text && !historyFallbackMap.has(sid)) {
+            historyFallbackMap.set(sid, { text, ts });
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const results: HistoryItem[] = [];
+  const sessionsDir = path.join(codexHome, 'sessions');
+  try {
+    const files = collectJsonlFilesRecursive(sessionsDir, 4);
+    for (const file of files) {
+      const parsed = parseCodexSessionFile(file, historyFallbackMap);
+      if (parsed) results.push(parsed);
+    }
+  } catch (err) {
+    errors.push(`Codex history: ${(err as Error).message}`);
+  }
+
+  return results;
+}
+
 export function scanAllHistory(settings: AppSettings): HistoryScanResult {
   const errors: string[] = [];
   const allItems: HistoryItem[] = [];
@@ -537,8 +718,25 @@ export function scanAllHistory(settings: AppSettings): HistoryScanResult {
   const agyItems = scanAgyHistory(errors);
   allItems.push(...agyItems);
 
+  // 3) Scan OpenAI Codex CLI history (~/.codex/sessions)
+  const codexItems = scanCodexHistory(errors);
+  allItems.push(...codexItems);
+
+  // Exclude soft-deleted (Trashed) chats from active history & folder counts
+  const trashedKeys = new Set<string>();
+  for (const t of settings.trashedChats || []) {
+    trashedKeys.add(t.key);
+    trashedKeys.add(`${t.tool}:${t.id}`);
+  }
+  const activeItems = allItems.filter((it) => {
+    if (trashedKeys.size === 0) return true;
+    const k1 = `${it.tool}:${it.id}`;
+    const k2 = `${it.tool}:${it.profileId || 'default'}:${it.id}`;
+    return !trashedKeys.has(k1) && !trashedKeys.has(k2);
+  });
+
   // Sort all history items newest first
-  allItems.sort((a, b) => b.updatedAt - a.updatedAt);
+  activeItems.sort((a, b) => b.updatedAt - a.updatedAt);
 
   // Build unified folder index (pinned + discovered from history)
   const folderMap = new Map<string, WorkspaceFolder>();
@@ -561,6 +759,7 @@ export function scanAllHistory(settings: AppSettings): HistoryScanResult {
       lastActivityAt: 0,
       claudeCount: 0,
       agyCount: 0,
+      codexCount: 0,
     };
     folderMap.set(key, created);
     return created;
@@ -570,12 +769,13 @@ export function scanAllHistory(settings: AppSettings): HistoryScanResult {
     ensureFolder(pinnedPath, true, false);
   }
 
-  for (const item of allItems) {
+  for (const item of activeItems) {
     if (!item.cwd) continue;
     const folder = ensureFolder(item.cwd, false, true);
     if (!folder) continue;
     if (item.tool === 'claude') folder.claudeCount++;
-    else folder.agyCount++;
+    else if (item.tool === 'agy') folder.agyCount++;
+    else folder.codexCount = (folder.codexCount || 0) + 1;
     if (item.updatedAt > folder.lastActivityAt) {
       folder.lastActivityAt = item.updatedAt;
     }
@@ -587,12 +787,13 @@ export function scanAllHistory(settings: AppSettings): HistoryScanResult {
   });
 
   return {
-    items: allItems,
+    items: activeItems,
     folders,
     scannedAt: Date.now(),
     diagnostics: {
       claudeCount,
       agyCount: agyItems.length,
+      codexCount: codexItems.length,
       errors,
     },
   };
@@ -726,4 +927,221 @@ export function searchHistoryFullText(
   }
 
   return hits;
+}
+
+function isSafeSessionId(id: string): boolean {
+  return Boolean(id) && id.length >= 4 && !id.includes('..') && !/[\\/]/.test(id);
+}
+
+function removeLineMatchingId(filePath: string, id: string): boolean {
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.includes(id)) return false;
+    const lines = raw.split(/\r?\n/);
+    const filtered = lines.filter((l) => !l.includes(id));
+    if (filtered.length !== lines.length) {
+      fs.writeFileSync(filePath, filtered.join('\n'), 'utf8');
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function deleteAgySqliteRow(dbPath: string, id: string): boolean {
+  if (!fs.existsSync(dbPath)) return false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const sqlite = require('node:sqlite') as {
+      DatabaseSync: new (file: string) => {
+        prepare: (sql: string) => { run: (...args: unknown[]) => void };
+        close: () => void;
+      };
+    };
+    const db = new sqlite.DatabaseSync(dbPath);
+    try {
+      db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id);
+      return true;
+    } finally {
+      db.close();
+    }
+  } catch {
+    // fallback to system node
+  }
+  try {
+    const helper = `
+      const { DatabaseSync } = require('node:sqlite');
+      const db = new DatabaseSync(process.argv[1]);
+      try {
+        db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(process.argv[2]);
+      } finally {
+        db.close();
+      }
+    `;
+    execFileSync('node', ['-e', helper, dbPath, id], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Permanently deletes a Claude, AGY, or Codex chat session's local files from disk.
+ */
+export function permanentlyDeleteHistoryItem(
+  settings: AppSettings,
+  target: { id: string; tool: 'claude' | 'agy' | 'codex'; profileId?: string }
+): { ok: boolean; deletedFiles: number; error?: string } {
+  const { id, tool, profileId } = target;
+  if (!isSafeSessionId(id)) {
+    return { ok: false, deletedFiles: 0, error: 'Invalid session ID.' };
+  }
+
+  let deletedFiles = 0;
+
+  try {
+    if (tool === 'claude') {
+      const profiles = profileId
+        ? settings.profiles.filter((p) => p.id === profileId)
+        : settings.profiles;
+      const targets = profiles.length > 0 ? profiles : settings.profiles;
+
+      for (const prof of targets) {
+        const projRoot = path.join(prof.configDir, 'projects');
+        if (!fs.existsSync(projRoot)) continue;
+        let dirs: fs.Dirent[];
+        try {
+          dirs = fs.readdirSync(projRoot, { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const d of dirs) {
+          if (!d.isDirectory()) continue;
+          const dirPath = path.join(projRoot, d.name);
+          const jsonl = path.join(dirPath, `${id}.jsonl`);
+          if (fs.existsSync(jsonl)) {
+            fs.rmSync(jsonl, { force: true });
+            deletedFiles++;
+          }
+          const subDir = path.join(dirPath, id);
+          if (fs.existsSync(subDir) && fs.statSync(subDir).isDirectory()) {
+            fs.rmSync(subDir, { recursive: true, force: true });
+            deletedFiles++;
+          }
+          // Clean sessions-index.json if present
+          const idxFile = path.join(dirPath, 'sessions-index.json');
+          if (fs.existsSync(idxFile)) {
+            try {
+              const raw = fs.readFileSync(idxFile, 'utf8');
+              if (raw.includes(id)) {
+                const parsed = JSON.parse(raw) as { entries?: Array<{ sessionId?: string }> };
+                if (Array.isArray(parsed.entries)) {
+                  const next = parsed.entries.filter((e) => e.sessionId !== id);
+                  if (next.length !== parsed.entries.length) {
+                    parsed.entries = next;
+                    fs.writeFileSync(idxFile, JSON.stringify(parsed, null, 2), 'utf8');
+                  }
+                }
+              }
+            } catch {
+              // ignore malformed index
+            }
+          }
+        }
+      }
+      return { ok: true, deletedFiles };
+    }
+
+    if (tool === 'agy') {
+      const roots = [
+        path.join(os.homedir(), '.gemini', 'antigravity-cli'),
+        path.join(os.homedir(), '.gemini', 'antigravity'),
+      ];
+      for (const root of roots) {
+        if (!fs.existsSync(root)) continue;
+        const brainDir = path.join(root, 'brain', id);
+        if (fs.existsSync(brainDir)) {
+          fs.rmSync(brainDir, { recursive: true, force: true });
+          deletedFiles++;
+        }
+        for (const sub of ['conversations', 'annotations']) {
+          const folder = path.join(root, sub);
+          if (!fs.existsSync(folder)) continue;
+          try {
+            for (const f of fs.readdirSync(folder)) {
+              if (f === id || f.startsWith(`${id}.`)) {
+                fs.rmSync(path.join(folder, f), { recursive: true, force: true });
+                deletedFiles++;
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (deleteAgySqliteRow(path.join(root, 'conversation_summaries.db'), id)) {
+          deletedFiles++;
+        }
+        if (removeLineMatchingId(path.join(root, 'history.jsonl'), id)) {
+          deletedFiles++;
+        }
+      }
+      return { ok: true, deletedFiles };
+    }
+
+    if (tool === 'codex') {
+      const codexHome = getCodexHome();
+      const sessionsDir = path.join(codexHome, 'sessions');
+      for (const file of collectJsonlFilesRecursive(sessionsDir, 4)) {
+        if (path.basename(file).includes(id)) {
+          fs.rmSync(file, { force: true });
+          deletedFiles++;
+        }
+      }
+      if (removeLineMatchingId(path.join(codexHome, 'history.jsonl'), id)) {
+        deletedFiles++;
+      }
+      return { ok: true, deletedFiles };
+    }
+
+    return { ok: false, deletedFiles: 0, error: 'Unknown tool.' };
+  } catch (err) {
+    return { ok: false, deletedFiles, error: (err as Error).message };
+  }
+}
+
+/**
+ * Automatically purges trashed chats whose 14-day retention window has expired.
+ */
+export function purgeExpiredTrashedChats(settingsStore: SettingsStore): { purged: number } {
+  const settings = settingsStore.get();
+  const list = settings.trashedChats || [];
+  if (list.length === 0) return { purged: 0 };
+
+  const now = Date.now();
+  const expired = list.filter((t) => now >= t.expiresAt);
+  if (expired.length === 0) return { purged: 0 };
+
+  const kept = list.filter((t) => now < t.expiresAt);
+  const nextAliases = { ...(settings.chatAliases || {}) };
+
+  for (const item of expired) {
+    permanentlyDeleteHistoryItem(settings, {
+      id: item.id,
+      tool: item.tool,
+      profileId: item.profileId,
+    });
+    delete nextAliases[`${item.tool}:${item.id}`];
+  }
+
+  settingsStore.update({
+    trashedChats: kept,
+    chatAliases: nextAliases,
+  });
+
+  return { purged: expired.length };
 }

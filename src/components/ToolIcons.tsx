@@ -49,6 +49,33 @@ export const AgyIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   </svg>
 );
 
+/** Minimal OpenAI Codex hexagon-knot glyph */
+export const CodexIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-label="Codex"
+  >
+    <path
+      d="M12 2.6L19.9 7.15V16.25L12 20.8L4.1 16.25V7.15L12 2.6Z"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M9.4 9.2L6.8 11.8L9.4 14.4M14.6 9.2L17.2 11.8L14.6 14.4M12.9 8.6L11.1 15"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
 /** Minimal Shell prompt glyph */
 export const ShellIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg
@@ -87,7 +114,9 @@ export const ToolLogo: React.FC<{ tool: ToolKind; size?: number; colored?: boole
       ? 'var(--accent-claude)'
       : tool === 'agy'
         ? 'var(--accent-agy)'
-        : 'var(--accent-shell)';
+        : tool === 'codex'
+          ? 'var(--accent-codex)'
+          : 'var(--accent-shell)';
 
   return (
     <span
@@ -103,6 +132,8 @@ export const ToolLogo: React.FC<{ tool: ToolKind; size?: number; colored?: boole
         <ClaudeIcon size={size} />
       ) : tool === 'agy' ? (
         <AgyIcon size={size} />
+      ) : tool === 'codex' ? (
+        <CodexIcon size={size} />
       ) : (
         <ShellIcon size={size} />
       )}

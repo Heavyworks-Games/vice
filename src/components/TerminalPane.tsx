@@ -40,7 +40,7 @@ import type {
 import type { DockDropZone } from '../shared/dockTree';
 import { isPathPreviewableByName } from '../shared/filePreview';
 import { getTerminalTheme } from '../shared/themes';
-import { AgyIcon, ClaudeIcon, ToolLogo } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon, ToolLogo } from './ToolIcons';
 
 interface TerminalPaneProps {
   session: TerminalSession;
@@ -1185,6 +1185,21 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 <AgyIcon size={13} className="tool-svg-agy" />
                 <span>Hand off to AGY</span>
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Split</span>
+            </button>
+          )}
+          {session.tool !== 'codex' && (
+            <button
+              className="dropdown-item"
+              onClick={() => {
+                setHandoffOpen(false);
+                onHandoff(session, 'codex');
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <CodexIcon size={13} className="tool-svg-codex" />
+                <span>Hand off to Codex</span>
               </span>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Split</span>
             </button>

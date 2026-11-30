@@ -41,7 +41,7 @@ import {
   subscribeRemoteClientState,
   type RemoteClientState,
 } from '../remote/webTransport';
-import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
 import { PreviewFileIcon, PreviewPane } from './PreviewPane';
 import { MobileChatView } from './MobileChatView';
 import { ViceLogo } from './ViceLogo';
@@ -626,6 +626,9 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
                 <button className="launch-btn mono-agy" onClick={() => handleLaunchNew('agy')}>
                   <AgyIcon size={13} className="tool-svg-agy" /> AGY
                 </button>
+                <button className="launch-btn" onClick={() => handleLaunchNew('codex')}>
+                  <CodexIcon size={13} className="tool-svg-codex" /> Codex
+                </button>
                 <button className="launch-btn" onClick={() => handleLaunchNew('shell')}>
                   <ShellIcon size={13} className="tool-svg-shell" /> Shell
                 </button>
@@ -736,6 +739,9 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
                 </button>
                 <button className="launch-btn mono-agy" onClick={() => handleLaunchNew('agy')}>
                   <AgyIcon size={13} className="tool-svg-agy" /> AGY
+                </button>
+                <button className="launch-btn" onClick={() => handleLaunchNew('codex')}>
+                  <CodexIcon size={13} className="tool-svg-codex" /> Codex
                 </button>
                 <button className="launch-btn" onClick={() => handleLaunchNew('shell')}>
                   <ShellIcon size={13} className="tool-svg-shell" /> Shell

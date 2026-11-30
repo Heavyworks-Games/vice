@@ -107,9 +107,12 @@ function createDefaultSettings(): AppSettings {
     webhookOnDone: true,
     workspacePresets: [],
     chatAliases: {},
+    pinnedChats: [],
+    trashedChats: [],
     shellPath: process.env.PWSH_PATH || 'powershell.exe',
     claudeCommand: 'claude',
     agyCommand: 'agy',
+    codexCommand: 'codex',
     remoteAccess: createDefaultRemoteSettings(),
   };
 }
@@ -229,6 +232,8 @@ export class SettingsStore {
           parsed.chatAliases && typeof parsed.chatAliases === 'object'
             ? parsed.chatAliases
             : {},
+        pinnedChats: Array.isArray(parsed.pinnedChats) ? parsed.pinnedChats : [],
+        trashedChats: Array.isArray(parsed.trashedChats) ? parsed.trashedChats : [],
         remoteAccess: {
           ...createDefaultRemoteSettings(),
           ...(parsed.remoteAccess || {}),

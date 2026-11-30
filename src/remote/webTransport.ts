@@ -300,6 +300,9 @@ export function installRemoteBrowserTransport(): void {
 
     searchHistoryFullText: (query, folderFilter) =>
       callRpc('searchHistoryFullText', query, folderFilter ?? null),
+    permanentlyDeleteHistoryItem: () =>
+      Promise.resolve({ ok: false, deletedFiles: 0, error: 'PC only' }),
+    purgeExpiredTrash: () => Promise.resolve({ purged: 0 }),
 
     testWebhook: () => Promise.resolve({ ok: false, error: 'PC only' }),
 

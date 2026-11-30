@@ -49,6 +49,7 @@ import type {
   TerminalThemeId,
   ToolAvailability,
   ToolKind,
+  TrashedChatEntry,
   UpdateCheckResult,
   WorkspaceFolder,
   WorkspacePreset,
@@ -79,7 +80,7 @@ import { RemoteAccessModal } from './components/RemoteAccessModal';
 import { CommandPalette } from './components/CommandPalette';
 import { NewTabModal } from './components/NewTabModal';
 import { ViceLogo } from './components/ViceLogo';
-import { AgyIcon, ClaudeIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
 import { getTerminalTheme, TERMINAL_THEMES } from './shared/themes';
 import { isRemoteBrowserMode } from './remote/webTransport';
 
@@ -1203,6 +1204,111 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  const handleTogglePinChat = useCallback((item: HistoryItem) => {
+    const key = `${item.tool}:${item.id}`;
+    const prevPinned = settingsRef.current?.pinnedChats || [];
+    const nextPinned = prevPinned.includes(key)
+      ? prevPinned.filter((k) => k !== key)
+      : [key, ...prevPinned];
+    setSettings((prev) => (prev ? { ...prev, pinnedChats: nextPinned } : prev));
+    window.termdesk
+      .updateSettings({ pinnedChats: nextPinned })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  // Soft-delete chat -> moves into Trash for 14 days before permanent disk removal
+  const handleTrashChat = useCallback((item: HistoryItem) => {
+    const key = `${item.tool}:${item.profileId || 'default'}:${item.id}`;
+    const aliasKey = `${item.tool}:${item.id}`;
+    const now = Date.now();
+    const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+    const displayTitle = settingsRef.current?.chatAliases?.[aliasKey] || item.title;
+
+    const entry: TrashedChatEntry = {
+      key,
+      id: item.id,
+      tool: item.tool,
+      profileId: item.profileId,
+      profileName: item.profileName,
+      profileColor: item.profileColor,
+      title: displayTitle,
+      cwd: item.cwd,
+      trashedAt: now,
+      expiresAt: now + FOURTEEN_DAYS_MS,
+    };
+
+    const prevTrashed = settingsRef.current?.trashedChats || [];
+    const nextTrashed = [entry, ...prevTrashed.filter((t) => t.key !== key)];
+    const prevPinned = settingsRef.current?.pinnedChats || [];
+    const nextPinned = prevPinned.filter((k) => k !== aliasKey);
+
+    setHistoryItems((prev) =>
+      prev.filter(
+        (h) => !(h.tool === item.tool && h.id === item.id && (h.profileId || 'default') === (item.profileId || 'default'))
+      )
+    );
+    setSettings((prev) =>
+      prev ? { ...prev, trashedChats: nextTrashed, pinnedChats: nextPinned } : prev
+    );
+    window.termdesk
+      .updateSettings({ trashedChats: nextTrashed, pinnedChats: nextPinned })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  const handleRestoreChat = useCallback(
+    async (entry: TrashedChatEntry) => {
+      const prevTrashed = settingsRef.current?.trashedChats || [];
+      const nextTrashed = prevTrashed.filter((t) => t.key !== entry.key);
+      setSettings((prev) => (prev ? { ...prev, trashedChats: nextTrashed } : prev));
+      const updated = await window.termdesk.updateSettings({ trashedChats: nextTrashed });
+      setSettings(updated);
+      await refreshHistory();
+    },
+    [refreshHistory]
+  );
+
+  const handlePermanentDeleteChat = useCallback(async (entry: TrashedChatEntry) => {
+    await window.termdesk.permanentlyDeleteHistoryItem({
+      id: entry.id,
+      tool: entry.tool,
+      profileId: entry.profileId,
+    });
+    const prevTrashed = settingsRef.current?.trashedChats || [];
+    const nextTrashed = prevTrashed.filter((t) => t.key !== entry.key);
+    const nextAliases = { ...(settingsRef.current?.chatAliases || {}) };
+    delete nextAliases[`${entry.tool}:${entry.id}`];
+    setSettings((prev) =>
+      prev ? { ...prev, trashedChats: nextTrashed, chatAliases: nextAliases } : prev
+    );
+    window.termdesk
+      .updateSettings({ trashedChats: nextTrashed, chatAliases: nextAliases })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
+  const handleEmptyTrash = useCallback(async () => {
+    const items = settingsRef.current?.trashedChats || [];
+    if (items.length === 0) return;
+    const nextAliases = { ...(settingsRef.current?.chatAliases || {}) };
+    for (const entry of items) {
+      await window.termdesk
+        .permanentlyDeleteHistoryItem({
+          id: entry.id,
+          tool: entry.tool,
+          profileId: entry.profileId,
+        })
+        .catch(() => {});
+      delete nextAliases[`${entry.tool}:${entry.id}`];
+    }
+    setSettings((prev) => (prev ? { ...prev, trashedChats: [], chatAliases: nextAliases } : prev));
+    window.termdesk
+      .updateSettings({ trashedChats: [], chatAliases: nextAliases })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
   const handleRestartSession = useCallback(async (sessionId: string) => {
     const restarted = await window.termdesk.restartSession(sessionId);
     if (!restarted) return;
@@ -1621,6 +1727,19 @@ export default function App() {
                 Start AGY
               </button>
               <button
+                className="launch-btn"
+                onClick={() =>
+                  handleLaunchNew({
+                    tool: 'codex',
+                    cwd: selectedFolder || '',
+                    targetLeafId: leaf.id,
+                  })
+                }
+              >
+                <CodexIcon size={13} className="tool-svg-codex" />
+                Codex
+              </button>
+              <button
                 className="launch-btn mono-dual"
                 onClick={() => handleLaunchDual(selectedFolder || '')}
               >
@@ -1774,6 +1893,17 @@ export default function App() {
                 >
                   <span className="ctx-item-left">
                     <AgyIcon size={13} className="tool-svg-agy" /> New AGY
+                  </span>
+                </button>
+                <button
+                  className="dropdown-item"
+                  onClick={() => {
+                    setBrandMenuOpen(false);
+                    handleLaunchNew({ tool: 'codex', cwd: selectedFolder || '' });
+                  }}
+                >
+                  <span className="ctx-item-left">
+                    <CodexIcon size={13} className="tool-svg-codex" /> New Codex
                   </span>
                 </button>
                 <button
@@ -2202,6 +2332,8 @@ export default function App() {
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}
               chatAliases={settings?.chatAliases || {}}
+              pinnedChats={settings?.pinnedChats || []}
+              trashedChats={settings?.trashedChats || []}
               isScanning={isScanning}
               onSelectFolder={setSelectedFolder}
               onAddFolder={handleAddFolder}
@@ -2213,6 +2345,11 @@ export default function App() {
               onLaunchDual={handleLaunchDual}
               onResumeHistory={handleResumeHistory}
               onSetChatAlias={handleSetChatAlias}
+              onTogglePinChat={handleTogglePinChat}
+              onTrashChat={handleTrashChat}
+              onRestoreChat={handleRestoreChat}
+              onPermanentDeleteChat={handlePermanentDeleteChat}
+              onEmptyTrash={handleEmptyTrash}
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
             />

@@ -2,7 +2,7 @@ import type { PreviewFileKind } from './filePreview';
 
 export type { PreviewFileKind };
 
-export type ToolKind = 'claude' | 'agy' | 'shell';
+export type ToolKind = 'claude' | 'agy' | 'codex' | 'shell';
 
 export type SessionStatus = 'starting' | 'running' | 'idle' | 'waiting' | 'exited';
 
@@ -53,6 +53,7 @@ export interface WorkspaceFolder {
   lastActivityAt: number;
   claudeCount: number;
   agyCount: number;
+  codexCount?: number;
 }
 
 export interface GitFolderStatus {
@@ -68,7 +69,7 @@ export interface GitFolderStatus {
 
 export interface HistoryItem {
   id: string;
-  tool: 'claude' | 'agy';
+  tool: 'claude' | 'agy' | 'codex';
   cwd: string;
   title: string;
   preview?: string;
@@ -272,6 +273,19 @@ export interface RemoteAccessStatus {
   logs: string[];
 }
 
+export interface TrashedChatEntry {
+  key: string;
+  id: string;
+  tool: 'claude' | 'agy' | 'codex';
+  profileId?: string;
+  profileName?: string;
+  profileColor?: string;
+  title: string;
+  cwd: string;
+  trashedAt: number;
+  expiresAt: number;
+}
+
 export interface AppSettings {
   pinnedFolders: string[];
   profiles: ClaudeProfile[];
@@ -293,9 +307,12 @@ export interface AppSettings {
   webhookOnDone: boolean;
   workspacePresets: WorkspacePreset[];
   chatAliases?: Record<string, string>;
+  pinnedChats?: string[];
+  trashedChats?: TrashedChatEntry[];
   shellPath: string;
   claudeCommand: string;
   agyCommand: string;
+  codexCommand?: string;
   savedWorkspace?: SavedWorkspaceState;
   remoteAccess?: RemoteAccessSettings;
 }
@@ -307,6 +324,7 @@ export interface HistoryScanResult {
   diagnostics: {
     claudeCount: number;
     agyCount: number;
+    codexCount?: number;
     errors: string[];
   };
 }
@@ -314,6 +332,7 @@ export interface HistoryScanResult {
 export interface ToolAvailability {
   claude: { found: boolean; path?: string; version?: string };
   agy: { found: boolean; path?: string; version?: string };
+  codex?: { found: boolean; path?: string; version?: string };
   shell: { found: boolean; path: string };
 }
 
@@ -497,8 +516,14 @@ export interface TermDeskAPI {
   listProjectDir: (dirPath: string, rootPath?: string) => Promise<ProjectFileEntry[]>;
   searchProjectFiles: (rootPath: string, query: string) => Promise<ProjectFileEntry[]>;
 
-  // Global Full-Text History Search
+  // Global Full-Text History Search & Chat Deletion
   searchHistoryFullText: (query: string, folderFilter?: string | null) => Promise<FullTextSearchHit[]>;
+  permanentlyDeleteHistoryItem: (target: {
+    id: string;
+    tool: 'claude' | 'agy' | 'codex';
+    profileId?: string;
+  }) => Promise<{ ok: boolean; deletedFiles: number; error?: string }>;
+  purgeExpiredTrash: () => Promise<{ purged: number }>;
 
   // Webhook Notifications Test
   testWebhook: (url: string) => Promise<{ ok: boolean; error?: string }>;

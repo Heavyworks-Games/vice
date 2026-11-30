@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { GitChangedFile, GitDiffSummary, GitDiffTab, ToolKind } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
-import { AgyIcon, ClaudeIcon } from './ToolIcons';
+import { AgyIcon, ClaudeIcon, CodexIcon } from './ToolIcons';
 
 interface GitDiffPaneProps {
   tab: GitDiffTab;
@@ -189,7 +189,7 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
     }
   };
 
-  const handleSendForReview = (tool: 'claude' | 'agy') => {
+  const handleSendForReview = (tool: 'claude' | 'agy' | 'codex') => {
     const targetList = selectedFile
       ? selectedFile.path
       : (summary?.files || [])
@@ -371,6 +371,13 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
             onClick={() => handleSendForReview('agy')}
           >
             <AgyIcon size={12} className="tool-svg-agy" /> Review
+          </button>
+          <button
+            className="mini-action-btn"
+            title="Ask Codex to review this diff"
+            onClick={() => handleSendForReview('codex')}
+          >
+            <CodexIcon size={12} className="tool-svg-codex" /> Review
           </button>
           <button className="mini-action-btn" title="Refresh diff" onClick={() => loadSummary()}>
             <RotateCw size={12} />

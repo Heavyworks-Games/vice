@@ -81,6 +81,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [claudeCommand, setClaudeCommand] = useState(settings.claudeCommand);
   const [agyCommand, setAgyCommand] = useState(settings.agyCommand);
+  const [codexCommand, setCodexCommand] = useState(settings.codexCommand || 'codex');
   const [shellPath, setShellPath] = useState(settings.shellPath);
   const [autoRestoreWorkspace, setAutoRestoreWorkspace] = useState(
     Boolean(settings.autoRestoreWorkspace)
@@ -137,6 +138,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       smoothCursor,
       claudeCommand: claudeCommand.trim() || 'claude',
       agyCommand: agyCommand.trim() || 'agy',
+      codexCommand: codexCommand.trim() || 'codex',
       shellPath: shellPath.trim() || 'powershell.exe',
       notifyOnWaiting,
       notifyOnDone,
@@ -467,7 +469,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onChange={(e) => setAgyCommand(e.target.value)}
                       />
                     </div>
-                    <div className="field" style={{ gridColumn: '1 / -1' }}>
+                    <div className="field">
+                      <label>Codex Command</label>
+                      <input
+                        type="text"
+                        value={codexCommand}
+                        onChange={(e) => setCodexCommand(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
                       <label>Default Shell</label>
                       <input
                         type="text"
@@ -624,6 +634,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <option value="all">All</option>
                       <option value="claude">Claude</option>
                       <option value="agy">AGY</option>
+                      <option value="codex">Codex</option>
                       <option value="shell">Shell</option>
                     </select>
                   </div>
@@ -686,6 +697,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {tools.codex && (
+                      <div className="diag-row">
+                        {tools.codex.found ? (
+                          <CheckCircle2 size={14} color="var(--accent-shell)" />
+                        ) : (
+                          <XCircle size={14} color="var(--accent-danger)" />
+                        )}
+                        <div>
+                          <div className="diag-name">OpenAI Codex CLI</div>
+                          <div className="diag-path">
+                            {tools.codex.found
+                              ? `${tools.codex.version || 'Found'} · ${tools.codex.path}`
+                              : 'Not found in PATH (install: npm i -g @openai/codex)'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="diag-row">
                       <CheckCircle2 size={14} color="var(--accent-shell)" />

@@ -26,6 +26,7 @@
   --accent-primary-soft: rgba(94, 129, 244, 0.14);
   --accent-claude: #d99b66;
   --accent-agy: #7aa2f7;
+  --accent-codex: #2ec49c;
   --accent-shell: #5eb886;
   --accent-danger: #e06c75;
   --btn-primary-text: #ffffff;
@@ -484,6 +485,9 @@ button {
 }
 .tool-svg-agy {
   color: var(--accent-agy);
+}
+.tool-svg-codex {
+  color: var(--accent-codex);
 }
 .tool-svg-shell {
   color: var(--accent-shell);
@@ -949,6 +953,38 @@ button {
 }
 .hist-row:hover {
   background: var(--bg-hover);
+}
+
+.hist-row.pinned {
+  background: color-mix(in srgb, var(--accent-primary) 5%, transparent);
+}
+.hist-row.pinned:hover {
+  background: var(--bg-hover);
+}
+.trash-row {
+  cursor: default;
+}
+.trash-expiry-pill {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+.trash-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.mini-action-btn.danger.active {
+  background: rgba(224, 108, 117, 0.2);
+  border-color: rgba(224, 108, 117, 0.45);
+  color: var(--accent-danger);
+  font-weight: 600;
 }
 
 .hist-row-top {
