@@ -43,6 +43,7 @@ import type {
   GitFolderStatus,
   HistoryItem,
   PreviewTab,
+  PromptSnippet,
   RemoteAccessStatus,
   SavedWorkspaceState,
   TerminalSession,
@@ -61,6 +62,7 @@ import {
   createEmptyDock,
   dockSessionAt,
   findLeafById,
+  findLeafBySession,
   placeSessionInDock,
   undockLeaf,
   undockSession,
@@ -116,6 +118,8 @@ function formatCompactTokens(n: number): string {
   if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
   return String(n);
 }
+
+const EMPTY_SNIPPETS: PromptSnippet[] = [];
 
 function formatResetCountdown(resetsAt?: number): string {
   if (!resetsAt) return '';
@@ -239,6 +243,10 @@ export default function App() {
   const focusedLeafIdRef = useRef(activeLeaf?.id || '');
   const focusedSessionIdRef = useRef(focusedSessionId);
   const settingsRef = useRef(settings);
+  const zoomedLeafIdRef = useRef(zoomedLeafId);
+  // Session ids the user (or the idle reaper) terminated. Late pty status events for these ids
+  // must never resurrect them as "exited" ghost tabs.
+  const terminatedIdsRef = useRef<Set<string>>(new Set());
 
   sessionsRef.current = sessions;
   openTabSessionsRef.current = openTabSessions;
@@ -249,6 +257,18 @@ export default function App() {
   focusedLeafIdRef.current = activeLeaf?.id || '';
   focusedSessionIdRef.current = focusedSessionId;
   settingsRef.current = settings;
+  zoomedLeafIdRef.current = zoomedLeafId;
+
+  const pushToast = useCallback((title: string, body: string, ttlMs = 4200) => {
+    const toastId = `app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [
+      ...prev.slice(-2),
+      { id: toastId, sessionId: '', kind: 'waiting', title, body },
+    ]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== toastId));
+    }, ttlMs);
+  }, []);
 
   const refreshSettings = useCallback(async () => {
     const fresh = await window.termdesk.getSettings();
@@ -378,27 +398,32 @@ export default function App() {
         createdList.push(created);
       }
       setSessions(createdList);
-      // Restore side-by-side if 2+ sessions were docked, else single
+      // paneIndices[i] = index into saved.sessions (== createdList) of the i-th docked pane
+      // (null for non-terminal panes like previews). Dock exactly those sessions, in pane order.
+      const dockIdx: number[] = [];
+      for (const idx of saved.paneIndices || [0]) {
+        if (
+          typeof idx === 'number' &&
+          idx >= 0 &&
+          idx < createdList.length &&
+          !dockIdx.includes(idx)
+        ) {
+          dockIdx.push(idx);
+        }
+      }
+      if (dockIdx.length === 0 && createdList.length > 0) dockIdx.push(0);
+
       let tree: DockNode = createEmptyDock();
-      const first = createdList[0];
       let focusId = tree.id;
-      if (first) {
-        const res = placeSessionInDock(tree, first.id);
+      dockIdx.forEach((idx, i) => {
+        const res = placeSessionInDock(
+          tree,
+          createdList[idx].id,
+          i === 0 ? undefined : { focusedLeafId: focusId, inNewPane: true }
+        );
         tree = res.tree;
         focusId = res.focusedLeafId;
-      }
-      const restoreVisibleCount = Math.min(
-        createdList.length,
-        saved.paneIndices ? saved.paneIndices.filter((i) => i !== null).length : 1
-      );
-      for (let i = 1; i < restoreVisibleCount; i++) {
-        const res = placeSessionInDock(tree, createdList[i].id, {
-          focusedLeafId: focusId,
-          inNewPane: true,
-        });
-        tree = res.tree;
-        focusId = res.focusedLeafId;
-      }
+      });
       setDockTree(tree);
       setFocusedLeafId(focusId);
       setZoomedLeafId(null);
@@ -492,11 +517,17 @@ export default function App() {
   // Subscribe to live PTY & Remote Access events
   useEffect(() => {
     const unsubStatus = window.termdesk.onSessionStatus((updated) => {
+      // Late events from a killed pty must not resurrect the session as an "exited" ghost.
+      if (terminatedIdsRef.current.has(updated.id)) return;
       setSessions((prev) => {
         const exists = prev.some((s) => s.id === updated.id);
-        return exists
-          ? prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s))
-          : [...prev, updated];
+        if (exists) {
+          return prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s));
+        }
+        // Unknown id: only adopt live sessions (e.g. created from the Remote/mobile client or
+        // whose status arrived before createSession resolved). Never adopt an exited one.
+        if (updated.status === 'exited') return prev;
+        return [...prev, updated];
       });
     });
 
@@ -506,6 +537,8 @@ export default function App() {
 
     const unsubExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
       const exited = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!exited && !terminatedIdsRef.current.has(sessionId)) return;
+      // Only ever mark known sessions as exited (prev.map never adds unknown ids)
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sessionId ? { ...s, status: 'exited', exitCode } : s
@@ -663,13 +696,14 @@ export default function App() {
       });
       setDockTree(res.tree);
       setFocusedLeafId(res.focusedLeafId);
+      const curZoom = zoomedLeafIdRef.current;
       if (opts?.inNewPane) {
         setZoomedLeafId(null);
-      } else if (zoomedLeafId && zoomedLeafId !== res.focusedLeafId) {
+      } else if (curZoom && curZoom !== res.focusedLeafId) {
         setZoomedLeafId(res.focusedLeafId);
       }
     },
-    [zoomedLeafId]
+    []
   );
 
   const handleApplyTheme = useCallback((themeId: TerminalThemeId) => {
@@ -762,81 +796,116 @@ export default function App() {
   );
 
   // Tier 2: Actually terminate / kill the PTY process & remove from open sessions list
-  const handleTerminateSession = useCallback(async (sessionId: string) => {
-    await window.termdesk.killSession(sessionId);
-    const remaining = sessionsRef.current.filter((s) => s.id !== sessionId);
-    const nextHidden = new Set(hiddenTabIdsRef.current);
-    nextHidden.delete(sessionId);
-    setHiddenTabIds(nextHidden);
-
-    let nextTree = undockSession(dockTreeRef.current, sessionId);
-
-    const nextLeaves = collectLeaves(nextTree);
-    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
-      const nextVisibleTab = remaining.find((s) => !nextHidden.has(s.id));
-      const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
-      if (fallbackId) {
-        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+  // All state transitions are functional so several concurrent terminations (Clean Idle, idle
+  // reaper) can never resurrect each other's sessions from a stale ref snapshot.
+  // Never throws: failures surface as a toast.
+  const handleTerminateSession = useCallback(
+    async (sessionId: string) => {
+      const killed = terminatedIdsRef.current;
+      const alreadyPending = killed.has(sessionId);
+      killed.add(sessionId);
+      try {
+        await window.termdesk.killSession(sessionId);
+      } catch (err) {
+        if (!alreadyPending) killed.delete(sessionId);
+        pushToast(
+          'Could not terminate session',
+          err instanceof Error ? err.message : String(err || 'Unknown error')
+        );
+        return;
       }
-    }
 
-    setSessions(remaining);
-    setDockTree(nextTree);
-    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-    setZoomedLeafId(null);
-  }, []);
+      const wasZoomedPane =
+        zoomedLeafIdRef.current !== null &&
+        findLeafById(dockTreeRef.current, zoomedLeafIdRef.current)?.sessionId === sessionId;
 
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setHiddenTabIds((prev) => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+      setDockTree((prevTree) => {
+        if (!findLeafBySession(prevTree, sessionId)) return prevTree;
+        let nextTree = undockSession(prevTree, sessionId);
+        const nextLeaves = collectLeaves(nextTree);
+        if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
+          const hidden = hiddenTabIdsRef.current;
+          const nextVisibleTab = sessionsRef.current.find(
+            (s) => s.id !== sessionId && !killed.has(s.id) && !hidden.has(s.id)
+          );
+          const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
+          if (fallbackId) {
+            nextTree = placeSessionInDock(nextTree, fallbackId).tree;
+          }
+        }
+        return nextTree;
+      });
+      // If the focused leaf disappeared, activeLeaf falls back to the first remaining leaf.
+      if (wasZoomedPane) setZoomedLeafId(null);
+    },
+    [pushToast]
+  );
+
+  // 1-click "Clean Idle" (explicit user action): terminate every idle/exited session.
   const handleTerminateIdleSessions = useCallback(async () => {
     const idleTargets = sessionsRef.current.filter(
       (s) => s.status === 'idle' || s.status === 'exited'
     );
-    for (const s of idleTargets) {
-      await handleTerminateSession(s.id);
-    }
+    await Promise.all(idleTargets.map((s) => handleTerminateSession(s.id)));
   }, [handleTerminateSession]);
 
-  // Automatic RAM guard: terminate hidden/background sessions that have been idle for > 5 minutes
-  // (their full transcript is already safely persisted on disk in ~/.claude / AGY / Codex history)
+  // Optional RAM guard (Settings → opt-in, default off): terminate sessions the user CLOSED to the
+  // background (hidden tabs) once they have been idle for N minutes. Open tabs are never reaped.
+  // (Their transcript is already safely persisted on disk in ~/.claude / AGY / Codex history.)
+  const autoReapEnabled = Boolean(settings?.autoReapIdleSessions);
+  const idleReapMinutes = Math.max(1, Math.min(1440, Number(settings?.idleReapMinutes) || 5));
   useEffect(() => {
-    const IDLE_BG_REAP_MS = 5 * 60 * 1000;
+    if (!autoReapEnabled) return;
+    const reapMs = idleReapMinutes * 60 * 1000;
     const timer = window.setInterval(() => {
-      const visibleNow = new Set(collectVisibleSessionIds(dockTreeRef.current));
       const now = Date.now();
+      const hidden = hiddenTabIdsRef.current;
+      const visibleNow = new Set(collectVisibleSessionIds(dockTreeRef.current));
       for (const s of sessionsRef.current) {
-        const isBackground = !visibleNow.has(s.id) || hiddenTabIdsRef.current.has(s.id);
+        const isClosedByUser = hidden.has(s.id) && !visibleNow.has(s.id);
         const isIdle = s.status === 'idle' || s.status === 'exited';
-        if (isBackground && isIdle && now - s.lastActivityAt >= IDLE_BG_REAP_MS) {
-          handleTerminateSession(s.id).catch(() => {});
+        if (
+          isClosedByUser &&
+          isIdle &&
+          !terminatedIdsRef.current.has(s.id) &&
+          now - s.lastActivityAt >= reapMs
+        ) {
+          void handleTerminateSession(s.id);
         }
       }
-    }, 60_000);
+    }, Math.min(60_000, Math.max(15_000, reapMs / 4)));
     return () => window.clearInterval(timer);
-  }, [handleTerminateSession]);
+  }, [autoReapEnabled, idleReapMinutes, handleTerminateSession]);
 
   // Open a local file (image, video, audio, PDF, markdown, code, text) inside a Vice dockable Preview Tab
   const handleOpenFileInTab = useCallback(
     async (rawPath: string, baseCwd?: string) => {
-      const inspected = await window.termdesk.inspectLocalFile(rawPath, baseCwd);
+      let inspected: Awaited<ReturnType<typeof window.termdesk.inspectLocalFile>>;
+      try {
+        inspected = await window.termdesk.inspectLocalFile(rawPath, baseCwd);
+      } catch (err) {
+        // Main may reject paths outside the allowed roots
+        pushToast('Could not open file', err instanceof Error ? err.message : rawPath);
+        return;
+      }
       if (!inspected.ok) {
-        const toastId = `preview-err-${Date.now()}`;
-        setToasts((prev) => [
-          ...prev.slice(-2),
-          {
-            id: toastId,
-            sessionId: '',
-            kind: 'waiting',
-            title: 'Could not open file',
-            body: inspected.error || rawPath,
-          },
-        ]);
-        setTimeout(() => {
-          setToasts((prev) => prev.filter((t) => t.id !== toastId));
-        }, 4200);
+        pushToast('Could not open file', inspected.error || rawPath);
         return;
       }
 
       if (inspected.kind === 'folder' || inspected.kind === 'unsupported') {
-        await window.termdesk.openLocalPath(inspected.path, false);
+        try {
+          await window.termdesk.openLocalPath(inspected.path, false);
+        } catch (err) {
+          pushToast('Could not open path', err instanceof Error ? err.message : inspected.path);
+        }
         return;
       }
 
@@ -886,7 +955,7 @@ export default function App() {
         showSessionInDock(newTab.id, { inNewPane: hasVisibleContent });
       }
     },
-    [showSessionInDock]
+    [showSessionInDock, pushToast]
   );
 
   const handleClosePreviewTab = useCallback((tabId: string) => {
@@ -977,6 +1046,7 @@ export default function App() {
     ) => {
       setPendingRestore(null);
       const created = await window.termdesk.createSession(req);
+      terminatedIdsRef.current.delete(created.id);
       setSessions((prev) =>
         prev.some((s) => s.id === created.id)
           ? prev.map((s) => (s.id === created.id ? { ...s, ...created } : s))
@@ -1337,11 +1407,24 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const handleRestartSession = useCallback(async (sessionId: string) => {
-    const restarted = await window.termdesk.restartSession(sessionId);
-    if (!restarted) return;
-    setSessions((prev) => prev.map((s) => (s.id === sessionId ? restarted : s)));
-  }, []);
+  const handleRestartSession = useCallback(
+    async (sessionId: string) => {
+      let restarted: TerminalSession | null = null;
+      try {
+        restarted = await window.termdesk.restartSession(sessionId);
+      } catch (err) {
+        pushToast(
+          'Could not restart session',
+          err instanceof Error ? err.message : String(err || 'Unknown error')
+        );
+        return;
+      }
+      if (!restarted) return;
+      const next = restarted;
+      setSessions((prev) => prev.map((s) => (s.id === sessionId ? next : s)));
+    },
+    [pushToast]
+  );
 
   const handleCommitRename = useCallback(async () => {
     if (!renamingSessionId) return;
@@ -1648,13 +1731,96 @@ export default function App() {
     [handleHideLeafFromDock, handleTabDismiss]
   );
 
-  const renderDockLeaf = (leaf: DockLeaf) => {
+  // Stable, id-parameterised pane callbacks so memoised panes don't re-render on every App state
+  // change (status ticks, toasts, sidebar / split drag mousemoves...).
+  const handlePaneFocus = useCallback((leafId: string) => {
+    if (leafId) setFocusedLeafId(leafId);
+  }, []);
+  const handlePaneToggleZoom = useCallback((leafId: string) => {
+    if (!leafId) return;
+    setZoomedLeafId((prev) => (prev === leafId ? null : leafId));
+  }, []);
+  const handlePaneTerminate = useCallback(
+    (sessionId: string) => {
+      void handleTerminateSession(sessionId);
+    },
+    [handleTerminateSession]
+  );
+  const handlePaneRestart = useCallback(
+    (sessionId: string) => {
+      void handleRestartSession(sessionId);
+    },
+    [handleRestartSession]
+  );
+  const handlePaneOpenFileInTab = useCallback(
+    (rawPath: string, baseCwd?: string) => {
+      void handleOpenFileInTab(rawPath, baseCwd);
+    },
+    [handleOpenFileInTab]
+  );
+  const refreshSelectedGitRef = useRef(refreshSelectedGit);
+  refreshSelectedGitRef.current = refreshSelectedGit;
+  const handlePaneGitChanged = useCallback(() => refreshSelectedGitRef.current(true), []);
+
+  const paneFontSize = settings?.fontSize || 13;
+  const paneFontFamily =
+    settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace";
+  const paneThemeId = settings?.theme || 'obsidian';
+  const paneSmoothCursor = settings?.smoothCursor !== false;
+  const paneSnippets = settings?.snippets || EMPTY_SNIPPETS;
+  const settingsProfiles = settings?.profiles;
+  const paneProfiles = useMemo(
+    () => (settingsProfiles && settingsProfiles.length > 0 ? settingsProfiles : [activeProfile]),
+    [settingsProfiles, activeProfile]
+  );
+
+  const renderTerminalPane = (session: TerminalSession, leafId: string, hidden: boolean) => (
+    <TerminalPane
+      key={session.id}
+      session={session}
+      leafId={leafId}
+      hidden={hidden}
+      focused={!hidden && leafId !== '' && leafId === activeLeaf?.id}
+      canZoom={leaves.length > 1}
+      isZoomed={leafId !== '' && zoomedLeafId === leafId}
+      fontSize={paneFontSize}
+      fontFamily={paneFontFamily}
+      themeId={paneThemeId}
+      smoothCursor={paneSmoothCursor}
+      snippets={paneSnippets}
+      profiles={paneProfiles}
+      onFocus={handlePaneFocus}
+      onHideFromDock={handleHideLeafFromDockSmart}
+      onTerminate={handlePaneTerminate}
+      onRestart={handlePaneRestart}
+      onToggleZoom={handlePaneToggleZoom}
+      onAdjustFontSize={handleAdjustFontSize}
+      onDockDrop={handleDockDrop}
+      onOpenFileInTab={handlePaneOpenFileInTab}
+      onOpenGitDiffTab={handleOpenGitDiffTab}
+      onHandoff={handleHandoffSession}
+    />
+  );
+
+  // Open terminal sessions that are not docked in any leaf: kept mounted (hidden) so xterm keeps
+  // its full scrollback / TUI state instead of being torn down and re-hydrated.
+  const backgroundSessionIds = useMemo(
+    () => sessions.filter((s) => !visibleSessionSet.has(s.id)).map((s) => s.id),
+    [sessions, visibleSessionSet]
+  );
+
+  const renderBackgroundSession = (sessionId: string) => {
+    const session = sessionMap.get(sessionId);
+    return session ? renderTerminalPane(session, '', true) : null;
+  };
+
+  const renderDockLeaf = (leaf: DockLeaf, hidden: boolean) => {
     const session = leaf.sessionId ? sessionMap.get(leaf.sessionId) : undefined;
     const previewTab =
       !session && leaf.sessionId ? previewTabMap.get(leaf.sessionId) : undefined;
     const gitDiffTab =
       !session && !previewTab && leaf.sessionId ? gitDiffTabMap.get(leaf.sessionId) : undefined;
-    const isFocusedLeaf = leaf.id === activeLeaf?.id;
+    const isFocusedLeaf = !hidden && leaf.id === activeLeaf?.id;
 
     if (gitDiffTab) {
       return (
@@ -1665,19 +1831,14 @@ export default function App() {
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
-          fontSize={settings?.fontSize || 13}
-          fontFamily={
-            settings?.fontFamily ||
-            "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-          }
-          onFocus={() => setFocusedLeafId(leaf.id)}
-          onClose={() => handleCloseGitDiffTab(gitDiffTab.id)}
-          onToggleZoom={() =>
-            setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
-          }
+          fontSize={paneFontSize}
+          fontFamily={paneFontFamily}
+          onFocus={handlePaneFocus}
+          onClose={handleCloseGitDiffTab}
+          onToggleZoom={handlePaneToggleZoom}
           onDockDrop={handleDockDrop}
           onReviewWithAgent={handleReviewGitWithAgent}
-          onGitChanged={() => refreshSelectedGit(true)}
+          onGitChanged={handlePaneGitChanged}
         />
       );
     }
@@ -1691,16 +1852,11 @@ export default function App() {
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
-          fontSize={settings?.fontSize || 13}
-          fontFamily={
-            settings?.fontFamily ||
-            "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-          }
-          onFocus={() => setFocusedLeafId(leaf.id)}
-          onClose={() => handleClosePreviewTab(previewTab.id)}
-          onToggleZoom={() =>
-            setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
-          }
+          fontSize={paneFontSize}
+          fontFamily={paneFontFamily}
+          onFocus={handlePaneFocus}
+          onClose={handleClosePreviewTab}
+          onToggleZoom={handlePaneToggleZoom}
           onDockDrop={handleDockDrop}
         />
       );
@@ -1828,37 +1984,7 @@ export default function App() {
       );
     }
 
-    return (
-      <TerminalPane
-        key={session.id}
-        session={session}
-        leafId={leaf.id}
-        focused={isFocusedLeaf}
-        canZoom={leaves.length > 1}
-        isZoomed={zoomedLeafId === leaf.id}
-        fontSize={settings?.fontSize || 13}
-        fontFamily={
-          settings?.fontFamily ||
-          "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-        }
-        themeId={settings?.theme || 'obsidian'}
-        smoothCursor={settings?.smoothCursor !== false}
-        snippets={settings?.snippets || []}
-        profiles={settings?.profiles || [activeProfile]}
-        onFocus={() => setFocusedLeafId(leaf.id)}
-        onHideFromDock={() => handleHideLeafFromDockSmart(leaf.id)}
-        onTerminate={() => handleTerminateSession(session.id)}
-        onRestart={() => handleRestartSession(session.id)}
-        onToggleZoom={() =>
-          setZoomedLeafId((prev) => (prev === leaf.id ? null : leaf.id))
-        }
-        onAdjustFontSize={handleAdjustFontSize}
-        onDockDrop={handleDockDrop}
-        onOpenFileInTab={handleOpenFileInTab}
-        onOpenGitDiffTab={(cwd) => handleOpenGitDiffTab(cwd)}
-        onHandoff={handleHandoffSession}
-      />
-    );
+    return renderTerminalPane(session, leaf.id, hidden);
   };
 
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
@@ -2679,6 +2805,8 @@ export default function App() {
               node={dockTree}
               zoomedLeafId={zoomedLeafId}
               renderLeaf={renderDockLeaf}
+              backgroundIds={backgroundSessionIds}
+              renderBackground={renderBackgroundSession}
               onResizeSplit={(splitId, nextSizes) =>
                 setDockTree((prev) => updateSplitSizes(prev, splitId, nextSizes))
               }

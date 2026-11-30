@@ -34,11 +34,129 @@ interface PreviewPaneProps {
   isZoomed: boolean;
   fontSize: number;
   fontFamily: string;
-  onFocus: () => void;
-  onClose: () => void;
-  onToggleZoom: () => void;
+  // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
+  onFocus: (leafId: string) => void;
+  onClose: (tabId: string) => void;
+  onToggleZoom: (leafId: string) => void;
   onDockDrop: (draggedId: string, targetLeafId: string, zone: DockDropZone) => void;
 }
+
+/** Above this many lines the plain-text/code view is windowed (only visible rows are rendered). */
+const VIRTUALIZE_MIN_LINES = 1500;
+const VIRTUAL_OVERSCAN_ROWS = 40;
+const CODE_SCROLL_PAD_TOP = 8;
+
+interface CodeLinesViewProps {
+  lines: string[];
+  targetLine?: number;
+  wordWrap: boolean;
+  fontSize: number;
+  fontFamily: string;
+}
+
+/**
+ * Line-numbered text view. Small files render every line (exact wrapping); large files use simple
+ * fixed-row-height windowing (no wrap) so a 2 MB file doesn't create hundreds of thousands of nodes.
+ */
+const CodeLinesView: React.FC<CodeLinesViewProps> = ({
+  lines,
+  targetLine,
+  wordWrap,
+  fontSize,
+  fontFamily,
+}) => {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const highlightedLineRef = useRef<HTMLDivElement | null>(null);
+  const virtual = lines.length > VIRTUALIZE_MIN_LINES;
+  // .preview-code-line uses line-height 1.55; pin it to whole pixels for exact windowing math
+  const rowH = Math.max(12, Math.round(fontSize * 1.55));
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(600);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !virtual) return;
+    setViewportH(el.clientHeight || 600);
+    const ro = new ResizeObserver(() => setViewportH(el.clientHeight || 600));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [virtual]);
+
+  // Scroll-to-line (e.g. opened from "file.ts:120")
+  useEffect(() => {
+    if (!targetLine) return;
+    if (virtual) {
+      const el = scrollRef.current;
+      if (!el) return;
+      const y =
+        CODE_SCROLL_PAD_TOP + (targetLine - 1) * rowH - Math.max(0, el.clientHeight / 2 - rowH / 2);
+      el.scrollTop = Math.max(0, y);
+      setScrollTop(el.scrollTop);
+    } else if (highlightedLineRef.current) {
+      highlightedLineRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [targetLine, lines, virtual, rowH]);
+
+  const renderLine = (idx: number, style?: React.CSSProperties) => {
+    const lineNo = idx + 1;
+    const isTarget = targetLine === lineNo;
+    return (
+      <div
+        key={lineNo}
+        ref={isTarget ? highlightedLineRef : undefined}
+        className={`preview-code-line ${isTarget ? 'highlighted' : ''}`}
+        style={style}
+      >
+        <span className="preview-line-no">{lineNo}</span>
+        <span className="preview-line-text">{lines[idx] || ' '}</span>
+      </div>
+    );
+  };
+
+  if (!virtual) {
+    return (
+      <div
+        ref={scrollRef}
+        className={`preview-code-scroll ${wordWrap ? 'wrap' : 'nowrap'}`}
+        style={{ fontFamily, fontSize }}
+      >
+        {lines.map((_, idx) => renderLine(idx))}
+      </div>
+    );
+  }
+
+  const relTop = Math.max(0, scrollTop - CODE_SCROLL_PAD_TOP);
+  const first = Math.max(0, Math.floor(relTop / rowH) - VIRTUAL_OVERSCAN_ROWS);
+  const last = Math.min(
+    lines.length,
+    Math.ceil((relTop + viewportH) / rowH) + VIRTUAL_OVERSCAN_ROWS
+  );
+  const rowStyle: React.CSSProperties = { height: rowH, lineHeight: `${rowH}px` };
+  const visibleRows: React.ReactNode[] = [];
+  for (let i = first; i < last; i++) visibleRows.push(renderLine(i, rowStyle));
+
+  return (
+    <div
+      ref={scrollRef}
+      className="preview-code-scroll nowrap virtual"
+      style={{ fontFamily, fontSize }}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+    >
+      <div style={{ position: 'relative', height: lines.length * rowH, minWidth: '100%' }}>
+        <div
+          style={{
+            position: 'absolute',
+            top: first * rowH,
+            left: 0,
+            minWidth: '100%',
+          }}
+        >
+          {visibleRows}
+        </div>
+      </div>
+    </div>
+  );
+};
 
 const ZONE_LABELS: Record<DockDropZone, string> = {
   left: 'Dock Left',
@@ -250,7 +368,7 @@ const SimpleMarkdownView: React.FC<{ content: string; fontFamily: string }> = ({
   return <div className="md-rendered">{blocks}</div>;
 };
 
-export const PreviewPane: React.FC<PreviewPaneProps> = ({
+const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
   tab,
   leafId,
   focused,
@@ -264,7 +382,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   onDockDrop,
 }) => {
   const paneRef = useRef<HTMLDivElement | null>(null);
-  const highlightedLineRef = useRef<HTMLDivElement | null>(null);
 
   const [info, setInfo] = useState<FileInspectResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -322,12 +439,6 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     if (!info?.textContent) return [];
     return info.textContent.replace(/\r\n/g, '\n').split('\n');
   }, [info?.textContent]);
-
-  useEffect(() => {
-    if (tab.line && highlightedLineRef.current) {
-      highlightedLineRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-  }, [tab.line, info?.textContent, mdRendered]);
 
   const activeKind = info?.ok ? info.kind : tab.kind;
   const mediaSrc = info?.mediaUrl
@@ -406,7 +517,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     <div
       ref={paneRef}
       className={`terminal-pane preview-pane ${focused ? 'focused' : ''}`}
-      onMouseDown={onFocus}
+      onMouseDown={() => onFocus(leafId)}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -474,12 +585,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
             <button
               className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
               title={isZoomed ? 'Restore split layout' : 'Maximize pane'}
-              onClick={onToggleZoom}
+              onClick={() => onToggleZoom(leafId)}
             >
               {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
             </button>
           )}
-          <button className="mini-action-btn" title="Close preview tab" onClick={onClose}>
+          <button
+            className="mini-action-btn"
+            title="Close preview tab"
+            onClick={() => onClose(tab.id)}
+          >
             <X size={13} />
           </button>
         </div>
@@ -638,9 +753,16 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 )}
                 {(!mdRendered || activeKind !== 'markdown') && (
                   <button
-                    className={`preview-sub-btn ${wordWrap ? 'active' : ''}`}
+                    className={`preview-sub-btn ${
+                      wordWrap && textLines.length <= VIRTUALIZE_MIN_LINES ? 'active' : ''
+                    }`}
                     onClick={() => setWordWrap((v) => !v)}
-                    title="Toggle word wrap"
+                    disabled={textLines.length > VIRTUALIZE_MIN_LINES}
+                    title={
+                      textLines.length > VIRTUALIZE_MIN_LINES
+                        ? `Word wrap is disabled for large files (> ${VIRTUALIZE_MIN_LINES} lines)`
+                        : 'Toggle word wrap'
+                    }
                   >
                     <WrapText size={12} /> Wrap
                   </button>
@@ -664,25 +786,13 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
                 <SimpleMarkdownView content={info.textContent || ''} fontFamily={fontFamily} />
               </div>
             ) : (
-              <div
-                className={`preview-code-scroll ${wordWrap ? 'wrap' : 'nowrap'}`}
-                style={{ fontFamily, fontSize }}
-              >
-                {textLines.map((lineText, idx) => {
-                  const lineNo = idx + 1;
-                  const isTarget = tab.line === lineNo;
-                  return (
-                    <div
-                      key={lineNo}
-                      ref={isTarget ? highlightedLineRef : undefined}
-                      className={`preview-code-line ${isTarget ? 'highlighted' : ''}`}
-                    >
-                      <span className="preview-line-no">{lineNo}</span>
-                      <span className="preview-line-text">{lineText || ' '}</span>
-                    </div>
-                  );
-                })}
-              </div>
+              <CodeLinesView
+                lines={textLines}
+                targetLine={tab.line}
+                wordWrap={wordWrap}
+                fontSize={fontSize}
+                fontFamily={fontFamily}
+              />
             )}
           </div>
         ) : (
@@ -719,3 +829,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
     </div>
   );
 };
+
+// Memoised so App-level state churn (status ticks, toasts, split/sidebar drags) doesn't re-render
+// (and re-diff a potentially huge text view) unless this pane's own props change.
+export const PreviewPane = React.memo(PreviewPaneInner);

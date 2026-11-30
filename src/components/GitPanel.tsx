@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileDiff,
   FolderGit2,
@@ -31,6 +31,16 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   const [launchTool, setLaunchTool] = useState<ToolKind>('claude');
   const [creating, setCreating] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  // Worktree path whose (force) Remove button is armed, awaiting the confirming second click
+  const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    },
+    []
+  );
 
   const load = useCallback(async () => {
     if (!cwd) {
@@ -47,7 +57,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   }, [cwd]);
 
   useEffect(() => {
-    load().catch(() => {});
+    load().catch((err) => {
+      // Main may reject paths outside the allowed roots
+      setFeedback(err instanceof Error ? err.message : 'Could not read git status.');
+    });
   }, [load]);
 
   const handleCreateWorktree = async () => {
@@ -65,19 +78,38 @@ export const GitPanel: React.FC<GitPanelProps> = ({
       } else {
         setFeedback(res.error || 'Could not create worktree.');
       }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Could not create worktree.');
     } finally {
       setCreating(false);
     }
   };
 
+  // Force-removing a worktree deletes its uncommitted work: require a second click within 3s.
   const handleRemoveWorktree = async (wtPath: string) => {
     if (!cwd) return;
-    const res = await window.termdesk.gitRemoveWorktree(cwd, wtPath, true);
-    if (!res.ok) {
-      setFeedback(res.error || 'Failed to remove worktree.');
-    } else {
-      await load();
-      onRefreshGitStatus();
+    if (confirmRemovePath !== wtPath) {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      setConfirmRemovePath(wtPath);
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmRemovePath(null);
+      }, 3000);
+      return;
+    }
+    if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    confirmTimerRef.current = null;
+    setConfirmRemovePath(null);
+    try {
+      const res = await window.termdesk.gitRemoveWorktree(cwd, wtPath, true);
+      if (!res.ok) {
+        setFeedback(res.error || 'Failed to remove worktree.');
+      } else {
+        await load();
+        onRefreshGitStatus();
+      }
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to remove worktree.');
     }
   };
 
@@ -114,7 +146,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({
           >
             <FileDiff size={12} /> Full Diff
           </button>
-          <button className="icon-btn" onClick={() => load()} title="Refresh">
+          <button
+            className="icon-btn"
+            onClick={() => {
+              load().catch(() => {});
+            }}
+            title="Refresh"
+          >
             <RefreshCw size={12} />
           </button>
         </div>
@@ -232,11 +270,18 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   </button>
                   {!wt.isMain && (
                     <button
-                      className="mini-action-btn"
-                      title="Remove worktree"
+                      className={`mini-action-btn ${
+                        confirmRemovePath === wt.path ? 'danger confirm-armed' : ''
+                      }`}
+                      title={
+                        confirmRemovePath === wt.path
+                          ? 'Click again to force-remove this worktree (uncommitted changes are lost)'
+                          : 'Remove worktree (asks for confirmation)'
+                      }
                       onClick={() => handleRemoveWorktree(wt.path)}
                     >
                       <Trash2 size={11} />
+                      {confirmRemovePath === wt.path && <span>Sure?</span>}
                     </button>
                   )}
                 </div>

@@ -54,11 +54,17 @@ interface TerminalPaneProps {
   smoothCursor: boolean;
   snippets: PromptSnippet[];
   profiles?: ClaudeProfile[];
-  onFocus: () => void;
-  onHideFromDock: () => void;
-  onTerminate: () => void;
-  onRestart: () => void;
-  onToggleZoom: () => void;
+  /**
+   * Mounted but not visible (zoom-covered or undocked background session). While hidden the pane
+   * never fits / resizes the pty, never takes focus and pauses its polling; it refits on reveal.
+   */
+  hidden?: boolean;
+  // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
+  onFocus: (leafId: string) => void;
+  onHideFromDock: (leafId: string) => void;
+  onTerminate: (sessionId: string) => void;
+  onRestart: (sessionId: string) => void;
+  onToggleZoom: (leafId: string) => void;
   onAdjustFontSize: (delta: number | 'reset') => void;
   onDockDrop: (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => void;
   onOpenFileInTab?: (rawPath: string, baseCwd?: string) => void;
@@ -177,6 +183,33 @@ function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
   return results;
 }
 
+/**
+ * The main process keeps only the last MAX_BUFFER_CHARS of pty output, cut at an arbitrary char.
+ * Replaying from that point can start inside an ANSI escape sequence (garbling colours / cursor
+ * state). When the snapshot looks truncated, start replay at a safe boundary instead.
+ */
+const PTY_REPLAY_CAP_CHARS = 260_000;
+
+function alignReplayBuffer(buffer: string): string {
+  if (buffer.length < PTY_REPLAY_CAP_CHARS - 2048) return buffer;
+  const SCAN = 16_384;
+  let start = -1;
+  const nlIdx = buffer.indexOf('\n');
+  if (nlIdx !== -1 && nlIdx < SCAN) {
+    start = nlIdx + 1;
+  } else {
+    // No newline near the cut: skip a partial escape sequence by starting at the next ESC.
+    const escIdx = buffer.indexOf('\x1b');
+    if (escIdx !== -1 && escIdx < SCAN) start = escIdx;
+  }
+  if (start <= 0) return buffer;
+  // Never start on the second half of a surrogate pair
+  const code = buffer.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  // Reset SGR attributes that were set before the cut
+  return `\x1b[0m${buffer.slice(start)}`;
+}
+
 type XtermCoreAccess = {
   _core?: {
     coreService?: { isCursorHidden?: boolean };
@@ -188,9 +221,10 @@ type XtermCoreAccess = {
   };
 };
 
-export const TerminalPane: React.FC<TerminalPaneProps> = ({
+const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   session,
   leafId,
+  hidden = false,
   focused,
   canZoom,
   isZoomed,
@@ -222,6 +256,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   const smoothCursorRef = useRef(smoothCursor);
+  const hiddenRef = useRef(hidden);
+  // Last cols/rows sent to the pty (only send resizeSession when it actually changes)
+  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  const syncFitRef = useRef<((forceRedrawNudge?: boolean) => void) | null>(null);
   const focusedRef = useRef(focused);
   const statusRef = useRef(session.status);
   const adjustFontRef = useRef(onAdjustFontSize);
@@ -235,6 +273,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const typingTimerRef = useRef<number | null>(null);
 
   smoothCursorRef.current = smoothCursor;
+  hiddenRef.current = hidden;
   focusedRef.current = focused;
   statusRef.current = session.status;
   adjustFontRef.current = onAdjustFontSize;
@@ -310,6 +349,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     const container = hostRef.current;
     const term = termRef.current;
     if (!caret || !container || !term) return;
+    if (hiddenRef.current) return;
 
     if (!smoothCursorRef.current || statusRef.current === 'exited') {
       caret.style.opacity = '0';
@@ -397,18 +437,21 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       .catch(() => {});
   }, [session.id, session.tool]);
 
+  // Hidden (background / zoom-covered) panes pause git + context polling; they refresh on reveal.
   useEffect(() => {
+    if (hidden) return;
     refreshGit(false);
     refreshContextUsage();
-  }, [refreshGit, refreshContextUsage]);
+  }, [hidden, refreshGit, refreshContextUsage]);
 
   useEffect(() => {
-    if (session.tool !== 'claude' || session.status === 'exited') return;
+    if (hidden || session.tool !== 'claude' || session.status === 'exited') return;
     const t = window.setInterval(refreshContextUsage, 18_000);
     return () => window.clearInterval(t);
-  }, [session.tool, session.status, refreshContextUsage]);
+  }, [hidden, session.tool, session.status, refreshContextUsage]);
 
   useEffect(() => {
+    if (hiddenRef.current) return;
     if (session.status === 'idle' || session.status === 'waiting' || session.status === 'exited') {
       refreshGit(true);
       refreshContextUsage();
@@ -644,8 +687,21 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     const resizeDisposable = term.onResize(() => scheduleCaret(false));
 
     let active = true;
+    lastSentSizeRef.current = null;
+    // A pane mounted while hidden gets one local-only fit so replay isn't stuck at 80x24
+    let localFitDone = false;
+
+    const sendResize = (cols: number, rows: number) => {
+      const last = lastSentSizeRef.current;
+      if (last && last.cols === cols && last.rows === rows) return;
+      lastSentSizeRef.current = { cols, rows };
+      window.termdesk.resizeSession(session.id, cols, rows);
+    };
 
     const syncFit = (forceRedrawNudge = false) => {
+      if (!active) return;
+      const isHidden = hiddenRef.current;
+      if (isHidden && localFitDone) return;
       try {
         const core = (term as unknown as XtermCoreAccess)._core;
         const cell = core?._renderService?.dimensions?.css?.cell;
@@ -660,18 +716,24 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           if (term.cols !== cols || term.rows !== rows) {
             term.resize(cols, rows);
           }
-          if (forceRedrawNudge && rows > 9) {
+          if (isHidden) {
+            localFitDone = true;
+          } else if (forceRedrawNudge && rows > 9) {
+            // Intentional rows-1 -> rows nudge so full-screen TUIs repaint after replay
             window.termdesk.resizeSession(session.id, cols, rows - 1);
+            lastSentSizeRef.current = { cols, rows: rows - 1 };
             window.setTimeout(() => {
-              if (active) window.termdesk.resizeSession(session.id, cols, rows);
+              if (active) sendResize(cols, rows);
             }, 50);
           } else {
-            window.termdesk.resizeSession(session.id, cols, rows);
+            sendResize(cols, rows);
           }
         } else {
           fit.fit();
-          if (term.cols > 0 && term.rows > 0) {
-            window.termdesk.resizeSession(session.id, term.cols, term.rows);
+          if (isHidden) {
+            localFitDone = true;
+          } else if (term.cols > 0 && term.rows > 0) {
+            sendResize(term.cols, term.rows);
           }
         }
         scheduleCaret(false);
@@ -679,6 +741,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         // ignore layout race
       }
     };
+    syncFitRef.current = syncFit;
 
     // Fit immediately BEFORE buffer hydration so fullscreen TUIs replay at true pane dimensions
     syncFit(false);
@@ -700,7 +763,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (!active) return;
       syncFit(false);
       if (snap.buffer) {
-        term.write(snap.buffer);
+        term.write(alignReplayBuffer(snap.buffer));
       }
       for (const chunk of pendingChunks) {
         if (chunk.seq > snap.seq) {
@@ -710,6 +773,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       pendingChunks = [];
       hydrated = true;
       requestAnimationFrame(() => syncFit(true));
+    }).catch(() => {
+      // Buffer unavailable: still flush live chunks so the pane isn't stuck un-hydrated
+      if (!active) return;
+      for (const chunk of pendingChunks) term.write(chunk.data);
+      pendingChunks = [];
+      hydrated = true;
     });
 
     // Re-fit once web/system fonts finish loading so cell metrics match 100% accurately
@@ -720,17 +789,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       });
     }
 
-    let resizeScheduled = false;
+    // One rAF-coalesced fit per frame (ResizeObserver can fire several times per layout pass)
+    let resizeRaf = 0;
     const resizeObserver = new ResizeObserver(() => {
-      // Fit immediately so closing a split pane snaps to 100% width with zero slow step-growth
-      syncFit();
-      if (!resizeScheduled) {
-        resizeScheduled = true;
-        requestAnimationFrame(() => {
-          resizeScheduled = false;
-          syncFit();
-        });
-      }
+      if (resizeRaf) return;
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        syncFit();
+      });
     });
     resizeObserver.observe(container);
 
@@ -751,6 +817,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     return () => {
       active = false;
+      syncFitRef.current = null;
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
       window.clearTimeout(fontSettleTimer);
       if (pathHideTimerRef.current) window.clearTimeout(pathHideTimerRef.current);
       if (pastedShotTimerRef.current) window.clearTimeout(pastedShotTimerRef.current);
@@ -773,35 +841,29 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   }, [session.id, updateSmoothCaret]);
 
   const fitTerminalSafe = useCallback(() => {
-    const term = termRef.current;
-    const fit = fitRef.current;
-    const container = hostRef.current;
-    if (!term || !fit || !container) return;
-    try {
-      const core = (term as unknown as XtermCoreAccess)._core;
-      const cell = core?._renderService?.dimensions?.css?.cell;
-      const rect = container.getBoundingClientRect();
-      if (cell && cell.width > 0 && cell.height > 0 && rect.width > 40 && rect.height > 40) {
-        const cols = Math.max(20, Math.floor((rect.width - 12) / cell.width));
-        const rows = Math.max(8, Math.floor((rect.height - 6) / cell.height));
-        if (term.cols !== cols || term.rows !== rows) {
-          term.resize(cols, rows);
-        }
-      } else {
-        fit.fit();
-      }
-      if (term.cols > 0 && term.rows > 0) {
-        window.termdesk.resizeSession(session.id, term.cols, term.rows);
-      }
-      updateSmoothCaret(false);
-    } catch {
-      // ignore layout race
-    }
-  }, [session.id, updateSmoothCaret]);
+    syncFitRef.current?.(false);
+  }, []);
 
+  const prevCreatedAtRef = useRef(session.createdAt);
   useEffect(() => {
+    if (prevCreatedAtRef.current !== session.createdAt) {
+      // New pty (e.g. Restart Session reuses the id): it doesn't know our size yet -> force a send
+      prevCreatedAtRef.current = session.createdAt;
+      lastSentSizeRef.current = null;
+    }
     requestAnimationFrame(fitTerminalSafe);
   }, [session.createdAt, fitTerminalSafe]);
+
+  // Becoming visible again (tab switch / unzoom / un-hide): refit + resize the pty if needed
+  useEffect(() => {
+    if (hidden) return;
+    const raf = requestAnimationFrame(() => {
+      // Never sent a size (mounted hidden & replayed) -> nudge so full-screen TUIs repaint
+      syncFitRef.current?.(lastSentSizeRef.current === null);
+      updateSmoothCaret(false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [hidden, updateSmoothCaret]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -818,11 +880,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   }, [fontSize, fontFamily, themeId, smoothCursor, fitTerminalSafe]);
 
   useEffect(() => {
-    if (focused) {
+    if (focused && !hidden) {
       termRef.current?.focus();
     }
     requestAnimationFrame(() => updateSmoothCaret(false));
-  }, [focused, updateSmoothCaret]);
+  }, [focused, hidden, updateSmoothCaret]);
 
   const handleSearchNext = (dir: 'next' | 'prev') => {
     if (!searchQuery || !searchRef.current) return;
@@ -908,7 +970,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         } else {
           window.termdesk.writeSession(session.id, joined);
         }
-        onFocus();
+        onFocus(leafId);
       }
       return;
     }
@@ -922,7 +984,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       } else {
         window.termdesk.writeSession(session.id, token);
       }
-      onFocus();
+      onFocus(leafId);
     }
   };
 
@@ -942,7 +1004,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         fileDragOver ? 'drag-over-file' : ''
       }`}
       style={{ background: themePreset.xterm.background }}
-      onMouseDown={onFocus}
+      onMouseDown={() => onFocus(leafId)}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -1125,7 +1187,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               }
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleZoom();
+                onToggleZoom(leafId);
               }}
             >
               {isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
@@ -1138,7 +1200,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             onClick={(e) => {
               e.stopPropagation();
               termRef.current?.reset();
-              onRestart();
+              onRestart(session.id);
             }}
           >
             <RotateCw size={13} />
@@ -1153,8 +1215,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             }
             onClick={(e) => {
               e.stopPropagation();
-              if (session.status === 'running' || session.status === 'waiting') onHideFromDock();
-              else onTerminate();
+              if (session.status === 'running' || session.status === 'waiting') {
+                onHideFromDock(leafId);
+              } else {
+                onTerminate(session.id);
+              }
             }}
           >
             <X size={13} />
@@ -1434,12 +1499,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               className="btn sm"
               onClick={() => {
                 termRef.current?.reset();
-                onRestart();
+                onRestart(session.id);
               }}
             >
               <RotateCw size={12} /> Restart
             </button>
-            <button className="btn sm" onClick={onTerminate}>
+            <button className="btn sm" onClick={() => onTerminate(session.id)}>
               Dismiss
             </button>
           </div>
@@ -1602,7 +1667,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             onClick={() => {
               setContextMenu(null);
               termRef.current?.reset();
-              onRestart();
+              onRestart(session.id);
             }}
           >
             <span className="ctx-item-left">
@@ -1614,7 +1679,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             className="ctx-item danger"
             onClick={() => {
               setContextMenu(null);
-              onTerminate();
+              onTerminate(session.id);
             }}
           >
             <span className="ctx-item-left">
@@ -1626,3 +1691,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     </div>
   );
 };
+
+// Memoised: App re-renders on every status tick / toast / sidebar drag; panes only re-render when
+// their own props change (callbacks from App are stable).
+export const TerminalPane = React.memo(TerminalPaneInner);

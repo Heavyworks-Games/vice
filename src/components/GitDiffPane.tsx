@@ -25,9 +25,10 @@ interface GitDiffPaneProps {
   isZoomed: boolean;
   fontSize: number;
   fontFamily: string;
-  onFocus: () => void;
-  onClose: () => void;
-  onToggleZoom: () => void;
+  // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
+  onFocus: (leafId: string) => void;
+  onClose: (tabId: string) => void;
+  onToggleZoom: (leafId: string) => void;
   onDockDrop: (draggedId: string, targetLeafId: string, zone: DockDropZone) => void;
   onReviewWithAgent: (tool: ToolKind, cwd: string, prompt: string) => void;
   onGitChanged: () => void;
@@ -40,6 +41,14 @@ const ZONE_LABELS: Record<DockDropZone, string> = {
   bottom: 'Dock Bottom',
   center: 'Swap Pane',
 };
+
+/** Destructive actions need a second click within this window ("Sure?" state). */
+const CONFIRM_WINDOW_MS = 3000;
+
+function errText(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
 
 function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
   const rect = el.getBoundingClientRect();
@@ -54,7 +63,7 @@ function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
   return 'bottom';
 }
 
-export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
+const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
   tab,
   leafId,
   focused,
@@ -81,9 +90,28 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
   const [busy, setBusy] = useState(false);
   const [copiedDiff, setCopiedDiff] = useState(false);
   const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
+  // Path whose Discard button is armed (awaiting the confirming second click)
+  const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | null>(null);
+  const confirmTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    },
+    []
+  );
 
   const loadSummary = useCallback(async () => {
-    const res = await window.termdesk.getGitDiffSummary(tab.cwd);
+    let res: GitDiffSummary;
+    try {
+      res = await window.termdesk.getGitDiffSummary(tab.cwd);
+    } catch (err) {
+      // Main may reject paths outside the allowed roots
+      setActionMsg({ ok: false, text: errText(err, 'Could not read git status.') });
+      return;
+    }
     setSummary(res);
     setSelectedFile((prev) => {
       if (prev && res.files.some((f) => f.path === prev.path)) return prev;
@@ -108,6 +136,9 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
       .then((txt) => {
         if (alive) setDiffText(txt);
       })
+      .catch((err) => {
+        if (alive) setDiffText(`Could not load diff: ${errText(err, 'unknown error')}`);
+      })
       .finally(() => {
         if (alive) setLoadingDiff(false);
       });
@@ -127,26 +158,58 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
 
   const showNotice = (ok: boolean, text: string) => {
     setActionMsg({ ok, text });
-    window.setTimeout(() => setActionMsg(null), 3500);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setActionMsg(null), 3500);
   };
 
   const handleStage = async (filePath: string) => {
-    const res = await window.termdesk.gitStageFile(tab.cwd, filePath);
-    if (!res.ok) showNotice(false, res.error || 'Stage failed');
+    try {
+      const res = await window.termdesk.gitStageFile(tab.cwd, filePath);
+      if (!res.ok) showNotice(false, res.error || 'Stage failed');
+    } catch (err) {
+      showNotice(false, errText(err, 'Stage failed'));
+    }
     await loadSummary();
     onGitChanged();
   };
 
   const handleUnstage = async (filePath: string) => {
-    const res = await window.termdesk.gitUnstageFile(tab.cwd, filePath);
-    if (!res.ok) showNotice(false, res.error || 'Unstage failed');
+    try {
+      const res = await window.termdesk.gitUnstageFile(tab.cwd, filePath);
+      if (!res.ok) showNotice(false, res.error || 'Unstage failed');
+    } catch (err) {
+      showNotice(false, errText(err, 'Unstage failed'));
+    }
     await loadSummary();
     onGitChanged();
   };
 
+  const disarmDiscard = () => {
+    if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+    confirmTimerRef.current = null;
+    setConfirmDiscardPath(null);
+  };
+
+  // Discard is irreversible: first click arms the button ("Sure?"), a second click within
+  // CONFIRM_WINDOW_MS actually discards.
   const handleDiscard = async (filePath: string) => {
-    const res = await window.termdesk.gitDiscardFile(tab.cwd, filePath);
-    if (!res.ok) showNotice(false, res.error || 'Discard failed');
+    if (confirmDiscardPath !== filePath) {
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      setConfirmDiscardPath(filePath);
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmDiscardPath(null);
+      }, CONFIRM_WINDOW_MS);
+      return;
+    }
+    disarmDiscard();
+    try {
+      const res = await window.termdesk.gitDiscardFile(tab.cwd, filePath);
+      if (!res.ok) showNotice(false, res.error || 'Discard failed');
+      else showNotice(true, `Discarded changes in ${filePath.split('/').pop() || filePath}.`);
+    } catch (err) {
+      showNotice(false, errText(err, 'Discard failed'));
+    }
     await loadSummary();
     onGitChanged();
   };
@@ -167,6 +230,8 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
       } else {
         showNotice(false, res.error || 'Commit failed');
       }
+    } catch (err) {
+      showNotice(false, errText(err, 'Commit failed'));
     } finally {
       setBusy(false);
     }
@@ -184,6 +249,8 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
       } else {
         showNotice(false, res.error || 'Push failed');
       }
+    } catch (err) {
+      showNotice(false, errText(err, 'Push failed'));
     } finally {
       setBusy(false);
     }
@@ -302,11 +369,18 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
                 <Plus size={11} />
               </button>
               <button
-                className="mini-action-btn"
-                title="Discard changes"
+                className={`mini-action-btn ${
+                  confirmDiscardPath === f.path ? 'danger confirm-armed' : ''
+                }`}
+                title={
+                  confirmDiscardPath === f.path
+                    ? 'Click again to permanently discard changes (cannot be undone)'
+                    : 'Discard changes (asks for confirmation)'
+                }
                 onClick={() => handleDiscard(f.path)}
               >
                 <RotateCcw size={11} />
+                {confirmDiscardPath === f.path && <span>Sure?</span>}
               </button>
             </>
           )}
@@ -319,7 +393,7 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
     <div
       ref={paneRef}
       className={`terminal-pane gitdiff-pane ${focused ? 'focused' : ''}`}
-      onMouseDown={onFocus}
+      onMouseDown={() => onFocus(leafId)}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
           e.preventDefault();
@@ -379,19 +453,25 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
           >
             <CodexIcon size={12} className="tool-svg-codex" /> Review
           </button>
-          <button className="mini-action-btn" title="Refresh diff" onClick={() => loadSummary()}>
+          <button
+            className="mini-action-btn"
+            title="Refresh diff"
+            onClick={() => {
+              void loadSummary();
+            }}
+          >
             <RotateCw size={12} />
           </button>
           {canZoom && (
             <button
               className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
               title={isZoomed ? 'Restore layout' : 'Maximize pane'}
-              onClick={onToggleZoom}
+              onClick={() => onToggleZoom(leafId)}
             >
               {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
             </button>
           )}
-          <button className="mini-action-btn" title="Close tab" onClick={onClose}>
+          <button className="mini-action-btn" title="Close tab" onClick={() => onClose(tab.id)}>
             <X size={13} />
           </button>
         </div>
@@ -560,3 +640,5 @@ export const GitDiffPane: React.FC<GitDiffPaneProps> = ({
     </div>
   );
 };
+
+export const GitDiffPane = React.memo(GitDiffPaneInner);

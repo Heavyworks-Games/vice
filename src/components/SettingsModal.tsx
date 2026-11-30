@@ -22,6 +22,7 @@ import type {
   ToolAvailability,
   ToolKind,
 } from '../shared/types';
+import { isMaskedSecret } from '../shared/types';
 import { getTerminalTheme, TERMINAL_THEMES } from '../shared/themes';
 
 const FONT_PRESETS = [
@@ -93,11 +94,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [quakeShortcut, setQuakeShortcut] = useState(
     settings.quakeShortcut !== undefined ? settings.quakeShortcut : 'Alt+Space'
   );
+  const [autoReapIdleSessions, setAutoReapIdleSessions] = useState(
+    Boolean(settings.autoReapIdleSessions)
+  );
+  const [idleReapMinutes, setIdleReapMinutes] = useState<number>(
+    Math.max(1, Math.min(1440, Number(settings.idleReapMinutes) || 5))
+  );
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [notifyOnWaiting, setNotifyOnWaiting] = useState(settings.notifyOnWaiting);
   const [notifyOnDone, setNotifyOnDone] = useState(settings.notifyOnDone);
   const [soundAlerts, setSoundAlerts] = useState(Boolean(settings.soundAlerts));
-  const [webhookUrl, setWebhookUrl] = useState(settings.webhookUrl || '');
+  // The main process never sends secrets in clear text: a stored webhook arrives as
+  // SECRET_MASK + last 4 chars. Keep the input empty (mask shown as placeholder); leaving it empty
+  // means "keep the stored URL", typing replaces it, "Clear" removes it.
+  const storedWebhookMask = isMaskedSecret(settings.webhookUrl) ? settings.webhookUrl : '';
+  const [webhookUrl, setWebhookUrl] = useState(storedWebhookMask ? '' : settings.webhookUrl || '');
+  const [webhookCleared, setWebhookCleared] = useState(false);
+  const hasStoredWebhook = Boolean(storedWebhookMask) && !webhookCleared;
   const [webhookOnWaiting, setWebhookOnWaiting] = useState(settings.webhookOnWaiting !== false);
   const [webhookOnDone, setWebhookOnDone] = useState(settings.webhookOnDone !== false);
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -119,6 +134,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [onClose]);
 
   const handleSave = async () => {
+    if (saving) return;
     let finalSnippets = snippets;
     if (newSnipTitle.trim() && newSnipContent.trim()) {
       finalSnippets = [
@@ -131,27 +147,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         },
       ];
     }
-    await onSave({
-      fontSize: Math.max(10, Math.min(24, Number(fontSize) || 13)),
-      fontFamily,
-      theme,
-      smoothCursor,
-      claudeCommand: claudeCommand.trim() || 'claude',
-      agyCommand: agyCommand.trim() || 'agy',
-      codexCommand: codexCommand.trim() || 'codex',
-      shellPath: shellPath.trim() || 'powershell.exe',
-      notifyOnWaiting,
-      notifyOnDone,
-      soundAlerts,
-      autoRestoreWorkspace,
-      startWithWindows,
-      startMinimizedToTray,
-      quakeShortcut: quakeShortcut.trim(),
-      webhookUrl: webhookUrl.trim(),
-      webhookOnWaiting,
-      webhookOnDone,
-      snippets: finalSnippets,
-    });
+    const typedWebhook = webhookUrl.trim();
+    // Omit webhookUrl entirely when the stored (masked) secret is unchanged
+    const webhookPatch: Partial<AppSettings> =
+      typedWebhook && !isMaskedSecret(typedWebhook)
+        ? { webhookUrl: typedWebhook }
+        : hasStoredWebhook
+          ? {}
+          : { webhookUrl: '' };
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await onSave({
+        fontSize: Math.max(10, Math.min(24, Number(fontSize) || 13)),
+        fontFamily,
+        theme,
+        smoothCursor,
+        claudeCommand: claudeCommand.trim() || 'claude',
+        agyCommand: agyCommand.trim() || 'agy',
+        codexCommand: codexCommand.trim() || 'codex',
+        shellPath: shellPath.trim() || 'powershell.exe',
+        notifyOnWaiting,
+        notifyOnDone,
+        soundAlerts,
+        autoRestoreWorkspace,
+        startWithWindows,
+        startMinimizedToTray,
+        quakeShortcut: quakeShortcut.trim(),
+        ...webhookPatch,
+        webhookOnWaiting,
+        webhookOnDone,
+        autoReapIdleSessions,
+        idleReapMinutes: Math.max(1, Math.min(1440, Math.round(Number(idleReapMinutes) || 5))),
+        snippets: finalSnippets,
+      });
+    } catch (err) {
+      // e.g. main rejected an invalid command path
+      setSaveError(err instanceof Error ? err.message : 'Could not save settings.');
+      setSaving(false);
+      return;
+    }
+    setSaving(false);
     onClose();
   };
 
@@ -178,12 +214,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onUpdateSnippetsLive?.(next);
   };
 
+  // Empty input + stored secret -> send the masked value; main substitutes the stored URL.
+  const webhookTestTarget = webhookUrl.trim() || (hasStoredWebhook ? storedWebhookMask : '');
+
   const handleTestWebhook = async () => {
-    if (!webhookUrl.trim() || testingWebhook) return;
+    if (!webhookTestTarget || testingWebhook) return;
     setTestingWebhook(true);
     setWebhookTestResult(null);
     try {
-      const res = await window.termdesk.testWebhook(webhookUrl.trim());
+      const res = await window.termdesk.testWebhook(webhookTestTarget);
       setWebhookTestResult({
         ok: res.ok,
         msg: res.ok ? 'Webhook delivered successfully.' : res.error || 'Webhook test failed.',
@@ -451,6 +490,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="settings-section">
+                  <div className="settings-section-title">Memory / RAM Guard</div>
+                  <div className="settings-help">
+                    Sessions you close while they are still running keep living in the background
+                    (Sidebar &rarr; Active). Optionally terminate them once they have been idle for a
+                    while. Open tabs are never touched; chat history stays saved.
+                  </div>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={autoReapIdleSessions}
+                      onChange={(e) => setAutoReapIdleSessions(e.target.checked)}
+                    />
+                    Auto-terminate closed background sessions after idle time
+                  </label>
+                  <div className="field">
+                    <label>Idle minutes before auto-terminate</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      step={1}
+                      value={idleReapMinutes}
+                      disabled={!autoReapIdleSessions}
+                      onChange={(e) => setIdleReapMinutes(Number(e.target.value))}
+                      style={{ width: 110 }}
+                    />
+                  </div>
+                </div>
+
+                <div className="settings-section">
                   <div className="settings-section-title">CLI Commands</div>
                   <div className="form-grid">
                     <div className="field">
@@ -537,12 +606,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         style={{ flex: 1 }}
                         value={webhookUrl}
                         onChange={(e) => setWebhookUrl(e.target.value)}
-                        placeholder="https://discord.com/api/webhooks/..."
+                        placeholder={
+                          hasStoredWebhook
+                            ? `${storedWebhookMask}  (saved, type to replace)`
+                            : 'https://discord.com/api/webhooks/...'
+                        }
+                        autoComplete="off"
+                        spellCheck={false}
                       />
+                      {hasStoredWebhook && !webhookUrl && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          title="Remove the saved webhook URL (applies on Save)"
+                          onClick={() => {
+                            setWebhookCleared(true);
+                            setWebhookTestResult(null);
+                          }}
+                        >
+                          Clear
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn sm"
-                        disabled={!webhookUrl.trim() || testingWebhook}
+                        disabled={!webhookTestTarget || testingWebhook}
                         onClick={handleTestWebhook}
                       >
                         {testingWebhook ? (
@@ -733,13 +821,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="modal-footer">
-          <span className="modal-version-tag">Vice Terminal · Zero-Token Native Wrapper</span>
+          {saveError ? (
+            <span className="inline-feedback err" style={{ margin: 0 }}>
+              {saveError}
+            </span>
+          ) : (
+            <span className="modal-version-tag">Vice Terminal · Zero-Token Native Wrapper</span>
+          )}
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={onClose}>
               Cancel
             </button>
-            <button className="btn primary" onClick={handleSave}>
-              Save Changes
+            <button className="btn primary" onClick={handleSave} disabled={saving}>
+              {saving ? 'Saving...' : 'Save Changes'}
             </button>
           </div>
         </div>
