@@ -245,6 +245,20 @@ export interface RemoteAccessSettings {
   authToken: string;
   readOnly: boolean;
   autoStart: boolean;
+  /** Per-device paired sessions (cookie = random session id). Revoked on disconnect/rotate. */
+  deviceSessions?: RemoteDeviceSession[];
+  /** LAN mode: interface IP to bind to (never 0.0.0.0). Empty = auto (Tailscale 100.64/10 preferred). */
+  lanBindAddress?: string;
+}
+
+export interface RemoteDeviceSession {
+  /** Random 256-bit hex id stored in the HttpOnly cookie. */
+  id: string;
+  userAgent: string;
+  ip: string;
+  createdAt: number;
+  lastSeenAt: number;
+  expiresAt: number;
 }
 
 export interface RemoteDeviceInfo {
@@ -271,6 +285,15 @@ export interface RemoteAccessStatus {
   cloudflaredInstalled: boolean;
   cloudflaredPath?: string;
   devices: RemoteDeviceInfo[];
+  /** Paired (not necessarily connected) device sessions, for revoke UI. */
+  pairedDevices?: Array<Pick<RemoteDeviceSession, 'id' | 'userAgent' | 'ip' | 'createdAt' | 'lastSeenAt'>>;
+  /** Expiry (epoch ms) of the current one-time pairing code shown in the QR. */
+  pairingExpiresAt?: number;
+  /** True when serving plain HTTP on a LAN interface (no TLS). */
+  insecureTransport?: boolean;
+  /** LAN mode: selectable local interfaces and the currently bound address. */
+  lanInterfaces?: Array<{ name: string; address: string; tailscale: boolean }>;
+  lanBindAddress?: string;
   error?: string;
   logs: string[];
 }
@@ -317,6 +340,9 @@ export interface AppSettings {
   codexCommand?: string;
   savedWorkspace?: SavedWorkspaceState;
   remoteAccess?: RemoteAccessSettings;
+  /** Opt-in: auto-terminate sessions the user closed (hidden tabs) after N idle minutes. Default off. */
+  autoReapIdleSessions?: boolean;
+  idleReapMinutes?: number;
 }
 
 export interface HistoryScanResult {
@@ -480,6 +506,7 @@ export interface TermDeskAPI {
   startRemoteAccess: () => Promise<RemoteAccessStatus>;
   stopRemoteAccess: () => Promise<RemoteAccessStatus>;
   rotateRemoteToken: () => Promise<RemoteAccessStatus>;
+  refreshRemotePairingCode: () => Promise<RemoteAccessStatus>;
   disconnectRemoteDevice: (deviceId?: string) => Promise<RemoteAccessStatus>;
   installCloudflared: () => Promise<{ ok: boolean; path?: string; error?: string }>;
   onRemoteStatus: (cb: (status: RemoteAccessStatus) => void) => () => void;
@@ -548,4 +575,18 @@ declare global {
   interface Window {
     termdesk: TermDeskAPI;
   }
+}
+
+/**
+ * Secrets (webhookUrl, remoteAccess.authToken, remoteAccess.namedTunnelToken) are never sent
+ * to the renderer in clear text. They are returned as SECRET_MASK + last 4 chars (or '' if unset).
+ * Any incoming update whose value starts with SECRET_MASK means "unchanged — keep stored value".
+ */
+export const SECRET_MASK = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+export function isMaskedSecret(v: unknown): boolean {
+  return typeof v === 'string' && v.startsWith(SECRET_MASK);
+}
+export function maskSecret(v: string | undefined | null): string {
+  if (!v) return '';
+  return SECRET_MASK + v.slice(-4);
 }
