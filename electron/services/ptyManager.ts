@@ -53,11 +53,163 @@ function stripAnsi(input: string): string {
   return input.replace(ANSI_REGEX, '');
 }
 
+let cachedPathDirs: { dirs: string[]; at: number } | null = null;
+
+function expandEnvVars(input: string): string {
+  return input.replace(/%([^%]+)%/g, (_m, name: string) => {
+    const val = process.env[name] || process.env[name.toUpperCase()];
+    return val ?? `%${name}%`;
+  });
+}
+
+function readRegistryPath(hiveKey: string): string {
+  try {
+    const out = execFileSync('reg.exe', ['query', hiveKey, '/v', 'Path'], {
+      encoding: 'utf8',
+      timeout: 2000,
+      windowsHide: true,
+    });
+    const m = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
+    return m ? expandEnvVars(m[1].trim()) : '';
+  } catch {
+    return '';
+  }
+}
+
+function getFreshWindowsPathDirs(): string[] {
+  if (cachedPathDirs && Date.now() - cachedPathDirs.at < 30_000) {
+    return cachedPathDirs.dirs;
+  }
+  const home = os.homedir();
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+
+  const rawSegments: string[] = [];
+  if (process.env.PATH) rawSegments.push(...process.env.PATH.split(';'));
+  if (process.platform === 'win32') {
+    const userPath = readRegistryPath('HKCU\\Environment');
+    const machinePath = readRegistryPath(
+      'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
+    );
+    if (userPath) rawSegments.push(...userPath.split(';'));
+    if (machinePath) rawSegments.push(...machinePath.split(';'));
+  }
+
+  // Standard Windows CLI install locations
+  rawSegments.push(
+    path.join(appData, 'npm'),
+    path.join(localAppData, 'pnpm'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, 'scoop', 'shims'),
+    path.join(home, '.codex', 'bin'),
+    path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+    path.join(localAppData, 'Microsoft', 'WindowsApps')
+  );
+
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  for (const seg of rawSegments) {
+    const clean = seg.trim().replace(/^"|"$/g, '');
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(clean);
+  }
+
+  cachedPathDirs = { dirs, at: Date.now() };
+  return dirs;
+}
+
+function findBundledCodexBinary(): string | undefined {
+  const home = os.homedir();
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+
+  // 1) Official VS Code / Cursor / Windsurf / Antigravity OpenAI Codex extension bundled binary
+  const extRoots = [
+    path.join(home, '.vscode', 'extensions'),
+    path.join(home, '.vscode-insiders', 'extensions'),
+    path.join(home, '.cursor', 'extensions'),
+    path.join(home, '.windsurf', 'extensions'),
+    path.join(home, '.antigravity', 'extensions'),
+    path.join(localAppData, 'Programs', 'codex'),
+  ];
+
+  const candidates: Array<{ file: string; mtime: number }> = [];
+  for (const root of extRoots) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      const entries = fs.readdirSync(root, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (!/^openai\.(chatgpt|codex)/i.test(entry.name)) continue;
+        const base = path.join(root, entry.name);
+        const subPaths = [
+          path.join(base, 'bin', 'windows-x86_64', 'codex.exe'),
+          path.join(base, 'bin', 'windows-aarch64', 'codex.exe'),
+          path.join(base, 'bin', 'codex.exe'),
+        ];
+        for (const p of subPaths) {
+          if (fs.existsSync(p)) {
+            const st = fs.statSync(p);
+            candidates.push({ file: p, mtime: st.mtimeMs });
+          }
+        }
+      }
+    } catch {
+      // ignore unreadable extension dir
+    }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.mtime - a.mtime);
+    return candidates[0].file;
+  }
+
+  // 2) Global npm @openai/codex binary fallback
+  const npmCodexPaths = [
+    path.join(appData, 'npm', 'codex.cmd'),
+    path.join(appData, 'npm', 'codex.exe'),
+    path.join(appData, 'npm', 'node_modules', '@openai', 'codex', 'bin', 'codex.exe'),
+    path.join(localAppData, 'pnpm', 'codex.cmd'),
+    path.join(localAppData, 'pnpm', 'codex.exe'),
+  ];
+  for (const p of npmCodexPaths) {
+    if (fs.existsSync(p)) return p;
+  }
+
+  return undefined;
+}
+
 function whereFirst(command: string): string | undefined {
   if (!command) return undefined;
   if (path.isAbsolute(command) && fs.existsSync(command)) {
     return command;
   }
+
+  // 1) Fast direct lookup across live Registry PATH + current PATH + standard Windows CLI dirs
+  const hasExt = /\.(exe|cmd|bat|ps1)$/i.test(command);
+  const exts = hasExt ? [''] : ['.exe', '.cmd', '.bat', '.ps1', ''];
+  const dirs = getFreshWindowsPathDirs();
+
+  for (const ext of exts) {
+    for (const dir of dirs) {
+      const candidate = path.join(dir, `${command}${ext}`);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // ignore permission error on protected dir
+      }
+    }
+  }
+
+  // 2) Fallback to where.exe
   try {
     const out = execFileSync('where.exe', [command], {
       encoding: 'utf8',
@@ -68,19 +220,26 @@ function whereFirst(command: string): string | undefined {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    // Prefer .exe over .cmd over .ps1
     const exe = lines.find((l) => l.toLowerCase().endsWith('.exe'));
     if (exe) return exe;
     const cmd = lines.find((l) => l.toLowerCase().endsWith('.cmd'));
     if (cmd) return cmd;
-    return lines[0];
+    if (lines[0]) return lines[0];
   } catch {
-    return undefined;
+    // not in current PATH
   }
+
+  // 3) Special auto-discovery for OpenAI Codex CLI (VS Code/Cursor extension or npm global)
+  if (/^codex(\.exe|\.cmd)?$/i.test(command.trim())) {
+    const bundled = findBundledCodexBinary();
+    if (bundled) return bundled;
+  }
+
+  return undefined;
 }
 
 /**
- * Resolves npm .cmd shims (like claude.cmd) directly to [node.exe, script.js, ...args]
+ * Resolves npm .cmd shims (like claude.cmd / codex.cmd) directly to [node.exe, script.js, ...args]
  * to avoid cmd.exe wrapper quirks ("Terminate batch job (Y/N)?") on Windows ConPTY.
  */
 function resolveWindowsCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
@@ -102,16 +261,16 @@ function resolveWindowsCommand(commandName: string, extraArgs: string[]): Resolv
   if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
     try {
       const content = fs.readFileSync(found, 'utf8');
-      // Direct native binary shim: "%dp0%\node_modules\@anthropic-ai\claude-code\bin\claude.exe" %*
-      const exeMatch = content.match(/"%dp0%\\([^"]+\.exe)"/i);
+      // Direct native binary shim: "%dp0%\node_modules\...\bin\claude.exe" or "%~dp0..."
+      const exeMatch = content.match(/"%(?:~?dp0%?)\\?([^"]+\.exe)"/i);
       if (exeMatch) {
         const exePath = path.resolve(path.dirname(found), exeMatch[1]);
         if (fs.existsSync(exePath)) {
           return { file: exePath, args: extraArgs };
         }
       }
-      // Typical npm Node shim: "%_prog%" "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" %*
-      const match = content.match(/"%dp0%\\([^"]+\.(?:js|mjs|cjs))"/i);
+      // Typical npm Node shim: "%_prog%" "%dp0%\node_modules\...\cli.js" %*
+      const match = content.match(/"%(?:~?dp0%?)\\?([^"]+\.(?:js|mjs|cjs))"/i);
       if (match) {
         const scriptPath = path.resolve(path.dirname(found), match[1]);
         const nodeExe = whereFirst('node.exe') || whereFirst('node') || 'node.exe';
@@ -252,6 +411,14 @@ export class PtyManager extends EventEmitter {
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';
     env.FORCE_COLOR = '1';
+    // Inject fresh Windows Registry PATH + standard CLI dirs so newly installed tools work immediately
+    const freshPath = getFreshWindowsPathDirs().join(';');
+    if (freshPath) {
+      for (const k of Object.keys(env)) {
+        if (k.toLowerCase() === 'path') delete env[k];
+      }
+      env.PATH = freshPath;
+    }
 
     const userArgs = Array.isArray(req.extraArgs) ? req.extraArgs.filter(Boolean) : [];
 
