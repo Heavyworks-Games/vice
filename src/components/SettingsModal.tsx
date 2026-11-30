@@ -335,6 +335,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     quakeShortcut: settings.quakeShortcut !== undefined ? settings.quakeShortcut : 'Alt+Space',
     autoReapIdleSessions: Boolean(settings.autoReapIdleSessions),
     idleReapMinutes: Math.max(1, Math.min(1440, Number(settings.idleReapMinutes) || 5)),
+    uiScale: String(Number(settings.uiScale) > 0 ? Number(settings.uiScale) : 0),
     notifyOnWaiting: settings.notifyOnWaiting,
     notifyOnDone: settings.notifyOnDone,
     soundAlerts: Boolean(settings.soundAlerts),
@@ -358,6 +359,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [quakeShortcut, setQuakeShortcut] = useState(initial.quakeShortcut);
   const [autoReapIdleSessions, setAutoReapIdleSessions] = useState(initial.autoReapIdleSessions);
   const [idleReapMinutes, setIdleReapMinutes] = useState<number>(initial.idleReapMinutes);
+  const [uiScale, setUiScale] = useState<string>(initial.uiScale);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -394,6 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     quakeShortcut,
     autoReapIdleSessions,
     idleReapMinutes,
+    uiScale,
     notifyOnWaiting,
     notifyOnDone,
     soundAlerts,
@@ -433,6 +436,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await onSave({
         fontSize: Math.max(10, Math.min(24, Number(fontSize) || 13)),
+        uiScale: Number(uiScale) || 0,
         fontFamily,
         theme,
         smoothCursor,
@@ -821,6 +825,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       title: 'Typography',
       description: 'Terminal font, size and cursor feel.',
       rows: [
+        {
+          id: 'ui-scale',
+          label: 'Interface scale',
+          help: 'Zooms the whole app: sidebar, tabs, menus and dialogs. Auto enlarges it on 4K / high-resolution displays. Terminal text follows Font size.',
+          keywords: 'ui zoom scale 4k hidpi dpi bigger smaller text size interface readability',
+          control: (
+            <Segmented
+              label="Interface scale"
+              value={uiScale}
+              onChange={setUiScale}
+              options={[
+                { value: '0', label: 'Auto' },
+                { value: '0.9', label: '90%' },
+                { value: '1', label: '100%' },
+                { value: '1.1', label: '110%' },
+                { value: '1.25', label: '125%' },
+                { value: '1.4', label: '140%' },
+                { value: '1.5', label: '150%' },
+              ]}
+            />
+          ),
+        },
         {
           id: 'font-size',
           label: 'Font size',

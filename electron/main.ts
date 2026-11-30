@@ -281,7 +281,38 @@ function toggleQuakeWindow(): void {
   }
 }
 
+/**
+ * Whole-UI zoom. uiScale 0 = auto: large DIP work areas (4K at 100-150% Windows scaling)
+ * get a bigger UI so 12px labels stay readable; explicit values are used as-is.
+ */
+export function resolveUiScale(s: AppSettings | undefined, win: BrowserWindow | null): number {
+  const explicit = Number(s?.uiScale);
+  if (Number.isFinite(explicit) && explicit > 0) return Math.max(0.8, Math.min(1.6, explicit));
+  try {
+    const display = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay();
+    const w = display.workAreaSize.width;
+    if (w >= 3200) return 1.25;
+    if (w >= 2400) return 1.15;
+  } catch {
+    // screen not ready
+  }
+  return 1;
+}
+
+function applyUiScale(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const factor = resolveUiScale(settingsStore?.get(), mainWindow);
+    if (Math.abs(mainWindow.webContents.getZoomFactor() - factor) > 0.001) {
+      mainWindow.webContents.setZoomFactor(factor);
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 function applySystemIntegrationSettings(s: AppSettings): void {
+  applyUiScale();
   // 1) Start with Windows (packaged app only so dev electron.exe isn't registered)
   if (process.platform === 'win32' && app.isPackaged) {
     try {
@@ -371,6 +402,14 @@ function createWindow(): void {
   };
   mainWindow.on('resize', scheduleBoundsSave);
   mainWindow.on('move', scheduleBoundsSave);
+
+  // Interface scale: apply on every load and re-evaluate "Auto" when the window lands on
+  // another monitor (4K vs 1080p) or display scaling changes.
+  mainWindow.webContents.on('did-finish-load', applyUiScale);
+  mainWindow.on('moved', applyUiScale);
+  const onDisplayMetrics = () => applyUiScale();
+  screen.on('display-metrics-changed', onDisplayMetrics);
+  mainWindow.on('closed', () => screen.removeListener('display-metrics-changed', onDisplayMetrics));
 
   // Minimize to System Tray on close unless explicitly quitting from Tray
   mainWindow.on('close', (e) => {

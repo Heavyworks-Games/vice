@@ -84,7 +84,15 @@ const RENDERER_SETTABLE_KEYS = new Set<keyof AppSettings>([
   'savedWorkspace',
   'autoReapIdleSessions',
   'idleReapMinutes',
+  'uiScale',
 ]);
+
+/** 0 = auto (picked from the display), otherwise a zoom factor clamped to 0.8-1.6. */
+export function normalizeUiScale(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(Math.max(0.8, Math.min(1.6, n)) * 100) / 100;
+}
 
 const BOOLEAN_KEYS = new Set<keyof AppSettings>([
   'smoothCursor',
@@ -174,6 +182,8 @@ export function sanitizeRendererSettingsPatch(input: unknown): {
       patch[key] = Math.max(8, Math.min(40, n));
     } else if (key === 'idleReapMinutes') {
       patch[key] = clampIdleReapMinutes(value);
+    } else if (key === 'uiScale') {
+      patch[key] = normalizeUiScale(value);
     } else if (key === 'webhookUrl') {
       const s = typeof value === 'string' ? value.trim() : '';
       if (s && !isMaskedSecret(s) && !/^https?:\/\//i.test(s)) {
@@ -306,6 +316,7 @@ function createDefaultSettings(): AppSettings {
     remoteAccess: createDefaultRemoteSettings(),
     autoReapIdleSessions: false,
     idleReapMinutes: 5,
+    uiScale: 0,
   };
 }
 
@@ -529,6 +540,7 @@ export class SettingsStore {
       trashedChats: Array.isArray(parsed.trashedChats) ? parsed.trashedChats : [],
       autoReapIdleSessions: Boolean(parsed.autoReapIdleSessions),
       idleReapMinutes: clampIdleReapMinutes(parsed.idleReapMinutes ?? 5),
+      uiScale: normalizeUiScale(parsed.uiScale),
       remoteAccess: {
         ...createDefaultRemoteSettings(),
         // keeps deviceSessions / lanBindAddress and any other remote fields as stored
