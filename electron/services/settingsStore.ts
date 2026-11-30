@@ -463,6 +463,51 @@ export class SettingsStore {
       }
     }
 
+    // Also merge MCP server configs (global mcpServers + per-project mcpServers) from ~/.claude.json
+    // into <targetDir>/.claude.json while keeping oauthAccount & auth completely isolated!
+    const defaultClaudeJson = path.join(os.homedir(), '.claude.json');
+    const targetClaudeJson = path.join(targetDir, '.claude.json');
+    if (fs.existsSync(defaultClaudeJson)) {
+      try {
+        const srcObj = JSON.parse(fs.readFileSync(defaultClaudeJson, 'utf8')) as Record<string, unknown>;
+        const destObj = fs.existsSync(targetClaudeJson)
+          ? (JSON.parse(fs.readFileSync(targetClaudeJson, 'utf8')) as Record<string, unknown>)
+          : {};
+
+        let mcpChanged = false;
+        if (srcObj.mcpServers && typeof srcObj.mcpServers === 'object') {
+          destObj.mcpServers = {
+            ...((destObj.mcpServers as Record<string, unknown>) || {}),
+            ...(srcObj.mcpServers as Record<string, unknown>),
+          };
+          mcpChanged = true;
+        }
+        if (srcObj.projects && typeof srcObj.projects === 'object') {
+          const srcProjs = srcObj.projects as Record<string, Record<string, unknown>>;
+          const destProjs = ((destObj.projects as Record<string, Record<string, unknown>>) || {});
+          for (const [projKey, projVal] of Object.entries(srcProjs)) {
+            if (projVal && projVal.mcpServers && typeof projVal.mcpServers === 'object') {
+              destProjs[projKey] = {
+                ...(destProjs[projKey] || {}),
+                mcpServers: {
+                  ...((destProjs[projKey]?.mcpServers as Record<string, unknown>) || {}),
+                  ...(projVal.mcpServers as Record<string, unknown>),
+                },
+              };
+              mcpChanged = true;
+            }
+          }
+          if (mcpChanged) destObj.projects = destProjs;
+        }
+        if (mcpChanged) {
+          fs.writeFileSync(targetClaudeJson, JSON.stringify(destObj, null, 2), 'utf8');
+          synced.push('MCP servers (.claude.json)');
+        }
+      } catch (err) {
+        errors.push(`MCP sync: ${(err as Error).message}`);
+      }
+    }
+
     return { ok: errors.length === 0, synced, errors };
   }
 

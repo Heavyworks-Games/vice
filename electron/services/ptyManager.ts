@@ -810,10 +810,71 @@ export class PtyManager extends EventEmitter {
     this.sessions.delete(sessionId);
   }
 
+  private detectActiveClaudeSessionId(live: LiveSession): string | undefined {
+    try {
+      const profile = this.settingsStore.getProfileById(live.meta.profileId);
+      const projectsRoot = path.join(profile.configDir, 'projects');
+      if (!fs.existsSync(projectsRoot)) return undefined;
+
+      const encoded = live.meta.cwd ? live.meta.cwd.replace(/[:\\/ ]/g, '-') : '';
+      let targetDir: string | null = null;
+      if (encoded) {
+        const exact = path.join(projectsRoot, encoded);
+        if (fs.existsSync(exact)) {
+          targetDir = exact;
+        } else {
+          for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+            if (d.isDirectory() && d.name.toLowerCase() === encoded.toLowerCase()) {
+              targetDir = path.join(projectsRoot, d.name);
+              break;
+            }
+          }
+        }
+      }
+      if (!targetDir) return undefined;
+
+      let bestId: string | undefined;
+      let bestMtime = 0;
+      for (const entry of fs.readdirSync(targetDir)) {
+        if (!entry.endsWith('.jsonl') || entry.startsWith('agent-')) continue;
+        const full = path.join(targetDir, entry);
+        const st = fs.statSync(full);
+        if (st.mtimeMs >= live.meta.createdAt - 15_000 && st.mtimeMs > bestMtime) {
+          bestMtime = st.mtimeMs;
+          bestId = entry.slice(0, -6);
+        }
+      }
+      return bestId;
+    } catch {
+      return undefined;
+    }
+  }
+
   restart(sessionId: string): TerminalSession | null {
     const live = this.sessions.get(sessionId);
     if (!live) return null;
-    const req = { ...live.request };
+    const req: CreateSessionRequest = {
+      ...live.request,
+      forkSession: false,
+    };
+
+    // Preserve the active conversation on Restart instead of wiping to a blank session!
+    if (!req.resumeId) {
+      if (req.tool === 'claude') {
+        const detectedId = this.detectActiveClaudeSessionId(live);
+        if (detectedId) {
+          req.resumeId = detectedId;
+        } else if (live.meta.lastActivityAt > live.meta.createdAt + 4000) {
+          req.continueLatest = true;
+        }
+      } else if (
+        (req.tool === 'agy' || req.tool === 'codex') &&
+        live.meta.lastActivityAt > live.meta.createdAt + 4000
+      ) {
+        req.continueLatest = true;
+      }
+    }
+
     this.kill(sessionId);
     return this.createSession(req, sessionId);
   }
