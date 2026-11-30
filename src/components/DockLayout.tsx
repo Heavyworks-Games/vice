@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   computeDockGeometry,
   type DockLeaf,
@@ -30,6 +30,9 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
   renderBackground,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  // Splitter currently being dragged: keeps its highlight on and stops panes (xterm selection,
+  // preview iframes) from swallowing the drag while the pointer crosses them.
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
 
   // Always lay out the full tree; zoom only changes which slot is visible (and maximised), so the
   // other panes stay mounted with their previous size instead of being torn down.
@@ -55,6 +58,7 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
     const minPct = Math.min(12, pairTotal / 3);
 
     document.body.style.cursor = isRow ? 'col-resize' : 'row-resize';
+    setDraggingKey(splitter.key);
 
     const onMove = (ev: MouseEvent) => {
       const curPos = isRow ? ev.clientX : ev.clientY;
@@ -69,6 +73,7 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
 
     const onUp = () => {
       document.body.style.cursor = '';
+      setDraggingKey(null);
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
     };
@@ -78,7 +83,7 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
   };
 
   return (
-    <div ref={hostRef} className="dock-flat-host">
+    <div ref={hostRef} className={`dock-flat-host ${draggingKey ? 'is-resizing' : ''}`}>
       {/* Every leaf is a direct child keyed by sessionId -> ZERO xterm unmount & instant 0ms snap on split close */}
       {leaves.map(({ leaf, left, top, width, height }) => {
         const slotKey = leaf.sessionId ? `sess-${leaf.sessionId}` : leaf.id;
@@ -125,7 +130,9 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
         splitters.map((sp) => (
           <div
             key={sp.key}
-            className={`dock-flat-splitter dock-flat-splitter-${sp.direction}`}
+            className={`dock-flat-splitter dock-flat-splitter-${sp.direction} ${
+              draggingKey === sp.key ? 'is-dragging' : ''
+            }`}
             style={
               sp.direction === 'row'
                 ? { left: `${sp.left}%`, top: `${sp.top}%`, height: `${sp.height}%` }

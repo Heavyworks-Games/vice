@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './app-shell.css';
 import {
   Activity,
   ArrowUpCircle,
+  ArrowDown,
+  ArrowUp,
   BellRing,
   Check,
   ChevronDown,
@@ -10,15 +13,19 @@ import {
   ExternalLink,
   EyeOff,
   FileDiff,
+  Folder,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   History,
+  Keyboard,
   KeyRound,
   Loader2,
   Maximize2,
   Minus,
   Palette,
   Pencil,
+  Pin,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -44,6 +51,7 @@ import type {
   HistoryItem,
   PreviewTab,
   PromptSnippet,
+  SessionStatus,
   RemoteAccessStatus,
   SavedWorkspaceState,
   TerminalSession,
@@ -85,6 +93,7 @@ import { ViceLogo } from './components/ViceLogo';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
 import { getTerminalTheme, TERMINAL_THEMES } from './shared/themes';
 import { isRemoteBrowserMode } from './remote/webTransport';
+import { resolveChatTitle } from './shared/chatTitle';
 
 function playSoftChime(kind: 'waiting' | 'done'): void {
   try {
@@ -130,6 +139,400 @@ function formatResetCountdown(resetsAt?: number): string {
   const mins = totalMins % 60;
   if (hrs > 0) return `${hrs}h ${mins}m`;
   return `${mins}m`;
+}
+
+const TOOL_LABEL: Record<ToolKind, string> = {
+  claude: 'Claude',
+  agy: 'AGY',
+  codex: 'Codex',
+  shell: 'Shell',
+};
+
+const STATUS_LABEL: Record<SessionStatus, string> = {
+  starting: 'Starting…',
+  running: 'Working',
+  idle: 'Idle · ready for input',
+  waiting: 'Waiting for you',
+  exited: 'Exited',
+};
+
+function folderBaseName(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed || p;
+}
+
+function parentDirOf(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return idx > 0 ? trimmed.slice(0, idx) : trimmed;
+}
+
+function sameFolder(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const norm = (v: string) => v.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase();
+  return norm(a) === norm(b);
+}
+
+function formatRelativeTime(ts: number): string {
+  if (!ts) return '';
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return 'just now';
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+type StatusDensity = 'full' | 'compact' | 'tight' | 'min';
+
+const START_TOOLS: Array<{ tool: ToolKind; label: string; hint: string; key: string }> = [
+  { tool: 'claude', label: 'Claude', hint: 'Claude Code', key: '1' },
+  { tool: 'agy', label: 'AGY', hint: 'Antigravity', key: '2' },
+  { tool: 'codex', label: 'Codex', hint: 'OpenAI Codex', key: '3' },
+  { tool: 'shell', label: 'Shell', hint: 'Plain terminal', key: '4' },
+];
+
+const START_SHORTCUTS: Array<{ keys: string[]; label: string }> = [
+  { keys: ['Ctrl', 'K'], label: 'Command palette' },
+  { keys: ['Ctrl', 'Shift', 'T'], label: 'New tab' },
+  { keys: ['Ctrl', 'Shift', 'P'], label: 'Find file' },
+  { keys: ['Ctrl', 'Tab'], label: 'Next tab' },
+  { keys: ['Ctrl', '1–9'], label: 'Jump to tab' },
+  { keys: ['Alt', 'W'], label: 'Next waiting session' },
+  { keys: ['Ctrl', 'Shift', 'Z'], label: 'Maximize pane' },
+  { keys: ['Ctrl', 'Shift', 'B'], label: 'Broadcast prompt' },
+  { keys: ['Ctrl', '\\'], label: 'Toggle sidebar' },
+  { keys: ['Ctrl', '+ / −'], label: 'Font size' },
+];
+
+function greetingForNow(): string {
+  const h = new Date().getHours();
+  if (h < 5) return 'Working late';
+  if (h < 12) return 'Good morning';
+  if (h < 18) return 'Good afternoon';
+  return 'Good evening';
+}
+
+interface StartPageProps {
+  leafId: string;
+  folders: WorkspaceFolder[];
+  selectedFolder: string | null;
+  historyItems: HistoryItem[];
+  chatAliases: Record<string, string>;
+  trashedChats: TrashedChatEntry[];
+  backgroundSessions: TerminalSession[];
+  activeProfile: ClaudeProfile;
+  tools: ToolAvailability | null;
+  isScanning: boolean;
+  onLaunch: (tool: ToolKind, cwd: string, leafId: string) => void;
+  onSelectFolder: (path: string) => void;
+  onAddFolder: () => void;
+  onResume: (item: HistoryItem) => void;
+  onFocusSession: (id: string) => void;
+  onOpenPalette: () => void;
+}
+
+/** Launchpad shown in the (single, empty) dock pane when nothing is docked. */
+function StartPage({
+  leafId,
+  folders,
+  selectedFolder,
+  historyItems,
+  chatAliases,
+  trashedChats,
+  backgroundSessions,
+  activeProfile,
+  tools,
+  isScanning,
+  onLaunch,
+  onSelectFolder,
+  onAddFolder,
+  onResume,
+  onFocusSession,
+  onOpenPalette,
+}: StartPageProps) {
+  const launchCwd = selectedFolder || '';
+
+  const recentProjects = useMemo(() => {
+    const sorted = [...folders].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return (b.lastActivityAt || 0) - (a.lastActivityAt || 0);
+    });
+    return sorted.slice(0, 6);
+  }, [folders]);
+
+  const recentChats = useMemo(() => {
+    const trashed = new Set(trashedChats.map((t) => `${t.tool}:${t.id}`));
+    return historyItems
+      .filter((h) => !trashed.has(`${h.tool}:${h.id}`))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 6);
+  }, [historyItems, trashedChats]);
+
+  // 1–4 launch a tool while the start page is showing (never while typing in an input or a modal).
+  const launchRef = useRef({ onLaunch, launchCwd, leafId });
+  launchRef.current = { onLaunch, launchCwd, leafId };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return;
+      if (isTypingTarget(e.target)) return;
+      if (document.querySelector('.modal-backdrop, [role="dialog"], .term-context-menu')) return;
+      const entry = START_TOOLS.find((t) => t.key === e.key);
+      if (!entry) return;
+      e.preventDefault();
+      const cur = launchRef.current;
+      cur.onLaunch(entry.tool, cur.launchCwd, cur.leafId);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const toolMissing = (tool: ToolKind): boolean => {
+    if (!tools) return false;
+    if (tool === 'claude') return !tools.claude.found;
+    if (tool === 'agy') return !tools.agy.found;
+    if (tool === 'codex') return tools.codex ? !tools.codex.found : false;
+    return false;
+  };
+
+  return (
+    <div className="start-page">
+      <div className="start-inner">
+        <header className="start-hero">
+          <div className="start-hero-logo">
+            <ViceLogo size={34} />
+          </div>
+          <div className="start-hero-text">
+            <h1>{greetingForNow()}</h1>
+            <p>
+              Launch in{' '}
+              {launchCwd ? (
+                <span className="start-cwd-pill" title={launchCwd}>
+                  <Folder size={11} />
+                  {folderBaseName(launchCwd)}
+                </span>
+              ) : (
+                <span className="start-cwd-pill muted">home folder</span>
+              )}
+              <span className="start-hero-sub"> · pick a project below to change</span>
+            </p>
+          </div>
+          <button className="start-palette-btn" onClick={onOpenPalette} title="Command palette">
+            <Search size={12} />
+            <span>Search everything</span>
+            <span className="kbd">Ctrl K</span>
+          </button>
+        </header>
+
+        <section className="start-launch-grid" aria-label="Start a session">
+          {START_TOOLS.map((t) => {
+            const missing = toolMissing(t.tool);
+            return (
+              <button
+                key={t.tool}
+                className={`start-launch-card tool-${t.tool} ${missing ? 'is-missing' : ''}`}
+                onClick={() => onLaunch(t.tool, launchCwd, leafId)}
+                title={
+                  missing
+                    ? `${t.hint} was not found on PATH — launching may fail`
+                    : `Start ${t.hint}${launchCwd ? ` in ${launchCwd}` : ''} (${t.key})`
+                }
+              >
+                <span className="start-launch-icon">
+                  <ToolLogo tool={t.tool} size={18} />
+                </span>
+                <span className="start-launch-text">
+                  <span className="start-launch-name">{t.label}</span>
+                  <span className="start-launch-hint">
+                    {missing
+                      ? 'Not installed'
+                      : t.tool === 'claude'
+                        ? activeProfile.name
+                        : t.hint}
+                  </span>
+                </span>
+                <span className="kbd start-launch-key">{t.key}</span>
+              </button>
+            );
+          })}
+        </section>
+
+        {backgroundSessions.length > 0 && (
+          <section className="start-section">
+            <div className="start-section-head">
+              <span>Running in background</span>
+              <span className="start-section-count">{backgroundSessions.length}</span>
+            </div>
+            <div className="start-bg-list">
+              {backgroundSessions.slice(0, 8).map((s) => (
+                <button
+                  key={s.id}
+                  className={`start-bg-item st-${s.status}`}
+                  onClick={() => onFocusSession(s.id)}
+                  title={`${s.title}\n${STATUS_LABEL[s.status]}\n${s.cwd}`}
+                >
+                  <span className={`tab-tool-badge st-${s.status}`}>
+                    <ToolLogo tool={s.tool} size={12} />
+                    <span className="tab-status-dot" />
+                  </span>
+                  <span className="start-bg-title">{s.title}</span>
+                  <span className="start-bg-status">{STATUS_LABEL[s.status]}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <div className="start-columns">
+          <section className="start-section">
+            <div className="start-section-head">
+              <span>Recent projects</span>
+              <button className="start-link-btn" onClick={onAddFolder} title="Pin a folder">
+                <FolderPlus size={12} /> Add folder
+              </button>
+            </div>
+            {recentProjects.length === 0 ? (
+              <div className="start-empty-note">
+                {isScanning ? 'Scanning your history…' : 'No projects yet — add a folder to get started.'}
+              </div>
+            ) : (
+              <div className="start-list">
+                {recentProjects.map((f) => {
+                  const isSelected = sameFolder(f.path, selectedFolder);
+                  return (
+                    <div
+                      key={f.path}
+                      role="button"
+                      tabIndex={0}
+                      className={`start-row ${isSelected ? 'is-selected' : ''}`}
+                      onClick={() => onSelectFolder(f.path)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectFolder(f.path);
+                        }
+                      }}
+                      title={`${f.path}\nClick to make this the launch folder`}
+                    >
+                      <span className="start-row-icon">
+                        {f.pinned ? <Pin size={12} /> : <Folder size={12} />}
+                      </span>
+                      <span className="start-row-main">
+                        <span className="start-row-title">{f.name || folderBaseName(f.path)}</span>
+                        <span className="start-row-sub">{parentDirOf(f.path)}</span>
+                      </span>
+                      <span className="start-row-meta">
+                        {f.lastActivityAt ? formatRelativeTime(f.lastActivityAt) : ''}
+                      </span>
+                      <span className="start-row-actions">
+                        {START_TOOLS.map((t) => (
+                          <button
+                            key={t.tool}
+                            className="start-row-launch"
+                            title={`Start ${t.label} in ${f.name || folderBaseName(f.path)}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectFolder(f.path);
+                              onLaunch(t.tool, f.path, leafId);
+                            }}
+                          >
+                            <ToolLogo tool={t.tool} size={12} />
+                          </button>
+                        ))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="start-section">
+            <div className="start-section-head">
+              <span>Recent chats</span>
+              {isScanning && <Loader2 size={12} className="spin start-head-spin" />}
+            </div>
+            {recentChats.length === 0 ? (
+              <div className="start-empty-note">
+                {isScanning ? 'Scanning your history…' : 'Chats you have with Claude, AGY or Codex show up here.'}
+              </div>
+            ) : (
+              <div className="start-list">
+                {recentChats.map((h) => {
+                  const title =
+                    resolveChatTitle(h.title || '', h.cwd || '', chatAliases[`${h.tool}:${h.id}`] || '', h.preview).text ||
+                    'Untitled chat';
+                  return (
+                    <button
+                      key={`${h.tool}:${h.id}:${h.profileId || ''}`}
+                      className="start-row"
+                      onClick={() => onResume(h)}
+                      title={`Resume “${title}”\n${h.cwd}${h.preview ? `\n\n${h.preview.slice(0, 220)}` : ''}`}
+                    >
+                      <span className="start-row-icon tool">
+                        <ToolLogo tool={h.tool} size={12} />
+                      </span>
+                      <span className="start-row-main">
+                        <span className="start-row-title">{title}</span>
+                        <span className="start-row-sub">
+                          {h.cwd ? folderBaseName(h.cwd) : 'Unknown folder'}
+                          {h.gitBranch ? ` · ${h.gitBranch}` : ''}
+                          {typeof h.messageCount === 'number' ? ` · ${h.messageCount} msgs` : ''}
+                        </span>
+                      </span>
+                      <span className="start-row-meta">{formatRelativeTime(h.updatedAt)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <section className="start-section start-shortcuts">
+          <div className="start-section-head">
+            <span>
+              <Keyboard size={12} /> Keyboard
+            </span>
+            <span className="start-section-hint">Drag tabs onto any pane edge to split</span>
+          </div>
+          <div className="start-shortcut-grid">
+            {START_SHORTCUTS.map((sc) => (
+              <div key={sc.label} className="start-shortcut">
+                <span className="start-shortcut-label">{sc.label}</span>
+                <span className="start-shortcut-keys">
+                  {sc.keys.map((k) => (
+                    <span key={k} className="kbd">
+                      {k}
+                    </span>
+                  ))}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
 }
 
 interface ToastItem {
@@ -199,6 +602,18 @@ export default function App() {
   // Tab drag-and-drop state
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const [dragOverEmptyLeafId, setDragOverEmptyLeafId] = useState<string | null>(null);
+
+  // Tabs playing their close animation (the real close/hide runs once it finishes).
+  const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set());
+  const closingTabIdsRef = useRef<Set<string>>(new Set());
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // Status bar: width-driven density (progressively hides lower-priority items)
+  const statusBarRef = useRef<HTMLElement | null>(null);
+  const [statusDensity, setStatusDensity] = useState<StatusDensity>('full');
+  const [statusGit, setStatusGit] = useState<{ cwd: string; git: GitFolderStatus | null } | null>(
+    null
+  );
 
   // Broadcast Multi-Prompt Composer
   const [broadcastOpen, setBroadcastOpen] = useState(false);
@@ -1664,11 +2079,6 @@ export default function App() {
     return m;
   }, [gitDiffTabs]);
 
-  const gitDirtyCount =
-    (selectedFolderGit?.staged || 0) +
-    (selectedFolderGit?.modified || 0) +
-    (selectedFolderGit?.untracked || 0);
-
   const activeTheme = useMemo(
     () => getTerminalTheme(settings?.theme),
     [settings?.theme]
@@ -1731,6 +2141,124 @@ export default function App() {
     [handleHideLeafFromDock, handleTabDismiss]
   );
 
+  // Plays the tab's collapse animation, then runs the real close/hide. The tab keeps its
+  // "closing" look until it actually leaves the tab list (terminate is async), see prune below.
+  const animateTabClose = useCallback((tabId: string, action: () => void) => {
+    if (prefersReducedMotion()) {
+      action();
+      return;
+    }
+    const closing = closingTabIdsRef.current;
+    if (closing.has(tabId)) return;
+    closing.add(tabId);
+    setClosingTabIds(new Set(closing));
+    window.setTimeout(() => {
+      action();
+      // Safety net: if the tab is still around (e.g. close failed), restore it.
+      window.setTimeout(() => {
+        if (closingTabIdsRef.current.delete(tabId)) {
+          setClosingTabIds(new Set(closingTabIdsRef.current));
+        }
+      }, 1500);
+    }, 130);
+  }, []);
+
+  useEffect(() => {
+    const closing = closingTabIdsRef.current;
+    if (closing.size === 0) return;
+    const present = new Set<string>([
+      ...openTabSessions.map((s) => s.id),
+      ...previewTabs.map((t) => t.id),
+      ...gitDiffTabs.map((t) => t.id),
+    ]);
+    let changed = false;
+    for (const id of Array.from(closing)) {
+      if (!present.has(id)) {
+        closing.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) setClosingTabIds(new Set(closing));
+  }, [openTabSessions, previewTabs, gitDiffTabs]);
+
+  // Keep the focused tab scrolled into view in the tab strip.
+  useEffect(() => {
+    if (!focusedSessionId) return;
+    const host = tabsScrollRef.current;
+    if (!host) return;
+    const el = host.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(focusedSessionId)}"]`);
+    if (!el) return;
+    // Scroll only the tab strip itself (scrollIntoView could also nudge overflow:hidden ancestors).
+    const hostRect = host.getBoundingClientRect();
+    const tabRect = el.getBoundingClientRect();
+    if (tabRect.left < hostRect.left) {
+      host.scrollLeft -= hostRect.left - tabRect.left + 8;
+    } else if (tabRect.right > hostRect.right) {
+      host.scrollLeft += tabRect.right - hostRect.right + 8;
+    }
+  }, [focusedSessionId]);
+
+  // Status bar density from its own width (sidebar width changes it too, not just the window).
+  useEffect(() => {
+    const el = statusBarRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      const next: StatusDensity = w >= 900 ? 'full' : w >= 700 ? 'compact' : w >= 520 ? 'tight' : 'min';
+      setStatusDensity((prev) => (prev === next ? prev : next));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Folder the status bar describes: the focused tab's folder, else the sidebar's selection.
+  const statusCwd = useMemo(() => {
+    if (focusedSessionId) {
+      const s = sessionMap.get(focusedSessionId);
+      if (s?.cwd) return s.cwd;
+      const g = gitDiffTabMap.get(focusedSessionId);
+      if (g?.cwd) return g.cwd;
+    }
+    return selectedFolder || '';
+  }, [focusedSessionId, sessionMap, gitDiffTabMap, selectedFolder]);
+  const statusCwdIsSelected = sameFolder(statusCwd, selectedFolder);
+
+  useEffect(() => {
+    if (!statusCwd || statusCwdIsSelected) return;
+    let cancelled = false;
+    window.termdesk
+      .getGitStatus(statusCwd, false)
+      .then((git) => {
+        if (!cancelled) setStatusGit({ cwd: statusCwd, git });
+      })
+      .catch(() => {
+        if (!cancelled) setStatusGit({ cwd: statusCwd, git: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // selectedFolderGit: re-read after pane git actions refresh the selected folder's status
+  }, [statusCwd, statusCwdIsSelected, selectedFolderGit]);
+
+  const statusFolderGit: GitFolderStatus | null = statusCwdIsSelected
+    ? selectedFolderGit
+    : statusGit && statusGit.cwd === statusCwd
+      ? statusGit.git
+      : null;
+  const statusDirtyCount =
+    (statusFolderGit?.staged || 0) +
+    (statusFolderGit?.modified || 0) +
+    (statusFolderGit?.untracked || 0);
+
+  // Exactly one visible pane (single leaf, or a maximized one) -> its actions move into the tab bar.
+  const zoomActiveInTree =
+    zoomedLeafId !== null && leaves.some((l) => l.id === zoomedLeafId);
+  const singleVisibleLeafId: string | null = zoomActiveInTree
+    ? zoomedLeafId
+    : leaves.length === 1
+      ? leaves[0].id
+      : null;
+
   // Stable, id-parameterised pane callbacks so memoised panes don't re-render on every App state
   // change (status ticks, toasts, sidebar / split drag mousemoves...).
   const handlePaneFocus = useCallback((leafId: string) => {
@@ -1774,12 +2302,18 @@ export default function App() {
     [settingsProfiles, activeProfile]
   );
 
-  const renderTerminalPane = (session: TerminalSession, leafId: string, hidden: boolean) => (
+  const renderTerminalPane = (
+    session: TerminalSession,
+    leafId: string,
+    hidden: boolean,
+    headerMode: 'full' | 'tabbar' = 'full'
+  ) => (
     <TerminalPane
       key={session.id}
       session={session}
       leafId={leafId}
       hidden={hidden}
+      headerMode={headerMode}
       focused={!hidden && leafId !== '' && leafId === activeLeaf?.id}
       canZoom={leaves.length > 1}
       isZoomed={leafId !== '' && zoomedLeafId === leafId}
@@ -1821,6 +2355,8 @@ export default function App() {
     const gitDiffTab =
       !session && !previewTab && leaf.sessionId ? gitDiffTabMap.get(leaf.sessionId) : undefined;
     const isFocusedLeaf = !hidden && leaf.id === activeLeaf?.id;
+    const headerMode: 'full' | 'tabbar' =
+      !hidden && leaf.id === singleVisibleLeafId ? 'tabbar' : 'full';
 
     if (gitDiffTab) {
       return (
@@ -1828,6 +2364,7 @@ export default function App() {
           key={gitDiffTab.id}
           tab={gitDiffTab}
           leafId={leaf.id}
+          headerMode={headerMode}
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
@@ -1849,6 +2386,7 @@ export default function App() {
           key={previewTab.id}
           tab={previewTab}
           leafId={leaf.id}
+          headerMode={headerMode}
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
@@ -1863,12 +2401,13 @@ export default function App() {
     }
 
     if (!session) {
+      const isStartPage = leaves.length === 1;
       return (
         <div
           key={leaf.id}
-          className={`terminal-pane ${isFocusedLeaf ? 'focused' : ''} ${
-            dragOverEmptyLeafId === leaf.id ? 'drag-over-session' : ''
-          }`}
+          className={`terminal-pane empty-leaf-pane ${isStartPage ? 'is-start' : ''} ${
+            isFocusedLeaf ? 'focused' : ''
+          } ${dragOverEmptyLeafId === leaf.id ? 'drag-over-session' : ''}`}
           onMouseDown={() => setFocusedLeafId(leaf.id)}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
@@ -1888,103 +2427,70 @@ export default function App() {
             }
           }}
         >
-          <div className="empty-pane">
-            <ViceLogo size={52} />
-            <h2>
-              {sessions.length === 0
-                ? 'Vice Terminal'
-                : 'Sessions Running in Background'}
-            </h2>
-            <p>
-              {sessions.length === 0
-                ? 'Native ConPTY terminals with 0 extra tokens. Launch from the sidebar or drag tabs/headers onto any pane edge to dock 2, 3, 4+ panels.'
-                : `${sessions.length} session(s) running in the background. Open Active in the sidebar to bring one back or terminate it.`}
-            </p>
-
-            <div className="empty-actions">
-              <button
-                className="launch-btn mono-claude"
-                onClick={() =>
-                  handleLaunchNew({
-                    tool: 'claude',
-                    cwd: selectedFolder || '',
-                    targetLeafId: leaf.id,
-                  })
-                }
-              >
-                <ClaudeIcon size={13} className="tool-svg-claude" />
-                Claude ({activeProfile.name})
-              </button>
-              <button
-                className="launch-btn mono-agy"
-                onClick={() =>
-                  handleLaunchNew({
-                    tool: 'agy',
-                    cwd: selectedFolder || '',
-                    targetLeafId: leaf.id,
-                  })
-                }
-              >
-                <AgyIcon size={13} className="tool-svg-agy" />
-                Start AGY
-              </button>
-              <button
-                className="launch-btn"
-                onClick={() =>
-                  handleLaunchNew({
-                    tool: 'codex',
-                    cwd: selectedFolder || '',
-                    targetLeafId: leaf.id,
-                  })
-                }
-              >
-                <CodexIcon size={13} className="tool-svg-codex" />
-                Codex
-              </button>
-              <button
-                className="launch-btn"
-                onClick={() =>
-                  handleLaunchNew({
-                    tool: 'shell',
-                    cwd: selectedFolder || '',
-                    targetLeafId: leaf.id,
-                  })
-                }
-              >
-                <ShellIcon size={13} className="tool-svg-shell" /> Shell
-              </button>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'center',
-                gap: 12,
-                fontSize: 11.5,
-                color: 'var(--text-muted)',
-                marginTop: 6,
+          {isStartPage ? (
+            <StartPage
+              leafId={leaf.id}
+              folders={folders}
+              selectedFolder={selectedFolder}
+              historyItems={historyItems}
+              chatAliases={settings?.chatAliases || {}}
+              trashedChats={settings?.trashedChats || []}
+              backgroundSessions={sessions.filter((s) => !visibleSessionSet.has(s.id))}
+              activeProfile={activeProfile}
+              tools={tools}
+              isScanning={isScanning}
+              onLaunch={(tool, cwd, targetLeafId) => {
+                handleLaunchNew({ tool, cwd, targetLeafId }).catch(() => {});
               }}
-            >
-              <span>
-                <span className="kbd">Ctrl+T</span> New Tab
-              </span>
-              <span>
-                <span className="kbd">Ctrl+K</span> Command Palette
-              </span>
-              <span>
-                <span className="kbd">Ctrl+Scroll</span> Zoom
-              </span>
-              <span>
-                <span className="kbd">Drag &amp; Drop</span> Dock 2 / 3 / 4+ Panes
-              </span>
+              onSelectFolder={setSelectedFolder}
+              onAddFolder={() => {
+                handleAddFolder().catch(() => {});
+              }}
+              onResume={(item) => {
+                handleResumeHistory(item).catch(() => {});
+              }}
+              onFocusSession={(id) => showSessionInDock(id, { targetLeafId: leaf.id })}
+              onOpenPalette={() => {
+                setPaletteMode('all');
+                setPaletteOpen(true);
+              }}
+            />
+          ) : (
+            <div className="empty-pane empty-pane-compact">
+              <div className="empty-pane-title">Empty pane</div>
+              <p>Drop a tab here, or start something new.</p>
+              <div className="empty-actions">
+                {START_TOOLS.map((t) => (
+                  <button
+                    key={t.tool}
+                    className={`launch-btn empty-launch tool-${t.tool}`}
+                    onClick={() =>
+                      handleLaunchNew({
+                        tool: t.tool,
+                        cwd: selectedFolder || '',
+                        targetLeafId: leaf.id,
+                      })
+                    }
+                    title={`Start ${t.hint} in this pane`}
+                  >
+                    <ToolLogo tool={t.tool} size={13} />
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="empty-pane-hint">
+                <span className="kbd">Ctrl</span>
+                <span className="kbd">Shift</span>
+                <span className="kbd">W</span>
+                <span>closes the focused pane</span>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       );
     }
 
-    return renderTerminalPane(session, leaf.id, hidden);
+    return renderTerminalPane(session, leaf.id, hidden, headerMode);
   };
 
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
@@ -2562,11 +3068,6 @@ export default function App() {
           {/* Open Session & File Preview Tabs Bar (drop OS files here to preview inside a tab!) */}
           <div
             className="tabs-bar"
-            onWheel={(e) => {
-              if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                e.currentTarget.scrollLeft += e.deltaY;
-              }
-            }}
             onDragOver={(e) => {
               if (e.dataTransfer.types.includes('Files')) {
                 e.preventDefault();
@@ -2585,200 +3086,235 @@ export default function App() {
               }
             }}
           >
-            {openTabSessions.map((sess, idx) => {
-              const isVisible = visibleSessionSet.has(sess.id);
-              const isFocused = focusedSessionId === sess.id;
-              const isRenaming = renamingSessionId === sess.id;
+            <div
+              className="tabs-scroll"
+              ref={tabsScrollRef}
+              onWheel={(e) => {
+                if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                  e.currentTarget.scrollLeft += e.deltaY;
+                }
+              }}
+            >
+              {openTabSessions.map((sess, idx) => {
+                const isVisible = visibleSessionSet.has(sess.id);
+                const isFocused = focusedSessionId === sess.id;
+                const isRenaming = renamingSessionId === sess.id;
+                const isClosing = closingTabIds.has(sess.id);
+                const statusText = STATUS_LABEL[sess.status] || sess.status;
+                const accountText =
+                  sess.tool === 'claude' && sess.profileName ? ` (${sess.profileName})` : '';
 
-              return (
-                <div
-                  key={sess.id}
-                  draggable={!isRenaming}
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-termdesk-session', sess.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+                return (
+                  <div
+                    key={sess.id}
+                    data-tab-id={sess.id}
+                    draggable={!isRenaming && !isClosing}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                    }}
+                    onDragOver={(e) => {
+                      if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
+                        e.preventDefault();
+                        setDragOverTabId(sess.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTabId === sess.id) setDragOverTabId(null);
+                    }}
+                    onDrop={(e) => {
                       e.preventDefault();
-                      setDragOverTabId(sess.id);
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverTabId === sess.id) setDragOverTabId(null);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragOverTabId(null);
-                    const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
-                    if (draggedId && draggedId !== sess.id) {
-                      handleReorderTabs(draggedId, sess.id);
-                    }
-                  }}
-                  onMouseDown={(e) => {
-                    if (e.button === 1) e.preventDefault();
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
+                      setDragOverTabId(null);
+                      const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+                      if (draggedId && draggedId !== sess.id) {
+                        handleReorderTabs(draggedId, sess.id);
+                      }
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        animateTabClose(sess.id, () => handleTabDismiss(sess));
+                      }
+                    }}
+                    onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      handleTabDismiss(sess);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const x = Math.min(e.clientX, window.innerWidth - 230);
-                    const y = Math.min(e.clientY, window.innerHeight - 210);
-                    setTabMenu({ sessionId: sess.id, x: Math.max(8, x), y: Math.max(8, y) });
-                  }}
-                  className={`session-tab ${
-                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                  } ${dragOverTabId === sess.id ? 'drag-over' : ''}`}
-                  onClick={() => showSessionInDock(sess.id)}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    setRenamingSessionId(sess.id);
-                    setRenameDraft(sess.title);
-                  }}
-                  title={`${sess.title}\n${sess.cwd}\nMiddle-click / ×: hide tab to background (manage/terminate in Sidebar → Active)\nShortcut: Ctrl+${idx + 1} · Drag: dock to any pane edge`}
-                >
-                  <span className={`status-dot ${sess.status}`} />
-                  <ToolLogo tool={sess.tool} size={13} />
-                  {sess.tool === 'claude' && sess.profileColor && (
-                    <span
-                      className="color-dot"
-                      style={{ width: 7, height: 7, background: sess.profileColor }}
-                      title={`Account: ${sess.profileName}`}
-                    />
-                  )}
-                  {isRenaming ? (
-                    <input
-                      className="tab-rename-input"
-                      value={renameDraft}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onBlur={handleCommitRename}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') handleCommitRename();
-                        if (e.key === 'Escape') setRenamingSessionId(null);
+                      const x = Math.min(e.clientX, window.innerWidth - 230);
+                      const y = Math.min(e.clientY, window.innerHeight - 210);
+                      setTabMenu({ sessionId: sess.id, x: Math.max(8, x), y: Math.max(8, y) });
+                    }}
+                    className={`session-tab tool-${sess.tool} st-${sess.status} ${
+                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                    } ${dragOverTabId === sess.id ? 'drag-over' : ''} ${isClosing ? 'is-closing' : ''}`}
+                    onClick={() => showSessionInDock(sess.id)}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setRenamingSessionId(sess.id);
+                      setRenameDraft(sess.title);
+                    }}
+                    title={[
+                      sess.title,
+                      `${TOOL_LABEL[sess.tool]}${accountText} · ${statusText}`,
+                      sess.cwd,
+                      '',
+                      `Ctrl+${idx + 1} · Double-click to rename · Drag onto a pane edge to split`,
+                      'Middle-click / ×: close (active sessions keep running in Sidebar → Active)',
+                    ].join('\n')}
+                  >
+                    <span className={`tab-tool-badge st-${sess.status}`} aria-label={statusText}>
+                      <ToolLogo tool={sess.tool} size={13} />
+                      <span className="tab-status-dot" />
+                    </span>
+                    {sess.tool === 'claude' && sess.profileColor && (
+                      <span
+                        className="color-dot tab-profile-dot"
+                        style={{ background: sess.profileColor }}
+                        title={`Account: ${sess.profileName}`}
+                      />
+                    )}
+                    {isRenaming ? (
+                      <input
+                        className="tab-rename-input"
+                        value={renameDraft}
+                        autoFocus
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onBlur={handleCommitRename}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleCommitRename();
+                          if (e.key === 'Escape') setRenamingSessionId(null);
+                        }}
+                      />
+                    ) : (
+                      <span className="session-tab-title">{sess.title}</span>
+                    )}
+                    {sess.status === 'waiting' && !isRenaming && (
+                      <span className="tab-waiting-pill">Input</span>
+                    )}
+                    <button
+                      className="tab-close"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        animateTabClose(sess.id, () => handleTabDismiss(sess));
                       }}
-                    />
-                  ) : (
-                    <span className="session-tab-title">{sess.title}</span>
-                  )}
-                  <button
-                    className="tab-close"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleTabDismiss(sess);
+                      title={
+                        sess.status === 'running' || sess.status === 'waiting'
+                          ? 'Close tab (still active — keeps running in Sidebar → Active)'
+                          : 'Close tab & free RAM (chat stays saved in Chats)'
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {previewTabs.map((ptab) => {
+                const isVisible = visibleSessionSet.has(ptab.id);
+                const isFocused = focusedSessionId === ptab.id;
+                const isClosing = closingTabIds.has(ptab.id);
+
+                return (
+                  <div
+                    key={ptab.id}
+                    data-tab-id={ptab.id}
+                    draggable={!isClosing}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-termdesk-session', ptab.id);
+                      e.dataTransfer.effectAllowed = 'move';
                     }}
-                    title={
-                      sess.status === 'running' || sess.status === 'waiting'
-                        ? 'Close tab (still active — keeps running in Sidebar → Active)'
-                        : 'Close tab & free RAM (chat stays saved in Chats)'
-                    }
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
-
-            {previewTabs.map((ptab) => {
-              const isVisible = visibleSessionSet.has(ptab.id);
-              const isFocused = focusedSessionId === ptab.id;
-
-              return (
-                <div
-                  key={ptab.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-termdesk-session', ptab.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onMouseDown={(e) => {
-                    if (e.button === 1) e.preventDefault();
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
+                    onMouseDown={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
+                      }
+                    }}
+                    onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      handleClosePreviewTab(ptab.id);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const x = Math.min(e.clientX, window.innerWidth - 230);
-                    const y = Math.min(e.clientY, window.innerHeight - 210);
-                    setTabMenu({ sessionId: ptab.id, x: Math.max(8, x), y: Math.max(8, y) });
-                  }}
-                  className={`session-tab preview-tab ${
-                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                  }`}
-                  onClick={() => showSessionInDock(ptab.id)}
-                  title={`${ptab.path}\nFile Preview Tab · Middle-click / ×: close · Drag: dock to any pane edge`}
-                >
-                  <PreviewFileIcon kind={ptab.kind} size={13} />
-                  <span className="session-tab-title">{ptab.name}</span>
-                  <button
-                    className="tab-close"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleClosePreviewTab(ptab.id);
+                      const x = Math.min(e.clientX, window.innerWidth - 230);
+                      const y = Math.min(e.clientY, window.innerHeight - 210);
+                      setTabMenu({ sessionId: ptab.id, x: Math.max(8, x), y: Math.max(8, y) });
                     }}
-                    title="Close preview tab"
+                    className={`session-tab preview-tab ${
+                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                    } ${isClosing ? 'is-closing' : ''}`}
+                    onClick={() => showSessionInDock(ptab.id)}
+                    title={`${ptab.path}\nFile preview · Middle-click / ×: close · Drag onto a pane edge to split`}
                   >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
+                    <span className="tab-tool-badge">
+                      <PreviewFileIcon kind={ptab.kind} size={13} />
+                    </span>
+                    <span className="session-tab-title">{ptab.name}</span>
+                    <button
+                      className="tab-close"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
+                      }}
+                      title="Close preview tab"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
 
-            {gitDiffTabs.map((gtab) => {
-              const isVisible = visibleSessionSet.has(gtab.id);
-              const isFocused = focusedSessionId === gtab.id;
-              return (
-                <div
-                  key={gtab.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('application/x-termdesk-session', gtab.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                  }}
-                  onMouseDown={(e) => {
-                    if (e.button === 1) e.preventDefault();
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      handleCloseGitDiffTab(gtab.id);
-                    }
-                  }}
-                  className={`session-tab preview-tab ${
-                    isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                  }`}
-                  onClick={() => showSessionInDock(gtab.id)}
-                  title={`${gtab.cwd}\nGit Diff & Commit Review Tab`}
-                >
-                  <FileDiff size={13} color="var(--accent-primary)" />
-                  <span className="session-tab-title">{gtab.name}</span>
-                  <button
-                    className="tab-close"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCloseGitDiffTab(gtab.id);
+              {gitDiffTabs.map((gtab) => {
+                const isVisible = visibleSessionSet.has(gtab.id);
+                const isFocused = focusedSessionId === gtab.id;
+                const isClosing = closingTabIds.has(gtab.id);
+                return (
+                  <div
+                    key={gtab.id}
+                    data-tab-id={gtab.id}
+                    draggable={!isClosing}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-termdesk-session', gtab.id);
+                      e.dataTransfer.effectAllowed = 'move';
                     }}
-                    title="Close Git Diff tab"
+                    onMouseDown={(e) => {
+                      if (e.button === 1) e.preventDefault();
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
+                      }
+                    }}
+                    className={`session-tab preview-tab ${
+                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
+                    } ${isClosing ? 'is-closing' : ''}`}
+                    onClick={() => showSessionInDock(gtab.id)}
+                    title={`${gtab.cwd}\nGit diff & commit review`}
                   >
-                    <X size={12} />
-                  </button>
-                </div>
-              );
-            })}
+                    <span className="tab-tool-badge">
+                      <FileDiff size={13} color="var(--accent-primary)" />
+                    </span>
+                    <span className="session-tab-title">{gtab.name}</span>
+                    <button
+                      className="tab-close"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
+                      }}
+                      title="Close Git Diff tab"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
 
             <button
               className="new-tab-icon-btn"
@@ -2788,15 +3324,21 @@ export default function App() {
               <Plus size={15} />
             </button>
 
+            <div className="tabs-bar-spacer" />
+
             {zoomedLeafId !== null && (
               <button
                 className="zoom-indicator-pill"
                 onClick={() => setZoomedLeafId(null)}
                 title="Restore split layout (Ctrl+Shift+Z)"
               >
-                <Maximize2 size={11} /> Pane Maximized · Restore
+                <Maximize2 size={11} />
+                <span className="zoom-pill-label">Maximized · Restore</span>
               </button>
             )}
+
+            {/* The single visible pane portals its header actions here (headerMode="tabbar"). */}
+            <div id="vice-tabbar-actions" className="tabbar-actions-slot" />
           </div>
 
           {/* Recursive Drag-and-Drop Docking Workspace */}
@@ -2884,41 +3426,81 @@ export default function App() {
           )}
 
           {/* Bottom Status Bar */}
-          <footer className="status-bar">
+          <footer
+            className={`status-bar density-${statusDensity}`}
+            ref={statusBarRef}
+          >
             <div className="status-bar-left">
-              <span className="status-chip">
-                <span
-                  className="status-dot running"
-                  style={{
-                    animation: runningCount ? undefined : 'none',
-                    opacity: runningCount ? 1 : 0.35,
+              {statusCwd ? (
+                <button
+                  className="status-chip sb-folder"
+                  onClick={() => {
+                    const known = folders.find((f) => sameFolder(f.path, statusCwd));
+                    if (known) setSelectedFolder(known.path);
                   }}
-                />
-                {runningCount} running
-              </span>
+                  title={`${statusCwd}\nClick to select this folder in the sidebar`}
+                >
+                  <Folder size={11} />
+                  <span className="sb-ellipsis">{folderBaseName(statusCwd)}</span>
+                </button>
+              ) : (
+                <span className="status-chip muted">No folder selected</span>
+              )}
+
+              {statusFolderGit?.isRepo && statusFolderGit.branch && (
+                <button
+                  className="status-chip sb-branch"
+                  onClick={() => handleOpenGitDiffTab(statusCwd)}
+                  title={`Branch ${statusFolderGit.branch}${
+                    statusDirtyCount > 0 ? ` · ${statusDirtyCount} changed file(s)` : ' · clean'
+                  }\nOpen Git Diff & Commit Review tab`}
+                >
+                  <GitBranch size={11} />
+                  <span className="sb-ellipsis">{statusFolderGit.branch}</span>
+                  {statusDirtyCount > 0 && (
+                    <span className="sb-dirty">{statusDirtyCount}</span>
+                  )}
+                  {(statusFolderGit.ahead || 0) > 0 && (
+                    <span className="sb-ahead sb-p2">
+                      <ArrowUp size={10} />
+                      {statusFolderGit.ahead}
+                    </span>
+                  )}
+                  {(statusFolderGit.behind || 0) > 0 && (
+                    <span className="sb-ahead sb-p2">
+                      <ArrowDown size={10} />
+                      {statusFolderGit.behind}
+                    </span>
+                  )}
+                </button>
+              )}
+
               {waitingSessions.length > 0 && (
-                <button className="status-chip warning" onClick={jumpToNextWaiting}>
-                  <span className="status-dot waiting" />
+                <button
+                  className="status-chip sb-count is-waiting"
+                  onClick={jumpToNextWaiting}
+                  title="Sessions waiting for your input — click to jump to the next one (Alt+W)"
+                >
+                  <span className="sb-dot waiting" />
                   {waitingSessions.length} waiting
                 </button>
               )}
-              <span className="status-chip muted">
-                {visibleSessionIds.length} visible · {sessions.length} open
-              </span>
-              {selectedFolderGit?.isRepo && (
-                <button
-                  className="status-chip"
-                  onClick={() => {
-                    if (selectedFolder) handleOpenGitDiffTab(selectedFolder);
-                  }}
-                  title="Open Git Diff & Commit Review tab"
+              {runningCount > 0 && (
+                <span
+                  className="status-chip sb-count is-working"
+                  title={`${runningCount} session(s) currently working`}
                 >
-                  <GitBranch size={11} />
-                  <span>{selectedFolderGit.branch}</span>
-                  {gitDirtyCount > 0 && (
-                    <span style={{ color: 'var(--accent-claude)' }}>*{gitDirtyCount}</span>
-                  )}
-                </button>
+                  <span className="sb-dot running" />
+                  {runningCount} working
+                </span>
+              )}
+              {backgroundSessionIds.length > 0 && (
+                <span
+                  className="status-chip sb-count muted sb-p3"
+                  title="Open sessions not shown in any pane — manage them in Sidebar → Active"
+                >
+                  {backgroundSessionIds.length} in background
+                </span>
               )}
             </div>
 
@@ -2955,43 +3537,50 @@ export default function App() {
                         refreshDailyUsage(true);
                         setUsagePopoverOpen((v) => !v);
                       }}
-                      title="5-hour & 7-day Claude quota across accounts (click for full breakdown)"
+                      title={
+                        hasOAuth5h
+                          ? `5-hour limit: ${pct5}% used${reset5 ? ` · resets in ${reset5}` : ''}${
+                              hasOAuth7d ? `\nWeekly limit: ${pct7}% used` : ''
+                            }\nClick for the full breakdown across accounts`
+                          : '5-hour & 7-day Claude quota across accounts (click for full breakdown)'
+                      }
                     >
                       {hasOAuth5h ? (
                         <>
                           <span className={`quota-seg ${level5}`}>
+                            <span className="sb-quota-label">5h</span>
                             <span className="status-5h-bar">
                               <span
                                 className="status-5h-fill"
                                 style={{ width: `${Math.max(2, Math.min(100, pct5))}%` }}
                               />
                             </span>
-                            <span>5h {pct5}%</span>
-                            {reset5 && <span className="usage-muted">({reset5})</span>}
+                            <span className="sb-quota-pct">{pct5}%</span>
+                            {reset5 && <span className="sb-reset sb-p2">{reset5}</span>}
                           </span>
                           {hasOAuth7d && (
-                            <span className={`quota-seg ${level7}`}>
-                              <span className="quota-sep">·</span>
+                            <span className={`quota-seg sb-p3 ${level7}`}>
+                              <span className="sb-quota-label">7d</span>
                               <span className="status-5h-bar">
                                 <span
                                   className="status-5h-fill"
                                   style={{ width: `${Math.max(2, Math.min(100, pct7))}%` }}
                                 />
                               </span>
-                              <span>7d {pct7}%</span>
+                              <span className="sb-quota-pct">{pct7}%</span>
                             </span>
                           )}
                         </>
                       ) : activeUsage && activeUsage.window5hTokens > 0 ? (
                         <>
                           <Activity size={11} />
-                          <span>5h: {formatCompactTokens(activeUsage.window5hTokens)}</span>
-                          {reset5 && <span className="usage-muted">· ~{reset5}</span>}
+                          <span>5h {formatCompactTokens(activeUsage.window5hTokens)}</span>
+                          {reset5 && <span className="sb-reset sb-p2">~{reset5}</span>}
                         </>
                       ) : (
                         <>
                           <Activity size={11} />
-                          <span>5h / 7d Limits</span>
+                          <span className="sb-p2">Limits</span>
                         </>
                       )}
                     </button>
@@ -3105,7 +3694,7 @@ export default function App() {
                 );
               })()}
               <button
-                className={`status-chip ${broadcastOpen ? 'active' : ''}`}
+                className={`status-chip sb-broadcast ${broadcastOpen ? 'active' : ''}`}
                 onClick={() => {
                   setBroadcastOpen((v) => {
                     const next = !v;
@@ -3113,35 +3702,40 @@ export default function App() {
                     return next;
                   });
                 }}
-                title="Broadcast Bar (Ctrl+Shift+B)"
+                title="Broadcast a prompt to several sessions (Ctrl+Shift+B)"
               >
-                <Radio size={11} /> Broadcast
+                <Radio size={11} />
+                <span className="sb-p3">Broadcast</span>
               </button>
-              <span className="status-chip muted">
-                <span
-                  className="color-dot"
-                  style={{ width: 6, height: 6, background: activeProfile.color }}
-                />
-                {activeProfile.name}
-              </span>
-              <div className="status-font-control">
+              <button
+                className="status-chip sb-account sb-p1"
+                onClick={() => {
+                  refreshSettings().catch(() => {});
+                  setAccountsModalOpen(true);
+                }}
+                title={`Active Claude account: ${activeProfile.name}\nClick to manage accounts`}
+              >
+                <span className="color-dot" style={{ width: 6, height: 6, background: activeProfile.color }} />
+                <span className="sb-ellipsis sb-p2">{activeProfile.name}</span>
+              </button>
+              <div className="status-font-control" role="group" aria-label="Terminal font size">
                 <button
                   className="status-chip"
-                  title="Decrease font size (Ctrl+Scroll / Ctrl+-)"
+                  title="Decrease font size (Ctrl+- / Ctrl+Scroll)"
                   onClick={() => handleAdjustFontSize(-1)}
                 >
                   A−
                 </button>
                 <button
-                  className="status-chip"
-                  title="Open Font & Theme settings"
+                  className="status-chip sb-font-size"
+                  title="Font & theme settings (Ctrl+0 resets size)"
                   onClick={() => setSettingsModalOpen(true)}
                 >
-                  {settings?.fontSize || 13}px
+                  {settings?.fontSize || 13}
                 </button>
                 <button
                   className="status-chip"
-                  title="Increase font size (Ctrl+Scroll / Ctrl++)"
+                  title="Increase font size (Ctrl++ / Ctrl+Scroll)"
                   onClick={() => handleAdjustFontSize(1)}
                 >
                   A+
