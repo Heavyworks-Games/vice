@@ -32,6 +32,7 @@ interface LiveSession {
   turnArmed: boolean;
   notifiedForTurn: boolean;
   lastNotifiedAt: number;
+  detectedContextLimit?: number;
 }
 
 const MAX_BUFFER_CHARS = 260_000;
@@ -384,6 +385,10 @@ export class PtyManager extends EventEmitter {
     return stripAnsi(live.buffer).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   }
 
+  getDetectedContextLimit(sessionId: string): number | undefined {
+    return this.sessions.get(sessionId)?.detectedContextLimit;
+  }
+
   renameSession(sessionId: string, title: string): TerminalSession | null {
     const live = this.sessions.get(sessionId);
     if (!live) return null;
@@ -635,6 +640,16 @@ export class PtyManager extends EventEmitter {
       const stripped = stripAnsi(data);
       live.tailAnsiStripped = (live.tailAnsiStripped + stripped).slice(-1200);
       live.meta.lastActivityAt = Date.now();
+
+      // Latch Claude Code's real context window straight from its startup banner / /model output
+      if (live.meta.tool === 'claude' && stripped.length > 0) {
+        const recent = live.tailAnsiStripped.slice(-500);
+        if (/\b1m\s*context\b|\[1m\]|\(\s*1m\s*\)|\/\s*1m\b|\/\s*1000k\b|1,000,000\s*tokens/i.test(recent)) {
+          live.detectedContextLimit = 1_000_000;
+        } else if (/\b200k\s*context\b|\[200k\]|\(\s*200k\s*\)|\/\s*200k\b|200,000\s*tokens/i.test(recent)) {
+          live.detectedContextLimit = 200_000;
+        }
+      }
 
       // Only transition back to 'running' if a user-submitted turn is actively armed
       // (prevents TUI status bar redraws / cursor repaints / resizes from spamming notifications!)

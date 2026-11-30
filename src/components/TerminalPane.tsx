@@ -246,7 +246,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
-  const [ctxCapOverride, setCtxCapOverride] = useState<number | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
@@ -992,7 +991,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             </button>
           )}
           {ctxUsage?.available && (() => {
-            const effectiveMax = ctxCapOverride || ctxUsage.maxContextTokens || 200_000;
+            const effectiveMax = ctxUsage.maxContextTokens || 200_000;
             const effectivePct = Math.min(100, Math.round((ctxUsage.contextTokens / effectiveMax) * 100));
             const ctxLabel =
               ctxUsage.contextTokens >= 1_000_000
@@ -1006,24 +1005,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 : `${Math.round(effectiveMax / 1_000)}k`;
             const levelClass =
               effectivePct >= 85 ? 'critical' : effectivePct >= 65 ? 'warn' : '';
-            const cycleCap = (e: React.MouseEvent) => {
-              e.stopPropagation();
-              setCtxCapOverride((prev) => {
-                if (prev === null) return ctxUsage.maxContextTokens >= 1_000_000 ? 200_000 : 1_000_000;
-                if (prev === 1_000_000) return 200_000;
-                return null;
-              });
-            };
             return (
-              <button
-                type="button"
+              <span
                 className={`ctx-usage-pill ${levelClass}`}
-                onClick={cycleCap}
                 title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\nModel: ${
                   ctxUsage.model || 'Claude'
                 }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${
                   ctxUsage.turns
-                } turns · 0 extra tokens\n(Click to toggle 200k / 1M / Auto cap)`}
+                } turns · 0 extra tokens`}
               >
                 <span className="ctx-usage-bar">
                   <span
@@ -1034,7 +1023,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
                 <span>
                   {effectivePct}% · {ctxLabel}/{limitLabel}
                 </span>
-              </button>
+              </span>
             );
           })()}
           <span

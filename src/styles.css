@@ -1672,9 +1672,10 @@ button {
 .pane-header-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .pane-drag-grip {
@@ -1691,9 +1692,12 @@ button {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+  min-width: 48px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 1;
 }
 
 .pane-cwd,
@@ -1701,9 +1705,11 @@ button {
   font-size: 11px;
   color: var(--text-muted);
   font-family: var(--font-mono);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 2;
 }
 
 .profile-tag {
@@ -1723,6 +1729,7 @@ button {
 
 .git-pill {
   height: 20px;
+  max-width: 145px;
   padding: 0 6px;
   border-radius: 4px;
   border: 1px solid var(--border-subtle);
@@ -1733,8 +1740,14 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  overflow: hidden;
   transition: border-color 110ms ease, color 110ms ease;
+}
+.git-pill > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .git-pill:hover {
   border-color: var(--border-default);
@@ -1759,12 +1772,7 @@ button {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  cursor: pointer;
-  transition: border-color 110ms ease, color 110ms ease;
-}
-.ctx-usage-pill:hover {
-  border-color: var(--border-default);
-  color: var(--text-primary);
+  white-space: nowrap;
 }
 .ctx-usage-bar {
   width: 36px;

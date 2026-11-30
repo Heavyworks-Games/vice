@@ -137,6 +137,21 @@ function inspectClaudeProfileCredentials(configDir: string): {
         const stat = fs.statSync(credFile);
         if (stat.size > 10) {
           hasCredentials = true;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(credFile, 'utf8')) as Record<string, unknown>;
+            const oauth = parsed?.claudeAiOauth as Record<string, unknown> | undefined;
+            if (oauth && typeof oauth === 'object') {
+              const sub =
+                (typeof oauth.subscriptionType === 'string' && oauth.subscriptionType) ||
+                (typeof oauth.rateLimitTier === 'string' && oauth.rateLimitTier) ||
+                undefined;
+              if (sub && !planHint) {
+                planHint = sub;
+              }
+            }
+          } catch {
+            // ignore parse error
+          }
         }
       }
     } catch {

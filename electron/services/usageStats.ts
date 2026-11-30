@@ -43,15 +43,21 @@ function detectMaxContext(opts: {
   extraArgs?: string[];
   profileConfigDir: string;
   planHint?: string;
-  ptyTail?: string;
+  latchedPtyLimit?: number;
+  ptyFull?: string;
   cwd?: string;
   lastContext: number;
 }): { maxContextTokens: number; limitEstimated: boolean } {
-  // 1) Explicit model string from .jsonl (e.g. claude-opus-4-6[1m])
+  // 1) Live context limit latched directly from Claude Code's own startup banner or /model output
+  if (opts.latchedPtyLimit && opts.latchedPtyLimit >= 32_000) {
+    return { maxContextTokens: opts.latchedPtyLimit, limitEstimated: false };
+  }
+
+  // 2) Explicit model string from .jsonl (e.g. claude-opus-4-6[1m])
   const fromModel = parseContextLimitFromText(opts.model);
   if (fromModel) return { maxContextTokens: fromModel, limitEstimated: false };
 
-  // 2) Explicit --model CLI arg passed when launching session
+  // 3) Explicit --model CLI arg passed when launching session
   if (opts.extraArgs && opts.extraArgs.length > 0) {
     for (const arg of opts.extraArgs) {
       const fromArg = parseContextLimitFromText(arg);
@@ -59,18 +65,18 @@ function detectMaxContext(opts: {
     }
   }
 
-  // 3) Live PTY transcript clues (e.g. Claude Code header/statusline showing "[1m]", "1M context", etc.)
-  if (opts.ptyTail) {
-    const tailEnd = opts.ptyTail.slice(-2400);
-    if (/\[1m\]|\b1m\s+context\b|\/1m\b|\/1000k\b/i.test(tailEnd)) {
+  // 4) Full PTY transcript check (startup banner at top + recent statusline at bottom)
+  if (opts.ptyFull) {
+    const sample = `${opts.ptyFull.slice(0, 3200)}\n${opts.ptyFull.slice(-2400)}`;
+    if (/\b1m\s*context\b|\[1m\]|\(\s*1m\s*\)|\/\s*1m\b|\/\s*1000k\b/i.test(sample)) {
       return { maxContextTokens: 1_000_000, limitEstimated: false };
     }
-    if (/\[200k\]|\/200k\b|\b200k\s+context\b/i.test(tailEnd)) {
+    if (/\b200k\s*context\b|\[200k\]|\(\s*200k\s*\)|\/\s*200k\b/i.test(sample)) {
       return { maxContextTokens: 200_000, limitEstimated: false };
     }
   }
 
-  // 4) Local Claude Code config files (project-level overrides profile-level)
+  // 5) Local Claude Code config files (project-level overrides profile-level)
   const configCandidates: string[] = [];
   if (opts.cwd) {
     configCandidates.push(
@@ -102,14 +108,19 @@ function detectMaxContext(opts: {
     if (fromCfgModel) return { maxContextTokens: fromCfgModel, limitEstimated: false };
   }
 
-  // 5) If live context already exceeded 200k, the session is definitely using 1M context
+  // 6) If live context already exceeded 200k, the session is definitely using 1M context
   if (opts.lastContext > 200_000) {
     return { maxContextTokens: 1_000_000, limitEstimated: false };
   }
 
-  // 6) Smart default based on model & plan (user can also 1-click toggle 200k <-> 1M on the pill)
-  if (opts.model && /opus-4-6|sonnet-4-6/i.test(opts.model) && opts.planHint && /max/i.test(opts.planHint)) {
-    return { maxContextTokens: 1_000_000, limitEstimated: true };
+  // 7) Claude 4.6+ models on Max / Enterprise / Team subscription have 1M context natively
+  if (
+    opts.model &&
+    /opus-4-6|sonnet-4-6|opus-4-7|sonnet-4-7/i.test(opts.model) &&
+    opts.planHint &&
+    /max|enterprise|team/i.test(opts.planHint)
+  ) {
+    return { maxContextTokens: 1_000_000, limitEstimated: false };
   }
 
   return { maxContextTokens: 200_000, limitEstimated: true };
@@ -247,13 +258,15 @@ export function getSessionContextUsage(
     }
 
     if (lastContext <= 0) return empty;
-    const ptyTail = ptyManager.getCleanTranscript(sessionId);
+    const ptyFull = ptyManager.getCleanTranscript(sessionId);
+    const latchedPtyLimit = ptyManager.getDetectedContextLimit(sessionId);
     const { maxContextTokens, limitEstimated } = detectMaxContext({
       model,
       extraArgs: session.extraArgs,
       profileConfigDir: profile.configDir,
       planHint: profile.planHint,
-      ptyTail,
+      latchedPtyLimit,
+      ptyFull,
       cwd: session.cwd,
       lastContext,
     });
