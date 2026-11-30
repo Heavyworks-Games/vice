@@ -455,15 +455,16 @@ export default function App() {
   useEffect(() => {
     if (!bootstrappedRef.current || !settings || pendingRestore || restoringWorkspace) return;
     const timer = setTimeout(() => {
+      const persistSessions = sessions.filter((s) => !hiddenTabIds.has(s.id));
       const idToIdx = new Map<string, number>();
-      sessions.forEach((s, idx) => idToIdx.set(s.id, idx));
+      persistSessions.forEach((s, idx) => idToIdx.set(s.id, idx));
 
       const snapshot: SavedWorkspaceState = {
         layoutVersion: 4,
         sidebarOpen,
         sidebarWidth,
         selectedFolder,
-        sessions: sessions.map((s) => ({
+        sessions: persistSessions.map((s) => ({
           tool: s.tool,
           cwd: s.cwd,
           title: s.title,
@@ -784,6 +785,33 @@ export default function App() {
     setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
     setZoomedLeafId(null);
   }, []);
+
+  const handleTerminateIdleSessions = useCallback(async () => {
+    const idleTargets = sessionsRef.current.filter(
+      (s) => s.status === 'idle' || s.status === 'exited'
+    );
+    for (const s of idleTargets) {
+      await handleTerminateSession(s.id);
+    }
+  }, [handleTerminateSession]);
+
+  // Automatic RAM guard: terminate hidden/background sessions that have been idle for > 5 minutes
+  // (their full transcript is already safely persisted on disk in ~/.claude / AGY / Codex history)
+  useEffect(() => {
+    const IDLE_BG_REAP_MS = 5 * 60 * 1000;
+    const timer = window.setInterval(() => {
+      const visibleNow = new Set(collectVisibleSessionIds(dockTreeRef.current));
+      const now = Date.now();
+      for (const s of sessionsRef.current) {
+        const isBackground = !visibleNow.has(s.id) || hiddenTabIdsRef.current.has(s.id);
+        const isIdle = s.status === 'idle' || s.status === 'exited';
+        if (isBackground && isIdle && now - s.lastActivityAt >= IDLE_BG_REAP_MS) {
+          handleTerminateSession(s.id).catch(() => {});
+        }
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [handleTerminateSession]);
 
   // Open a local file (image, video, audio, PDF, markdown, code, text) inside a Vice dockable Preview Tab
   const handleOpenFileInTab = useCallback(
@@ -1452,10 +1480,12 @@ export default function App() {
           return;
         }
         const cur = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
-        if (cur?.status === 'exited') {
-          handleTerminateSession(cur.id);
-        } else if (cur) {
-          handleHideSessionFromDock(cur.id);
+        if (cur) {
+          if (cur.status === 'running' || cur.status === 'waiting') {
+            handleHideSessionFromDock(cur.id);
+          } else {
+            handleTerminateSession(cur.id);
+          }
         }
         return;
       }
@@ -1589,17 +1619,33 @@ export default function App() {
     [activeTheme]
   );
 
-  // Middle-click or × on a top tab: immediately removes the tab from the bar & closes its pane
-  // while keeping the agent running safely in the background (re-open or terminate anytime in Sidebar -> Active).
+  // Smart tab/pane close:
+  // - If session is actively running or waiting for approval -> keep alive in background (Sidebar → Active)
+  // - If session is idle / exited -> terminate process immediately to free RAM (chat stays in History!)
   const handleTabDismiss = useCallback(
     (sess: TerminalSession) => {
-      if (sess.status === 'exited') {
-        handleTerminateSession(sess.id);
+      if (sess.status === 'running' || sess.status === 'waiting') {
+        handleHideSessionFromDock(sess.id);
         return;
       }
-      handleHideSessionFromDock(sess.id);
+      handleTerminateSession(sess.id);
     },
     [handleHideSessionFromDock, handleTerminateSession]
+  );
+
+  const handleHideLeafFromDockSmart = useCallback(
+    (leafId: string) => {
+      const targetLeaf = findLeafById(dockTreeRef.current, leafId);
+      if (targetLeaf?.sessionId) {
+        const sess = sessionsRef.current.find((s) => s.id === targetLeaf.sessionId);
+        if (sess) {
+          handleTabDismiss(sess);
+          return;
+        }
+      }
+      handleHideLeafFromDock(leafId);
+    },
+    [handleHideLeafFromDock, handleTabDismiss]
   );
 
   const renderDockLeaf = (leaf: DockLeaf) => {
@@ -1800,7 +1846,7 @@ export default function App() {
         snippets={settings?.snippets || []}
         profiles={settings?.profiles || [activeProfile]}
         onFocus={() => setFocusedLeafId(leaf.id)}
-        onHideFromDock={() => handleHideLeafFromDock(leaf.id)}
+        onHideFromDock={() => handleHideLeafFromDockSmart(leaf.id)}
         onTerminate={() => handleTerminateSession(session.id)}
         onRestart={() => handleRestartSession(session.id)}
         onToggleZoom={() =>
@@ -2346,6 +2392,7 @@ export default function App() {
               onEmptyTrash={handleEmptyTrash}
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
+              onTerminateIdleSessions={handleTerminateIdleSessions}
             />
             <div
               className="sidebar-resizer"
@@ -2502,9 +2549,9 @@ export default function App() {
                       handleTabDismiss(sess);
                     }}
                     title={
-                      sess.status === 'exited'
-                        ? 'Dismiss exited session'
-                        : 'Close tab (keeps running in Sidebar → Active)'
+                      sess.status === 'running' || sess.status === 'waiting'
+                        ? 'Close tab (still active — keeps running in Sidebar → Active)'
+                        : 'Close tab & free RAM (chat stays saved in Chats)'
                     }
                   >
                     <X size={12} />

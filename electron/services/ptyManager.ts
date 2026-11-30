@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as pty from 'node-pty';
 import type {
@@ -802,10 +802,22 @@ export class PtyManager extends EventEmitter {
     const live = this.sessions.get(sessionId);
     if (!live) return;
     if (live.idleTimer) clearTimeout(live.idleTimer);
+    const pid = live.proc.pid;
     try {
       live.proc.kill();
     } catch {
       // already exited
+    }
+    // On Windows ConPTY, also terminate the full child process tree (claude/node/MCP subprocesses)
+    // so closed sessions never leave orphaned RAM-hungry processes behind!
+    if (process.platform === 'win32' && pid && pid > 0) {
+      try {
+        execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+          // ignore if already exited
+        });
+      } catch {
+        // ignore
+      }
     }
     this.sessions.delete(sessionId);
   }

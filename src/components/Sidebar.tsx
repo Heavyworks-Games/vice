@@ -77,6 +77,7 @@ interface SidebarProps {
   onEmptyTrash: () => void;
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
+  onTerminateIdleSessions: () => void;
 }
 
 type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
@@ -171,6 +172,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onEmptyTrash,
   onFocusSession,
   onTerminateSession,
+  onTerminateIdleSessions,
 }) => {
   const [activeView, setActiveView] = useState<SidebarView>('history');
   const [folderQuery, setFolderQuery] = useState('');
@@ -1034,65 +1036,87 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* VIEW: Active Open Sessions */}
-      {activeView === 'sessions' && (
-        <div className="sidebar-panel-body">
-          <div className="scroll-list flat-list">
-            {sessions.length === 0 ? (
-              <div className="sidebar-empty-state">
-                <Layers size={18} color="var(--text-muted)" />
-                <div>No active terminal sessions.</div>
-              </div>
-            ) : (
-              sessions.map((sess) => {
-                const isOnScreen = visibleSessionIds.has(sess.id);
-                return (
-                  <div
-                    key={sess.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-termdesk-session', sess.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    className="folder-row"
-                    onClick={() => onFocusSession(sess.id)}
-                    title={`${sess.title}\n${sess.cwd}\nClick: focus · Drag: dock to pane`}
+      {activeView === 'sessions' && (() => {
+        const idleCount = sessions.filter(
+          (s) => s.status === 'idle' || s.status === 'exited'
+        ).length;
+        const activeCount = sessions.length - idleCount;
+        return (
+          <div className="sidebar-panel-body">
+            {sessions.length > 0 && (
+              <div className="sidebar-section-bar">
+                <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 500 }}>
+                  {activeCount} running · {idleCount} idle
+                </span>
+                {idleCount > 0 && (
+                  <button
+                    className="mini-action-btn danger"
+                    title="Terminate all idle sessions to free RAM (chat history stays saved)"
+                    onClick={onTerminateIdleSessions}
                   >
-                    <span className={`status-dot ${sess.status}`} />
-                    <ToolLogo tool={sess.tool} size={13} />
-                    <div className="folder-row-info">
-                      <div className="folder-row-name">
-                        {sess.profileColor && (
-                          <span
-                            className="color-dot"
-                            style={{ background: sess.profileColor }}
-                            title={sess.profileName}
-                          />
-                        )}
-                        <span>{sess.title}</span>
-                      </div>
-                      <div className="folder-row-meta">
-                        <span>{sess.cwd.split('\\').pop()}</span>
-                        <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
-                      </div>
-                    </div>
-                    <button
-                      className="btn sm danger"
-                      style={{ flexShrink: 0 }}
-                      title="Terminate Session"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onTerminateSession(sess.id);
-                      }}
-                    >
-                      End
-                    </button>
-                  </div>
-                );
-              })
+                    Clean Idle ({idleCount})
+                  </button>
+                )}
+              </div>
             )}
+            <div className="scroll-list flat-list">
+              {sessions.length === 0 ? (
+                <div className="sidebar-empty-state">
+                  <Layers size={18} color="var(--text-muted)" />
+                  <div>No active terminal sessions.</div>
+                </div>
+              ) : (
+                sessions.map((sess) => {
+                  const isOnScreen = visibleSessionIds.has(sess.id);
+                  return (
+                    <div
+                      key={sess.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      className="folder-row"
+                      onClick={() => onFocusSession(sess.id)}
+                      title={`${sess.title}\n${sess.cwd}\nClick: focus · Drag: dock to pane`}
+                    >
+                      <span className={`status-dot ${sess.status}`} />
+                      <ToolLogo tool={sess.tool} size={13} />
+                      <div className="folder-row-info">
+                        <div className="folder-row-name">
+                          {sess.profileColor && (
+                            <span
+                              className="color-dot"
+                              style={{ background: sess.profileColor }}
+                              title={sess.profileName}
+                            />
+                          )}
+                          <span>{sess.title}</span>
+                        </div>
+                        <div className="folder-row-meta">
+                          <span>{sess.cwd.split('\\').pop()}</span>
+                          <span>· {isOnScreen ? 'Visible' : 'Background'}</span>
+                        </div>
+                      </div>
+                      <button
+                        className="btn sm danger"
+                        style={{ flexShrink: 0 }}
+                        title="Terminate Session & Free RAM"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTerminateSession(sess.id);
+                        }}
+                      >
+                        End
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* VIEW: Trash (14-Day Soft Delete Queue -> Restore or Delete Forever) */}
       {activeView === 'trash' && (

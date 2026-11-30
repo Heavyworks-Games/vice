@@ -1147,14 +1147,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           <button
             className="icon-btn"
             title={
-              session.status === 'exited'
-                ? 'Dismiss Exited Session'
-                : 'Hide Pane (keeps running in background)'
+              session.status === 'running' || session.status === 'waiting'
+                ? 'Hide Pane (still active — keeps running in Sidebar → Active)'
+                : 'Close & Free RAM (chat history stays saved in Chats)'
             }
             onClick={(e) => {
               e.stopPropagation();
-              if (session.status === 'exited') onTerminate();
-              else onHideFromDock();
+              if (session.status === 'running' || session.status === 'waiting') onHideFromDock();
+              else onTerminate();
             }}
           >
             <X size={13} />
