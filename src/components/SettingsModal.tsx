@@ -1,17 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Check,
   CheckCircle2,
   Cpu,
   Keyboard,
   Loader2,
+  Minus,
   Palette,
   Plus,
+  Search,
   Send,
   Settings,
   Sparkles,
   Trash2,
-  Type,
   X,
   XCircle,
 } from 'lucide-react';
@@ -24,6 +26,8 @@ import type {
 } from '../shared/types';
 import { isMaskedSecret } from '../shared/types';
 import { getTerminalTheme, TERMINAL_THEMES } from '../shared/themes';
+import type { TerminalThemePreset } from '../shared/themes';
+import './settings.css';
 
 const FONT_PRESETS = [
   {
@@ -54,6 +58,20 @@ const FONT_PRESETS = [
 
 const QUAKE_PRESETS = ['Alt+Space', 'Ctrl+`', 'Alt+`', 'Ctrl+Shift+Space', ''];
 
+const SNIPPET_SCOPES: Array<{ value: ToolKind | 'all'; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'claude', label: 'Claude' },
+  { value: 'agy', label: 'AGY' },
+  { value: 'codex', label: 'Codex' },
+  { value: 'shell', label: 'Shell' },
+];
+
+const THEME_CATEGORIES = [
+  ['modern', 'Modern Minimal'],
+  ['dark', 'Rich Dark'],
+  ['light', 'Clean Light'],
+] as const;
+
 type SettingsTab = 'appearance' | 'system' | 'notifications' | 'snippets' | 'diagnostics';
 
 interface SettingsModalProps {
@@ -65,6 +83,225 @@ interface SettingsModalProps {
   onUpdateSnippetsLive?: (snippets: PromptSnippet[]) => void;
 }
 
+/** One setting row: label + helper text on the left, control on the right. */
+interface RowDef {
+  id: string;
+  label: string;
+  help?: string;
+  /** Render the helper text in the mono face (paths, commands). */
+  helpMono?: boolean;
+  /** Extra words that should find this row in search. */
+  keywords?: string;
+  /** Control spans the full width below the label. */
+  stacked?: boolean;
+  /** Control only, no label column (previews, grids, lists). */
+  bare?: boolean;
+  disabled?: boolean;
+  badge?: string;
+  icon?: React.ReactNode;
+  control: React.ReactNode;
+}
+
+interface SectionDef {
+  id: string;
+  tab: SettingsTab;
+  title: string;
+  description?: React.ReactNode;
+  /** Render rows without the surrounding card (e.g. the theme gallery). */
+  plain?: boolean;
+  rows: RowDef[];
+}
+
+const controlId = (rowId: string) => `sx-${rowId}`;
+
+/** First family in a CSS font stack, unquoted + lower-cased. */
+const firstFamily = (stack: string) =>
+  (stack.split(',')[0] || '').replace(/['"]/g, '').trim().toLowerCase();
+
+const tokenize = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
+
+const matchesTokens = (haystack: string, tokens: string[]) => {
+  const h = haystack.toLowerCase();
+  return tokens.every((t) => h.includes(t));
+};
+
+/** Accessible switch: role="switch" + aria-checked; Space / Enter toggle (native button). */
+const Toggle: React.FC<{
+  id?: string;
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: (next: boolean) => void;
+}> = ({ id, checked, disabled, label, onChange }) => (
+  <button
+    type="button"
+    id={id}
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    disabled={disabled}
+    className={`sx-switch ${checked ? 'on' : ''}`}
+    onClick={() => onChange(!checked)}
+  />
+);
+
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  mono,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (next: T) => void;
+  label: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="sx-seg" role="radiogroup" aria-label={label}>
+      {options.map((o) => {
+        const on = o.value === value;
+        return (
+          <button
+            type="button"
+            key={o.value || '__none'}
+            role="radio"
+            aria-checked={on}
+            className={`sx-seg-item ${on ? 'on' : ''} ${mono && o.value ? 'mono' : ''}`}
+            onClick={() => onChange(o.value)}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const SettingRow: React.FC<{ row: RowDef }> = ({ row }) => {
+  if (row.bare) {
+    return <div className="sx-row bare">{row.control}</div>;
+  }
+  return (
+    <div
+      className={`sx-row ${row.stacked ? 'stacked' : ''} ${row.disabled ? 'is-disabled' : ''}`}
+    >
+      <div className="sx-row-text">
+        {row.icon && <span className="sx-row-icon">{row.icon}</span>}
+        <div className="sx-row-copy">
+          <label className="sx-row-label" htmlFor={controlId(row.id)}>
+            {row.label}
+            {row.badge && <span className="sx-badge">{row.badge}</span>}
+          </label>
+          {row.help && (
+            <div className={`sx-row-help ${row.helpMono ? 'mono' : ''}`}>{row.help}</div>
+          )}
+        </div>
+      </div>
+      <div className="sx-row-control">{row.control}</div>
+    </div>
+  );
+};
+
+/** Miniature app mock (titlebar + sidebar + terminal) drawn from the theme's own colors. */
+const ThemeCard: React.FC<{
+  preset: TerminalThemePreset;
+  selected: boolean;
+  onSelect: () => void;
+}> = ({ preset, selected, onSelect }) => {
+  const { ui, xterm: x } = preset;
+  const fg = x.foreground || ui.textPrimary;
+  const lines: Array<Array<[string | undefined, number]>> = [
+    [
+      [x.green, 24],
+      [x.cyan, 14],
+      [fg, 34],
+    ],
+    [
+      [x.magenta, 12],
+      [x.blue, 26],
+      [fg, 20],
+    ],
+    [
+      [x.yellow, 30],
+      [x.brightBlack, 22],
+    ],
+    [
+      [x.red, 10],
+      [fg, 28],
+    ],
+  ];
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      className={`sx-theme ${selected ? 'selected' : ''}`}
+      onClick={onSelect}
+      title={preset.name}
+    >
+      <span
+        className="sx-theme-preview"
+        style={{ background: ui.bgRoot, borderColor: ui.borderDefault }}
+      >
+        <span
+          className="sx-tp-titlebar"
+          style={{ background: ui.bgTitlebar, borderColor: ui.borderSubtle }}
+        >
+          <i style={{ background: ui.textMuted }} />
+          <i style={{ background: ui.textMuted }} />
+          <i style={{ background: ui.textMuted }} />
+          <span className="sx-tp-tab" style={{ background: x.background || ui.bgPanel }}>
+            <i style={{ background: ui.accentClaude }} />
+          </span>
+        </span>
+        <span className="sx-tp-body">
+          <span
+            className="sx-tp-sidebar"
+            style={{ background: ui.bgSidebar, borderColor: ui.borderSubtle }}
+          >
+            <span className="sx-tp-side active" style={{ background: ui.bgActive }}>
+              <i style={{ background: ui.accentPrimary }} />
+            </span>
+            <span className="sx-tp-side" style={{ background: ui.textMuted }} />
+            <span className="sx-tp-side short" style={{ background: ui.textMuted }} />
+            <span className="sx-tp-side" style={{ background: ui.textMuted }} />
+          </span>
+          <span className="sx-tp-term" style={{ background: x.background || ui.bgPanel }}>
+            {lines.map((line, i) => (
+              <span key={i} className="sx-tp-line">
+                {line.map(([color, w], j) => (
+                  <i key={j} style={{ background: color || fg, width: `${w}%` }} />
+                ))}
+                {i === lines.length - 1 && (
+                  <i
+                    className="sx-tp-cursor"
+                    style={{ background: x.cursor || ui.accentPrimary }}
+                  />
+                )}
+              </span>
+            ))}
+          </span>
+        </span>
+      </span>
+      <span className="sx-theme-meta">
+        <span className="sx-theme-name">{preset.name}</span>
+        <span className="sx-theme-dots" aria-hidden>
+          {[ui.accentPrimary, ui.accentClaude, ui.accentShell].map((c, i) => (
+            <i key={i} style={{ background: c }} />
+          ))}
+        </span>
+      </span>
+      {selected && (
+        <span className="sx-theme-check" aria-hidden>
+          <Check size={11} strokeWidth={3} />
+        </span>
+      )}
+    </button>
+  );
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   tools,
@@ -74,47 +311,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateSnippetsLive,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
-  const [fontSize, setFontSize] = useState(settings.fontSize);
-  const [fontFamily, setFontFamily] = useState(settings.fontFamily);
-  const [theme, setTheme] = useState<TerminalThemeId>(settings.theme || 'obsidian');
-  const [smoothCursor, setSmoothCursor] = useState(settings.smoothCursor !== false);
-
-  const [claudeCommand, setClaudeCommand] = useState(settings.claudeCommand);
-  const [agyCommand, setAgyCommand] = useState(settings.agyCommand);
-  const [codexCommand, setCodexCommand] = useState(settings.codexCommand || 'codex');
-  const [shellPath, setShellPath] = useState(settings.shellPath);
-  const [autoRestoreWorkspace, setAutoRestoreWorkspace] = useState(
-    Boolean(settings.autoRestoreWorkspace)
-  );
-  const [startWithWindows, setStartWithWindows] = useState(Boolean(settings.startWithWindows));
-  const [startMinimizedToTray, setStartMinimizedToTray] = useState(
-    settings.startMinimizedToTray !== false
-  );
-  const [quakeShortcut, setQuakeShortcut] = useState(
-    settings.quakeShortcut !== undefined ? settings.quakeShortcut : 'Alt+Space'
-  );
-  const [autoReapIdleSessions, setAutoReapIdleSessions] = useState(
-    Boolean(settings.autoReapIdleSessions)
-  );
-  const [idleReapMinutes, setIdleReapMinutes] = useState<number>(
-    Math.max(1, Math.min(1440, Number(settings.idleReapMinutes) || 5))
-  );
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const [notifyOnWaiting, setNotifyOnWaiting] = useState(settings.notifyOnWaiting);
-  const [notifyOnDone, setNotifyOnDone] = useState(settings.notifyOnDone);
-  const [soundAlerts, setSoundAlerts] = useState(Boolean(settings.soundAlerts));
   // The main process never sends secrets in clear text: a stored webhook arrives as
   // SECRET_MASK + last 4 chars. Keep the input empty (mask shown as placeholder); leaving it empty
   // means "keep the stored URL", typing replaces it, "Clear" removes it.
   const storedWebhookMask = isMaskedSecret(settings.webhookUrl) ? settings.webhookUrl : '';
-  const [webhookUrl, setWebhookUrl] = useState(storedWebhookMask ? '' : settings.webhookUrl || '');
+
+  // Snapshot of the draft as it was when the modal opened; drives "Unsaved changes".
+  const [initial] = useState(() => ({
+    fontSize: settings.fontSize,
+    fontFamily: settings.fontFamily,
+    smoothCursor: settings.smoothCursor !== false,
+    claudeCommand: settings.claudeCommand,
+    agyCommand: settings.agyCommand,
+    codexCommand: settings.codexCommand || 'codex',
+    shellPath: settings.shellPath,
+    autoRestoreWorkspace: Boolean(settings.autoRestoreWorkspace),
+    startWithWindows: Boolean(settings.startWithWindows),
+    startMinimizedToTray: settings.startMinimizedToTray !== false,
+    quakeShortcut: settings.quakeShortcut !== undefined ? settings.quakeShortcut : 'Alt+Space',
+    autoReapIdleSessions: Boolean(settings.autoReapIdleSessions),
+    idleReapMinutes: Math.max(1, Math.min(1440, Number(settings.idleReapMinutes) || 5)),
+    notifyOnWaiting: settings.notifyOnWaiting,
+    notifyOnDone: settings.notifyOnDone,
+    soundAlerts: Boolean(settings.soundAlerts),
+    webhookUrl: storedWebhookMask ? '' : settings.webhookUrl || '',
+    webhookOnWaiting: settings.webhookOnWaiting !== false,
+    webhookOnDone: settings.webhookOnDone !== false,
+  }));
+
+  const [fontSize, setFontSize] = useState(initial.fontSize);
+  const [fontFamily, setFontFamily] = useState(initial.fontFamily);
+  const [theme, setTheme] = useState<TerminalThemeId>(settings.theme || 'obsidian');
+  const [smoothCursor, setSmoothCursor] = useState(initial.smoothCursor);
+
+  const [claudeCommand, setClaudeCommand] = useState(initial.claudeCommand);
+  const [agyCommand, setAgyCommand] = useState(initial.agyCommand);
+  const [codexCommand, setCodexCommand] = useState(initial.codexCommand);
+  const [shellPath, setShellPath] = useState(initial.shellPath);
+  const [autoRestoreWorkspace, setAutoRestoreWorkspace] = useState(initial.autoRestoreWorkspace);
+  const [startWithWindows, setStartWithWindows] = useState(initial.startWithWindows);
+  const [startMinimizedToTray, setStartMinimizedToTray] = useState(initial.startMinimizedToTray);
+  const [quakeShortcut, setQuakeShortcut] = useState(initial.quakeShortcut);
+  const [autoReapIdleSessions, setAutoReapIdleSessions] = useState(initial.autoReapIdleSessions);
+  const [idleReapMinutes, setIdleReapMinutes] = useState<number>(initial.idleReapMinutes);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [notifyOnWaiting, setNotifyOnWaiting] = useState(initial.notifyOnWaiting);
+  const [notifyOnDone, setNotifyOnDone] = useState(initial.notifyOnDone);
+  const [soundAlerts, setSoundAlerts] = useState(initial.soundAlerts);
+  const [webhookUrl, setWebhookUrl] = useState(initial.webhookUrl);
   const [webhookCleared, setWebhookCleared] = useState(false);
   const hasStoredWebhook = Boolean(storedWebhookMask) && !webhookCleared;
-  const [webhookOnWaiting, setWebhookOnWaiting] = useState(settings.webhookOnWaiting !== false);
-  const [webhookOnDone, setWebhookOnDone] = useState(settings.webhookOnDone !== false);
+  const [webhookOnWaiting, setWebhookOnWaiting] = useState(initial.webhookOnWaiting);
+  const [webhookOnDone, setWebhookOnDone] = useState(initial.webhookOnDone);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [webhookTestResult, setWebhookTestResult] = useState<{ ok: boolean; msg: string } | null>(
     null
@@ -125,13 +379,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newSnipContent, setNewSnipContent] = useState('');
   const [newSnipTool, setNewSnipTool] = useState<ToolKind | 'all'>('all');
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  // Theme and snippets are applied + persisted live, so they never count as unsaved.
+  const draft = {
+    fontSize,
+    fontFamily,
+    smoothCursor,
+    claudeCommand,
+    agyCommand,
+    codexCommand,
+    shellPath,
+    autoRestoreWorkspace,
+    startWithWindows,
+    startMinimizedToTray,
+    quakeShortcut,
+    autoReapIdleSessions,
+    idleReapMinutes,
+    notifyOnWaiting,
+    notifyOnDone,
+    soundAlerts,
+    webhookUrl,
+    webhookOnWaiting,
+    webhookOnDone,
+  };
+  const isDirty =
+    (Object.keys(initial) as Array<keyof typeof initial>).some((k) => draft[k] !== initial[k]) ||
+    webhookCleared ||
+    Boolean(newSnipTitle.trim() && newSnipContent.trim());
 
   const handleSave = async () => {
     if (saving) return;
@@ -191,6 +464,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onClose();
   };
 
+  // Keyboard: Ctrl+S saves, Ctrl+F focuses search, Esc clears search first, then closes.
+  const saveRef = useRef(handleSave);
+  saveRef.current = handleSave;
+  const queryRef = useRef(query);
+  queryRef.current = query;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveRef.current();
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (queryRef.current) {
+          e.preventDefault();
+          setQuery('');
+          return;
+        }
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    searchRef.current?.focus();
+  }, []);
+
+  const isSearching = query.trim().length > 0;
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeTab, isSearching]);
+
   const handleAddSnippet = () => {
     if (!newSnipTitle.trim() || !newSnipContent.trim()) return;
     const next: PromptSnippet[] = [
@@ -238,6 +554,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const previewTheme = getTerminalTheme(theme).xterm;
+  const allThemes = useMemo(() => Object.values(TERMINAL_THEMES), []);
+  const tokens = tokenize(query);
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'appearance', label: 'Appearance', icon: <Palette size={14} /> },
@@ -246,594 +564,888 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'snippets', label: 'Quick Prompts', icon: <Sparkles size={14} /> },
     { id: 'diagnostics', label: 'CLI Diagnostics', icon: <Cpu size={14} /> },
   ];
+  const tabLabel = (tab: SettingsTab) => navItems.find((n) => n.id === tab)?.label || '';
+
+  /* ------------------------------ Controls ------------------------------ */
+
+  const fontPct = ((fontSize - 10) / (24 - 10)) * 100;
+  const fontSizeControl = (
+    <div className="sx-stepper">
+      <button
+        type="button"
+        className="sx-step-btn"
+        aria-label="Decrease font size"
+        disabled={fontSize <= 10}
+        onClick={() => setFontSize((v) => Math.max(10, v - 1))}
+      >
+        <Minus size={12} />
+      </button>
+      <input
+        id={controlId('font-size')}
+        type="range"
+        className="sx-range"
+        min={10}
+        max={24}
+        step={1}
+        value={fontSize}
+        aria-valuetext={`${fontSize} pixels`}
+        onChange={(e) => setFontSize(Number(e.target.value))}
+        style={{ ['--sx-pct' as string]: `${fontPct}%` } as React.CSSProperties}
+      />
+      <button
+        type="button"
+        className="sx-step-btn"
+        aria-label="Increase font size"
+        disabled={fontSize >= 24}
+        onClick={() => setFontSize((v) => Math.min(24, v + 1))}
+      >
+        <Plus size={12} />
+      </button>
+      <span className="sx-value">{fontSize}px</span>
+    </div>
+  );
+
+  const activeFamily = firstFamily(fontFamily);
+  const fontPicker = (
+    <div className="sx-font-grid" role="radiogroup" aria-label="Font family presets">
+      {FONT_PRESETS.map((preset) => {
+        const on = fontFamily === preset.value || activeFamily === firstFamily(preset.value);
+        return (
+          <button
+            type="button"
+            key={preset.label}
+            role="radio"
+            aria-checked={on}
+            className={`sx-font-opt ${on ? 'on' : ''}`}
+            onClick={() => setFontFamily(preset.value)}
+          >
+            <span className="sx-font-name" style={{ fontFamily: preset.value }}>
+              {preset.label}
+            </span>
+            <span className="sx-font-sample" style={{ fontFamily: preset.value }}>
+              {'=> 0O 1lI {} != ~/'}
+            </span>
+            {on && (
+              <span className="sx-check" aria-hidden>
+                <Check size={10} strokeWidth={3} />
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const terminalPreview = (
+    <div
+      className="sx-term-preview"
+      style={{
+        background: previewTheme.background,
+        color: previewTheme.foreground,
+        fontFamily,
+        fontSize,
+      }}
+    >
+      <div>
+        <span style={{ color: previewTheme.green }}>~/vice</span>{' '}
+        <span style={{ color: previewTheme.cyan }}>(main)</span>{' '}
+        <span style={{ color: previewTheme.yellow }}>❯</span> claude --resume
+      </div>
+      <div style={{ marginTop: 4 }}>
+        <span style={{ color: previewTheme.magenta }}>●</span>{' '}
+        <span>Ready — 0 extra tokens, native ConPTY</span>
+        <span
+          className="preview-caret sx-caret-blink"
+          style={{ background: previewTheme.cursor || '#548af7' }}
+        />
+      </div>
+    </div>
+  );
+
+  const themeNameMatches = isSearching
+    ? allThemes.filter((t) => matchesTokens(t.name, tokens))
+    : [];
+  const visibleThemes = themeNameMatches.length > 0 ? themeNameMatches : allThemes;
+  const themeGallery = (
+    <div className="sx-theme-groups">
+      {THEME_CATEGORIES.map(([catKey, catLabel]) => {
+        const items = visibleThemes.filter((t) => t.category === catKey);
+        if (items.length === 0) return null;
+        return (
+          <div key={catKey} className="sx-theme-group">
+            <div className="sx-theme-group-head">
+              <span>{catLabel}</span>
+              <span className="sx-theme-count">{items.length}</span>
+            </div>
+            <div className="sx-theme-grid" role="radiogroup" aria-label={`${catLabel} themes`}>
+              {items.map((preset) => (
+                <ThemeCard
+                  key={preset.id}
+                  preset={preset}
+                  selected={theme === preset.id}
+                  onSelect={() => {
+                    setTheme(preset.id);
+                    onApplyThemeLive?.(preset.id);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const textInput = (
+    rowId: string,
+    value: string,
+    onChange: (v: string) => void,
+    opts: { placeholder?: string; mono?: boolean; disabled?: boolean } = {}
+  ) => (
+    <input
+      id={controlId(rowId)}
+      type="text"
+      className={`sx-input ${opts.mono ? 'mono' : ''}`}
+      value={value}
+      placeholder={opts.placeholder}
+      disabled={opts.disabled}
+      spellCheck={false}
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+
+  const toggle = (
+    rowId: string,
+    label: string,
+    checked: boolean,
+    onChange: (v: boolean) => void,
+    disabled?: boolean
+  ) => (
+    <Toggle
+      id={controlId(rowId)}
+      label={label}
+      checked={checked}
+      disabled={disabled}
+      onChange={onChange}
+    />
+  );
+
+  const webhookControl = (
+    <>
+      <div className="sx-inline-group">
+        <input
+          id={controlId('webhook-url')}
+          type="text"
+          className="sx-input mono grow"
+          value={webhookUrl}
+          onChange={(e) => setWebhookUrl(e.target.value)}
+          placeholder={
+            hasStoredWebhook
+              ? `${storedWebhookMask}  (saved, type to replace)`
+              : 'https://discord.com/api/webhooks/...'
+          }
+          autoComplete="off"
+          spellCheck={false}
+        />
+        {hasStoredWebhook && !webhookUrl && (
+          <button
+            type="button"
+            className="btn sm"
+            title="Remove the saved webhook URL (applies on Save)"
+            onClick={() => {
+              setWebhookCleared(true);
+              setWebhookTestResult(null);
+            }}
+          >
+            Clear
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn sm"
+          disabled={!webhookTestTarget || testingWebhook}
+          onClick={handleTestWebhook}
+        >
+          {testingWebhook ? <Loader2 size={12} className="spin" /> : <Send size={12} />}
+          Test
+        </button>
+      </div>
+      {webhookTestResult && (
+        <div className={`inline-feedback ${webhookTestResult.ok ? 'ok' : 'err'}`}>
+          {webhookTestResult.msg}
+        </div>
+      )}
+    </>
+  );
+
+  const diagTools: Array<{ id: string; name: string; found: boolean; detail: string }> = tools
+    ? [
+        {
+          id: 'diag-claude',
+          name: 'Claude Code',
+          found: tools.claude.found,
+          detail: tools.claude.found
+            ? `${tools.claude.version || 'Found'} · ${tools.claude.path}`
+            : 'Not found in PATH',
+        },
+        {
+          id: 'diag-agy',
+          name: 'AGY (Antigravity)',
+          found: tools.agy.found,
+          detail: tools.agy.found
+            ? `${tools.agy.version ? `v${tools.agy.version} · ` : ''}${tools.agy.path}`
+            : 'Not found in PATH',
+        },
+        ...(tools.codex
+          ? [
+              {
+                id: 'diag-codex',
+                name: 'OpenAI Codex CLI',
+                found: tools.codex.found,
+                detail: tools.codex.found
+                  ? `${tools.codex.version || 'Found'} · ${tools.codex.path}`
+                  : 'Not found in PATH (install: npm i -g @openai/codex)',
+              },
+            ]
+          : []),
+        { id: 'diag-shell', name: 'Windows Shell', found: true, detail: tools.shell.path },
+      ]
+    : [];
+
+  /* ------------------------------ Sections ------------------------------ */
+
+  const sections: SectionDef[] = [
+    {
+      id: 'typography',
+      tab: 'appearance',
+      title: 'Typography',
+      description: 'Terminal font, size and cursor feel.',
+      rows: [
+        {
+          id: 'font-size',
+          label: 'Font size',
+          help: 'Applies to every terminal pane (10–24 px).',
+          keywords: 'text zoom scale px bigger smaller',
+          control: fontSizeControl,
+        },
+        {
+          id: 'font-family',
+          label: 'Font family',
+          help: 'Each preset is rendered in its own face. Nerd Fonts include prompt glyphs.',
+          keywords:
+            'typeface mono monospace nerd preset cascadia jetbrains fira consolas meslo caskaydia',
+          stacked: true,
+          control: fontPicker,
+        },
+        {
+          id: 'font-stack',
+          label: 'Custom font stack',
+          help: 'Any CSS font-family list; the first installed font wins.',
+          keywords: 'css family fallback custom font',
+          control: textInput('font-stack', fontFamily, setFontFamily, { mono: true }),
+        },
+        {
+          id: 'font-preview',
+          label: 'Preview',
+          keywords: 'sample preview font size',
+          bare: true,
+          control: terminalPreview,
+        },
+        {
+          id: 'smooth-cursor',
+          label: 'Smooth cursor & scrolling',
+          help: 'Animate the caret and smooth-scroll the terminal buffer.',
+          keywords: 'animation caret blink scroll',
+          control: toggle(
+            'smooth-cursor',
+            'Smooth cursor and scrolling',
+            smoothCursor,
+            setSmoothCursor
+          ),
+        },
+      ],
+    },
+    {
+      id: 'theme',
+      tab: 'appearance',
+      title: 'Theme',
+      description: `${allThemes.length} interface + terminal themes. Selecting one applies it instantly.`,
+      plain: true,
+      rows: [
+        {
+          id: 'theme-gallery',
+          label: 'Theme',
+          keywords: `color colour scheme palette dark light mode appearance ${allThemes
+            .map((t) => t.name)
+            .join(' ')}`,
+          bare: true,
+          control: themeGallery,
+        },
+      ],
+    },
+    {
+      id: 'hotkey',
+      tab: 'system',
+      title: 'Global hotkey',
+      description: 'Summon or hide Vice Terminal instantly from any app on Windows.',
+      rows: [
+        {
+          id: 'quake-shortcut',
+          label: 'Quake toggle shortcut',
+          help: 'Electron accelerator, e.g. Alt+Space. Leave blank to disable.',
+          keywords: 'hotkey keyboard summon hide accelerator quake global',
+          control: textInput('quake-shortcut', quakeShortcut, setQuakeShortcut, {
+            mono: true,
+            placeholder: 'Disabled',
+          }),
+        },
+        {
+          id: 'quake-presets',
+          label: 'Presets',
+          help: 'Common choices that rarely clash with other apps.',
+          keywords: 'hotkey shortcut alt space ctrl backtick disable',
+          control: (
+            <Segmented
+              label="Hotkey presets"
+              value={QUAKE_PRESETS.includes(quakeShortcut) ? quakeShortcut : '__custom'}
+              options={QUAKE_PRESETS.map((p) => ({ value: p, label: p || 'Off' }))}
+              onChange={(v) => setQuakeShortcut(v)}
+              mono
+            />
+          ),
+        },
+      ],
+    },
+    {
+      id: 'startup',
+      tab: 'system',
+      title: 'Startup & workspace',
+      description: 'What happens when Windows signs in and when Vice launches.',
+      rows: [
+        {
+          id: 'start-with-windows',
+          label: 'Start with Windows',
+          help: 'Launch Vice Terminal automatically when you sign in.',
+          keywords: 'boot login autostart launch startup',
+          control: toggle(
+            'start-with-windows',
+            'Start with Windows',
+            startWithWindows,
+            setStartWithWindows
+          ),
+        },
+        {
+          id: 'start-minimized',
+          label: 'Start minimized to tray',
+          help: startWithWindows
+            ? 'Stay in the system tray on Windows startup until summoned.'
+            : 'Requires “Start with Windows”.',
+          keywords: 'tray hidden background minimized startup',
+          disabled: !startWithWindows,
+          control: toggle(
+            'start-minimized',
+            'Start minimized to tray',
+            startMinimizedToTray,
+            setStartMinimizedToTray,
+            !startWithWindows
+          ),
+        },
+        {
+          id: 'auto-restore',
+          label: 'Restore open sessions',
+          help: 'Reopen the tabs and panes you had open on the last launch.',
+          keywords: 'workspace restore sessions tabs reopen launch',
+          control: toggle(
+            'auto-restore',
+            'Restore open sessions',
+            autoRestoreWorkspace,
+            setAutoRestoreWorkspace
+          ),
+        },
+      ],
+    },
+    {
+      id: 'ram',
+      tab: 'system',
+      title: 'Memory guard',
+      description:
+        'Sessions you close while they are still running keep living in the background (Sidebar → Active). Optionally terminate them once idle. Open tabs are never touched; chat history stays saved.',
+      rows: [
+        {
+          id: 'auto-reap',
+          label: 'Auto-terminate idle background sessions',
+          help: 'Only affects closed sessions that are still running.',
+          keywords: 'ram memory reaper kill idle background terminate',
+          control: toggle(
+            'auto-reap',
+            'Auto-terminate idle background sessions',
+            autoReapIdleSessions,
+            setAutoReapIdleSessions
+          ),
+        },
+        {
+          id: 'idle-minutes',
+          label: 'Idle time before terminating',
+          help: 'Between 1 and 1440 minutes.',
+          keywords: 'ram memory reaper idle minutes timeout',
+          disabled: !autoReapIdleSessions,
+          control: (
+            <span className="sx-affix">
+              <input
+                id={controlId('idle-minutes')}
+                type="number"
+                className="sx-input"
+                min={1}
+                max={1440}
+                step={1}
+                value={idleReapMinutes}
+                disabled={!autoReapIdleSessions}
+                onChange={(e) => setIdleReapMinutes(Number(e.target.value))}
+              />
+              <span className="sx-affix-suffix">min</span>
+            </span>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'cli',
+      tab: 'system',
+      title: 'CLI commands',
+      description: 'Executables used when launching new sessions — a name on PATH or a full path.',
+      rows: [
+        {
+          id: 'cmd-claude',
+          label: 'Claude command',
+          keywords: 'cli binary executable path claude code',
+          control: textInput('cmd-claude', claudeCommand, setClaudeCommand, {
+            mono: true,
+            placeholder: 'claude',
+          }),
+        },
+        {
+          id: 'cmd-agy',
+          label: 'AGY command',
+          keywords: 'cli binary executable path antigravity',
+          control: textInput('cmd-agy', agyCommand, setAgyCommand, {
+            mono: true,
+            placeholder: 'agy',
+          }),
+        },
+        {
+          id: 'cmd-codex',
+          label: 'Codex command',
+          keywords: 'cli binary executable path openai',
+          control: textInput('cmd-codex', codexCommand, setCodexCommand, {
+            mono: true,
+            placeholder: 'codex',
+          }),
+        },
+        {
+          id: 'cmd-shell',
+          label: 'Default shell',
+          keywords: 'cli powershell pwsh cmd bash shell path terminal',
+          control: textInput('cmd-shell', shellPath, setShellPath, {
+            mono: true,
+            placeholder: 'powershell.exe',
+          }),
+        },
+      ],
+    },
+    {
+      id: 'desktop-alerts',
+      tab: 'notifications',
+      title: 'Desktop & audio alerts',
+      description: 'Get pinged when an agent needs you, without watching the terminal.',
+      rows: [
+        {
+          id: 'notify-waiting',
+          label: 'Notify when an agent waits',
+          help: 'Desktop notification when approval or input is needed.',
+          keywords: 'notification toast approval input waiting alert',
+          control: toggle(
+            'notify-waiting',
+            'Notify when an agent waits',
+            notifyOnWaiting,
+            setNotifyOnWaiting
+          ),
+        },
+        {
+          id: 'notify-done',
+          label: 'Notify when a run finishes',
+          help: 'Desktop notification when a long background run completes.',
+          keywords: 'notification toast done finished complete alert',
+          control: toggle(
+            'notify-done',
+            'Notify when a run finishes',
+            notifyOnDone,
+            setNotifyOnDone
+          ),
+        },
+        {
+          id: 'sound-alerts',
+          label: 'Sound alerts',
+          help: 'Play a soft chime when an agent needs input or completes.',
+          keywords: 'audio chime sound beep alert',
+          control: toggle('sound-alerts', 'Sound alerts', soundAlerts, setSoundAlerts),
+        },
+      ],
+    },
+    {
+      id: 'webhook',
+      tab: 'notifications',
+      title: 'Webhook alerts',
+      description: (
+        <>
+          Discord Webhook, Slack Incoming Webhook, or Telegram Bot API URL (
+          <code>https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;ID&gt;</code>).
+          The payload format is detected automatically.
+        </>
+      ),
+      rows: [
+        {
+          id: 'webhook-url',
+          label: 'Webhook URL',
+          help: hasStoredWebhook
+            ? 'A webhook is saved. Leave empty to keep it, or type to replace it.'
+            : webhookCleared
+              ? 'The saved webhook will be removed when you save.'
+              : 'Stored encrypted on this PC.',
+          keywords: 'discord slack telegram url webhook test bot',
+          stacked: true,
+          control: webhookControl,
+        },
+        {
+          id: 'webhook-waiting',
+          label: 'Send when waiting for approval',
+          keywords: 'webhook discord slack telegram waiting approval',
+          control: toggle(
+            'webhook-waiting',
+            'Send webhook when waiting for approval',
+            webhookOnWaiting,
+            setWebhookOnWaiting
+          ),
+        },
+        {
+          id: 'webhook-done',
+          label: 'Send when a run finishes',
+          keywords: 'webhook discord slack telegram done finished',
+          control: toggle(
+            'webhook-done',
+            'Send webhook when a run finishes',
+            webhookOnDone,
+            setWebhookOnDone
+          ),
+        },
+      ],
+    },
+    {
+      id: 'snippets-saved',
+      tab: 'snippets',
+      title: 'Saved prompts',
+      description:
+        "Saved immediately — use them from any terminal header's Prompts menu or Ctrl+K. 0 extra tokens.",
+      rows:
+        snippets.length === 0
+          ? [
+              {
+                id: 'snippets-empty',
+                label: 'No snippets',
+                keywords: 'snippet prompt command',
+                bare: true,
+                control: <div className="sx-empty-inline">No snippets saved yet.</div>,
+              },
+            ]
+          : snippets.map((s) => ({
+              id: `snip-${s.id}`,
+              label: s.title,
+              help: s.content,
+              helpMono: true,
+              badge: s.tool,
+              keywords: `snippet prompt command ${s.tool}`,
+              control: (
+                <button
+                  type="button"
+                  className="icon-btn danger"
+                  onClick={() => handleDeleteSnippet(s.id)}
+                  title="Delete snippet"
+                  aria-label={`Delete snippet ${s.title}`}
+                >
+                  <Trash2 size={13} />
+                </button>
+              ),
+            })),
+    },
+    {
+      id: 'snippets-new',
+      tab: 'snippets',
+      title: 'New prompt',
+      description: 'Press Enter in the text field to add it.',
+      rows: [
+        {
+          id: 'snip-title',
+          label: 'Title',
+          keywords: 'snippet prompt new add name',
+          control: textInput('snip-title', newSnipTitle, setNewSnipTitle, {
+            placeholder: 'e.g. Run Tests',
+          }),
+        },
+        {
+          id: 'snip-scope',
+          label: 'Tool scope',
+          help: 'Which terminals list this prompt.',
+          keywords: 'snippet prompt scope tool claude agy codex shell',
+          control: (
+            <Segmented
+              label="Tool scope"
+              value={newSnipTool}
+              options={SNIPPET_SCOPES}
+              onChange={setNewSnipTool}
+            />
+          ),
+        },
+        {
+          id: 'snip-content',
+          label: 'Text or /command',
+          keywords: 'snippet prompt content text command add',
+          stacked: true,
+          control: (
+            <div className="sx-inline-group">
+              <input
+                id={controlId('snip-content')}
+                type="text"
+                className="sx-input mono grow"
+                value={newSnipContent}
+                onChange={(e) => setNewSnipContent(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddSnippet();
+                  }
+                }}
+                placeholder="Text or /command to paste into terminal..."
+              />
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={handleAddSnippet}
+                disabled={!newSnipTitle.trim() || !newSnipContent.trim()}
+              >
+                <Plus size={13} /> Add
+              </button>
+            </div>
+          ),
+        },
+      ],
+    },
+    {
+      id: 'diag',
+      tab: 'diagnostics',
+      title: 'Detected CLI binaries',
+      description: 'Tools found on this PC. Fix paths under System & Hotkeys → CLI commands.',
+      rows: tools
+        ? diagTools.map((t) => ({
+            id: t.id,
+            label: t.name,
+            help: t.detail,
+            helpMono: true,
+            keywords: 'diagnostics path version installed binary cli',
+            icon: t.found ? (
+              <CheckCircle2 size={15} color="var(--accent-shell)" />
+            ) : (
+              <XCircle size={15} color="var(--accent-danger)" />
+            ),
+            control: (
+              <span className={`sx-pill ${t.found ? 'ok' : 'err'}`}>
+                {t.found ? 'Found' : 'Missing'}
+              </span>
+            ),
+          }))
+        : [
+            {
+              id: 'diag-loading',
+              label: 'Checking environment',
+              keywords: 'diagnostics',
+              bare: true,
+              control: (
+                <div className="sx-empty-inline">
+                  <Loader2 size={13} className="spin" /> Checking environment...
+                </div>
+              ),
+            },
+          ],
+    },
+  ];
+
+  const rowMatches = (s: SectionDef, r: RowDef) =>
+    matchesTokens(
+      [tabLabel(s.tab), s.title, r.label, r.help || '', r.keywords || '', r.badge || ''].join(' '),
+      tokens
+    );
+
+  const visibleSections: SectionDef[] = isSearching
+    ? sections
+        .map((s) => ({ ...s, rows: s.rows.filter((r) => rowMatches(s, r)) }))
+        .filter((s) => s.rows.length > 0)
+    : sections.filter((s) => s.tab === activeTab);
+
+  const matchCountByTab = (tab: SettingsTab) =>
+    visibleSections.filter((s) => s.tab === tab).reduce((n, s) => n + s.rows.length, 0);
+
+  const renderSection = (s: SectionDef) => (
+    <section key={s.id} className="sx-section" aria-labelledby={`sx-sec-${s.id}`}>
+      <header className="sx-section-head">
+        {isSearching && <div className="sx-crumb">{tabLabel(s.tab)}</div>}
+        <h4 id={`sx-sec-${s.id}`}>{s.title}</h4>
+        {s.description && <p>{s.description}</p>}
+      </header>
+      {s.plain ? (
+        s.rows.map((r) => <React.Fragment key={r.id}>{r.control}</React.Fragment>)
+      ) : (
+        <div className="sx-card">
+          {s.rows.map((r) => (
+            <SettingRow key={r.id} row={r} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
-        className="modal-card settings-modal"
+        className="modal-card settings-modal sx-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Settings size={15} color="var(--text-secondary)" />
+        <div className="modal-header sx-header">
+          <div className="sx-header-title">
+            <span className="sx-header-icon">
+              <Settings size={14} />
+            </span>
             <h3>Settings</h3>
           </div>
-          <button className="icon-btn" onClick={onClose}>
+          <div className="sx-search">
+            <Search size={13} className="sx-search-icon" />
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              spellCheck={false}
+            />
+            {query ? (
+              <button
+                type="button"
+                className="sx-search-clear"
+                aria-label="Clear search"
+                onClick={() => {
+                  setQuery('');
+                  searchRef.current?.focus();
+                }}
+              >
+                <X size={12} />
+              </button>
+            ) : (
+              <kbd className="sx-kbd">Ctrl F</kbd>
+            )}
+          </div>
+          <button className="icon-btn" onClick={onClose} aria-label="Close settings">
             <X size={15} />
           </button>
         </div>
 
         <div className="settings-layout">
-          {/* Left Tab Navigation */}
-          <nav className="settings-nav">
-            {navItems.map((t) => (
-              <button
-                key={t.id}
-                className={`settings-nav-item ${activeTab === t.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(t.id)}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            ))}
+          <nav className="settings-nav" aria-label="Settings sections">
+            {navItems.map((t) => {
+              const count = isSearching ? matchCountByTab(t.id) : 0;
+              const current = !isSearching && activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  className={`settings-nav-item ${current ? 'active' : ''} ${
+                    isSearching && count === 0 ? 'sx-nav-dim' : ''
+                  }`}
+                  aria-current={current ? 'page' : undefined}
+                  onClick={() => {
+                    setQuery('');
+                    setActiveTab(t.id);
+                  }}
+                >
+                  {t.icon}
+                  <span>{t.label}</span>
+                  {isSearching && count > 0 && <span className="sx-nav-count">{count}</span>}
+                </button>
+              );
+            })}
+            <div className="sx-nav-foot">Vice Terminal · Zero-Token Native Wrapper</div>
           </nav>
 
-          {/* Right Tab Content */}
-          <div className="settings-content">
-            {activeTab === 'appearance' && (
-              <>
-                <div className="settings-section">
-                  <div className="settings-section-title">
-                    <Type size={13} /> Typography
-                  </div>
-
-                  <div className="font-size-slider-row">
-                    <span className="settings-label">Terminal Size</span>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() => setFontSize((v) => Math.max(10, v - 1))}
-                    >
-                      A−
-                    </button>
-                    <input
-                      type="range"
-                      min={10}
-                      max={24}
-                      step={1}
-                      value={fontSize}
-                      onChange={(e) => setFontSize(Number(e.target.value))}
-                      style={{ flex: 1, accentColor: 'var(--accent-primary)' }}
-                    />
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() => setFontSize((v) => Math.min(24, v + 1))}
-                    >
-                      A+
-                    </button>
-                    <span className="font-size-badge">{fontSize}px</span>
-                  </div>
-
-                  <div className="field">
-                    <label>Font Presets</label>
-                    <div className="font-preset-chips">
-                      {FONT_PRESETS.map((preset) => {
-                        const active = fontFamily.toLowerCase().includes(preset.label.toLowerCase());
-                        return (
-                          <button
-                            type="button"
-                            key={preset.label}
-                            className={`font-chip ${active ? 'selected' : ''}`}
-                            style={{ fontFamily: preset.value }}
-                            onClick={() => setFontFamily(preset.value)}
-                          >
-                            {preset.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="field">
-                    <label>Custom CSS Font Stack</label>
-                    <input
-                      type="text"
-                      value={fontFamily}
-                      onChange={(e) => setFontFamily(e.target.value)}
-                    />
-                  </div>
-
-                  <div
-                    className="terminal-preview-box"
-                    style={{
-                      background: previewTheme.background,
-                      color: previewTheme.foreground,
-                      fontFamily,
-                      fontSize,
-                    }}
-                  >
-                    <div>
-                      <span style={{ color: previewTheme.green }}>~/vice</span>{' '}
-                      <span style={{ color: previewTheme.cyan }}>(main)</span>{' '}
-                      <span style={{ color: previewTheme.yellow }}>❯</span> claude --resume
-                    </div>
-                    <div style={{ marginTop: 4 }}>
-                      <span style={{ color: previewTheme.magenta }}>●</span>{' '}
-                      <span>Ready — 0 extra tokens, native ConPTY</span>
-                      <span
-                        className="preview-caret"
-                        style={{ background: previewTheme.cursor || '#548af7' }}
-                      />
-                    </div>
-                  </div>
-
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={smoothCursor}
-                      onChange={(e) => setSmoothCursor(e.target.checked)}
-                    />
-                    Smooth animated cursor &amp; smooth scroll
-                  </label>
-                </div>
-
-                <div className="settings-section">
-                  <div className="settings-section-title" style={{ justifyContent: 'space-between' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <Palette size={13} /> Interface &amp; Terminal Theme
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
-                      {Object.keys(TERMINAL_THEMES).length} themes · live apply
-                    </span>
-                  </div>
-
-                  {(
-                    [
-                      ['modern', 'Modern Minimal'],
-                      ['dark', 'Rich Dark'],
-                      ['light', 'Clean Light'],
-                    ] as const
-                  ).map(([catKey, catLabel]) => {
-                    const items = Object.values(TERMINAL_THEMES).filter((t) => t.category === catKey);
-                    return (
-                      <div key={catKey} className="theme-cat-block">
-                        <div className="theme-cat-label">{catLabel}</div>
-                        <div className="theme-grid">
-                          {items.map((preset) => (
-                            <button
-                              type="button"
-                              key={preset.id}
-                              className={`theme-card ${theme === preset.id ? 'selected' : ''}`}
-                              onClick={() => {
-                                setTheme(preset.id);
-                                onApplyThemeLive?.(preset.id);
-                              }}
-                            >
-                              <div className="theme-swatches">
-                                {preset.swatch.map((c, idx) => (
-                                  <span
-                                    key={idx}
-                                    className="theme-swatch-dot"
-                                    style={{ background: c }}
-                                  />
-                                ))}
-                              </div>
-                              <span className="theme-card-name">{preset.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            {activeTab === 'system' && (
-              <>
-                <div className="settings-section">
-                  <div className="settings-section-title">Global Quake Toggle Hotkey</div>
-                  <div className="settings-help">
-                    Summon or hide Vice Terminal instantly from any app on Windows.
-                  </div>
-                  <div className="field">
-                    <label>Electron Shortcut Accelerator</label>
-                    <input
-                      type="text"
-                      value={quakeShortcut}
-                      onChange={(e) => setQuakeShortcut(e.target.value)}
-                      placeholder="e.g. Alt+Space (leave blank to disable)"
-                    />
-                  </div>
-                  <div className="font-preset-chips">
-                    {QUAKE_PRESETS.map((preset) => (
-                      <button
-                        type="button"
-                        key={preset || 'off'}
-                        className={`font-chip ${quakeShortcut === preset ? 'selected' : ''}`}
-                        onClick={() => setQuakeShortcut(preset)}
-                      >
-                        {preset || 'Disabled'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="settings-section">
-                  <div className="settings-section-title">Startup &amp; Workspace</div>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={startWithWindows}
-                      onChange={(e) => setStartWithWindows(e.target.checked)}
-                    />
-                    Start Vice Terminal automatically when Windows signs in
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={startMinimizedToTray}
-                      disabled={!startWithWindows}
-                      onChange={(e) => setStartMinimizedToTray(e.target.checked)}
-                    />
-                    Launch minimized in system tray on Windows startup
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={autoRestoreWorkspace}
-                      onChange={(e) => setAutoRestoreWorkspace(e.target.checked)}
-                    />
-                    Automatically restore open sessions on launch
-                  </label>
-                </div>
-
-                <div className="settings-section">
-                  <div className="settings-section-title">Memory / RAM Guard</div>
-                  <div className="settings-help">
-                    Sessions you close while they are still running keep living in the background
-                    (Sidebar &rarr; Active). Optionally terminate them once they have been idle for a
-                    while. Open tabs are never touched; chat history stays saved.
-                  </div>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={autoReapIdleSessions}
-                      onChange={(e) => setAutoReapIdleSessions(e.target.checked)}
-                    />
-                    Auto-terminate closed background sessions after idle time
-                  </label>
-                  <div className="field">
-                    <label>Idle minutes before auto-terminate</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1440}
-                      step={1}
-                      value={idleReapMinutes}
-                      disabled={!autoReapIdleSessions}
-                      onChange={(e) => setIdleReapMinutes(Number(e.target.value))}
-                      style={{ width: 110 }}
-                    />
-                  </div>
-                </div>
-
-                <div className="settings-section">
-                  <div className="settings-section-title">CLI Commands</div>
-                  <div className="form-grid">
-                    <div className="field">
-                      <label>Claude Command</label>
-                      <input
-                        type="text"
-                        value={claudeCommand}
-                        onChange={(e) => setClaudeCommand(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>AGY Command</label>
-                      <input
-                        type="text"
-                        value={agyCommand}
-                        onChange={(e) => setAgyCommand(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Codex Command</label>
-                      <input
-                        type="text"
-                        value={codexCommand}
-                        onChange={(e) => setCodexCommand(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Default Shell</label>
-                      <input
-                        type="text"
-                        value={shellPath}
-                        onChange={(e) => setShellPath(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {activeTab === 'notifications' && (
-              <>
-                <div className="settings-section">
-                  <div className="settings-section-title">Desktop &amp; Audio Alerts</div>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={notifyOnWaiting}
-                      onChange={(e) => setNotifyOnWaiting(e.target.checked)}
-                    />
-                    Desktop notification when an agent waits for approval / input
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={notifyOnDone}
-                      onChange={(e) => setNotifyOnDone(e.target.checked)}
-                    />
-                    Desktop notification when a long background run finishes
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={soundAlerts}
-                      onChange={(e) => setSoundAlerts(e.target.checked)}
-                    />
-                    Play a soft chime when an agent needs input or completes
-                  </label>
-                </div>
-
-                <div className="settings-section">
-                  <div className="settings-section-title">
-                    Webhook Alerts (Discord / Telegram / Slack / Custom)
-                  </div>
-                  <div className="settings-help">
-                    Paste a Discord Webhook, Slack Incoming Webhook, or Telegram Bot API URL (
-                    <code>https://api.telegram.org/bot&lt;TOKEN&gt;/sendMessage?chat_id=&lt;ID&gt;</code>
-                    ). Payload format is detected automatically.
-                  </div>
-                  <div className="field">
-                    <label>Webhook URL</label>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        type="text"
-                        style={{ flex: 1 }}
-                        value={webhookUrl}
-                        onChange={(e) => setWebhookUrl(e.target.value)}
-                        placeholder={
-                          hasStoredWebhook
-                            ? `${storedWebhookMask}  (saved, type to replace)`
-                            : 'https://discord.com/api/webhooks/...'
-                        }
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                      {hasStoredWebhook && !webhookUrl && (
-                        <button
-                          type="button"
-                          className="btn sm"
-                          title="Remove the saved webhook URL (applies on Save)"
-                          onClick={() => {
-                            setWebhookCleared(true);
-                            setWebhookTestResult(null);
-                          }}
-                        >
-                          Clear
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={!webhookTestTarget || testingWebhook}
-                        onClick={handleTestWebhook}
-                      >
-                        {testingWebhook ? (
-                          <Loader2 size={12} className="spin" />
-                        ) : (
-                          <Send size={12} />
-                        )}
-                        Test
-                      </button>
-                    </div>
-                  </div>
-                  {webhookTestResult && (
-                    <div
-                      className={`inline-feedback ${webhookTestResult.ok ? 'ok' : 'err'}`}
-                    >
-                      {webhookTestResult.msg}
-                    </div>
-                  )}
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={webhookOnWaiting}
-                      onChange={(e) => setWebhookOnWaiting(e.target.checked)}
-                    />
-                    Send webhook when waiting for approval
-                  </label>
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={webhookOnDone}
-                      onChange={(e) => setWebhookOnDone(e.target.checked)}
-                    />
-                    Send webhook when a run finishes
-                  </label>
-                </div>
-              </>
-            )}
-
-            {activeTab === 'snippets' && (
-              <div className="settings-section">
-                <div className="settings-section-title">
-                  Quick Prompt / Command Snippets (0 extra tokens)
-                </div>
-                <div className="settings-help">
-                  Saved immediately and accessible from any terminal header's Prompts menu or Ctrl+K.
-                </div>
-
-                <div className="snippet-manage-list">
-                  {snippets.length === 0 ? (
-                    <div className="settings-help">No snippets saved yet.</div>
-                  ) : (
-                    snippets.map((s) => (
-                      <div key={s.id} className="snippet-manage-row">
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="snippet-manage-title">
-                            {s.title}{' '}
-                            <span className="snippet-manage-tool">{s.tool}</span>
-                          </div>
-                          <div className="snippet-manage-content">{s.content}</div>
-                        </div>
-                        <button
-                          className="icon-btn danger"
-                          onClick={() => handleDeleteSnippet(s.id)}
-                          title="Delete snippet"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="form-grid">
-                  <div className="field">
-                    <label>Title</label>
-                    <input
-                      type="text"
-                      value={newSnipTitle}
-                      onChange={(e) => setNewSnipTitle(e.target.value)}
-                      placeholder="e.g. Run Tests"
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Tool Scope</label>
-                    <select
-                      value={newSnipTool}
-                      onChange={(e) => setNewSnipTool(e.target.value as ToolKind | 'all')}
-                    >
-                      <option value="all">All</option>
-                      <option value="claude">Claude</option>
-                      <option value="agy">AGY</option>
-                      <option value="codex">Codex</option>
-                      <option value="shell">Shell</option>
-                    </select>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    type="text"
-                    className="std-input"
-                    style={{ flex: 1 }}
-                    value={newSnipContent}
-                    onChange={(e) => setNewSnipContent(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddSnippet();
-                      }
-                    }}
-                    placeholder="Text or /command to paste into terminal..."
-                  />
-                  <button type="button" className="btn sm primary" onClick={handleAddSnippet}>
-                    <Plus size={13} /> Add
-                  </button>
-                </div>
+          <div className="settings-content" ref={contentRef}>
+            {isSearching ? (
+              <div className="sx-page-head">
+                <h2>Search results</h2>
+                <p>
+                  {visibleSections.length > 0
+                    ? `${visibleSections.reduce((n, s) => n + s.rows.length, 0)} matching settings`
+                    : ''}
+                </p>
+              </div>
+            ) : (
+              <div className="sx-page-head">
+                <h2>{tabLabel(activeTab)}</h2>
               </div>
             )}
 
-            {activeTab === 'diagnostics' && (
-              <div className="settings-section">
-                <div className="settings-section-title">Detected Local CLI Binaries</div>
-                {tools ? (
-                  <div className="diag-list">
-                    <div className="diag-row">
-                      {tools.claude.found ? (
-                        <CheckCircle2 size={14} color="var(--accent-shell)" />
-                      ) : (
-                        <XCircle size={14} color="var(--accent-danger)" />
-                      )}
-                      <div>
-                        <div className="diag-name">Claude Code</div>
-                        <div className="diag-path">
-                          {tools.claude.found
-                            ? `${tools.claude.version || 'Found'} · ${tools.claude.path}`
-                            : 'Not found in PATH'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="diag-row">
-                      {tools.agy.found ? (
-                        <CheckCircle2 size={14} color="var(--accent-shell)" />
-                      ) : (
-                        <XCircle size={14} color="var(--accent-danger)" />
-                      )}
-                      <div>
-                        <div className="diag-name">AGY (Antigravity)</div>
-                        <div className="diag-path">
-                          {tools.agy.found
-                            ? `${tools.agy.version ? `v${tools.agy.version} · ` : ''}${tools.agy.path}`
-                            : 'Not found in PATH'}
-                        </div>
-                      </div>
-                    </div>
-
-                    {tools.codex && (
-                      <div className="diag-row">
-                        {tools.codex.found ? (
-                          <CheckCircle2 size={14} color="var(--accent-shell)" />
-                        ) : (
-                          <XCircle size={14} color="var(--accent-danger)" />
-                        )}
-                        <div>
-                          <div className="diag-name">OpenAI Codex CLI</div>
-                          <div className="diag-path">
-                            {tools.codex.found
-                              ? `${tools.codex.version || 'Found'} · ${tools.codex.path}`
-                              : 'Not found in PATH (install: npm i -g @openai/codex)'}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="diag-row">
-                      <CheckCircle2 size={14} color="var(--accent-shell)" />
-                      <div>
-                        <div className="diag-name">Windows Shell</div>
-                        <div className="diag-path">{tools.shell.path}</div>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="settings-help">Checking environment...</div>
-                )}
+            {visibleSections.length > 0 ? (
+              visibleSections.map(renderSection)
+            ) : (
+              <div className="sx-empty">
+                <Search size={20} />
+                <div className="sx-empty-title">No settings match “{query.trim()}”</div>
+                <div className="sx-empty-sub">
+                  Try another word, or press <kbd className="sx-kbd">Esc</kbd> to clear.
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        <div className="modal-footer">
+        <div className="modal-footer sx-footer">
           {saveError ? (
             <span className="inline-feedback err" style={{ margin: 0 }}>
               {saveError}
             </span>
+          ) : isDirty ? (
+            <span className="sx-footer-status" role="status">
+              <span className="sx-dirty-dot" /> Unsaved changes
+            </span>
           ) : (
-            <span className="modal-version-tag">Vice Terminal · Zero-Token Native Wrapper</span>
+            <span className="sx-footer-hint">
+              <span>
+                <kbd className="sx-kbd">Ctrl S</kbd> save
+              </span>
+              <span>
+                <kbd className="sx-kbd">Esc</kbd> close
+              </span>
+            </span>
           )}
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={onClose}>
               Cancel
             </button>
             <button className="btn primary" onClick={handleSave} disabled={saving}>
-              {saving ? 'Saving...' : 'Save Changes'}
+              {saving ? (
+                <>
+                  <Loader2 size={13} className="spin" /> Saving...
+                </>
+              ) : (
+                'Save Changes'
+              )}
             </button>
           </div>
         </div>

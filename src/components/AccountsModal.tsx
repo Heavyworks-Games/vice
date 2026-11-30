@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   FolderOpen,
+  Info,
   KeyRound,
   Link2,
   Pencil,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ClaudeProfile } from '../shared/types';
+import './settings.css';
 
 const SWATCH_COLORS = [
   '#d49a6a',
@@ -128,12 +130,16 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setStatusMsg('Profile updated.');
   };
 
+  const statusIsError = Boolean(statusMsg && /^(could not|error)/i.test(statusMsg));
+
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal-card" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal-card acct-modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <KeyRound size={16} color="var(--accent-claude)" />
+          <div className="sx-header-title">
+            <span className="sx-header-icon claude">
+              <KeyRound size={14} />
+            </span>
             <h3>Claude Multi-Account Profiles</h3>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -147,45 +153,34 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
             >
               <RefreshCw size={14} />
             </button>
-            <button className="icon-btn" onClick={onClose}>
+            <button className="icon-btn" onClick={onClose} aria-label="Close">
               <X size={16} />
             </button>
           </div>
         </div>
 
         <div className="modal-body">
-          <div
-            style={{
-              fontSize: 12,
-              color: 'var(--text-secondary)',
-              lineHeight: 1.5,
-              background: 'rgba(212, 154, 106, 0.08)',
-              border: '1px solid rgba(212, 154, 106, 0.22)',
-              padding: '9px 11px',
-              borderRadius: 8,
-            }}
-          >
-            Each profile uses an isolated <code>CLAUDE_CONFIG_DIR</code> so you can run multiple
-            Claude accounts side-by-side and resume any past session under its owning account.{' '}
-            <b>0 extra tokens.</b>
+          <div className="sx-callout claude">
+            <Info size={14} />
+            <div>
+              Each profile uses an isolated <code>CLAUDE_CONFIG_DIR</code> so you can run multiple
+              Claude accounts side-by-side and resume any past session under its owning account.{' '}
+              <b>0 extra tokens.</b>
+            </div>
           </div>
 
           {statusMsg && (
-            <div
-              style={{
-                fontSize: 12,
-                padding: '8px 10px',
-                borderRadius: 6,
-                background: 'rgba(104, 179, 137, 0.12)',
-                border: '1px solid rgba(104, 179, 137, 0.3)',
-                color: '#a7dfc0',
-              }}
-            >
+            <div className={`sx-callout ${statusIsError ? 'err' : 'ok'}`} role="status">
               {statusMsg}
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="acct-section-head">
+            <h4>Profiles</h4>
+            <span>{profiles.length} configured</span>
+          </div>
+
+          <div className="sx-card acct-list">
             {profiles.map((profile) => {
               const isActive = profile.id === activeProfileId;
               const isEditing = editingId === profile.id;
@@ -193,31 +188,19 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
               return (
                 <div
                   key={profile.id}
-                  className="card-box"
-                  style={{
-                    borderColor: isActive ? 'var(--accent-primary)' : undefined,
-                  }}
+                  className={`acct-row ${isActive ? 'active' : ''} ${isEditing ? 'editing' : ''}`}
                 >
                   {isEditing ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <>
+                      <div className="acct-edit-line">
                         <input
                           type="text"
+                          className="sx-input grow"
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') commitEdit();
                             if (e.key === 'Escape') setEditingId(null);
-                          }}
-                          style={{
-                            flex: 1,
-                            background: 'var(--bg-elevated)',
-                            border: '1px solid var(--accent-primary)',
-                            borderRadius: 6,
-                            padding: '5px 8px',
-                            color: 'var(--text-primary)',
-                            fontSize: 12.5,
-                            outline: 'none',
                           }}
                           autoFocus
                         />
@@ -235,82 +218,48 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             key={c}
                             className={`swatch ${editColor === c ? 'selected' : ''}`}
                             style={{ background: c }}
+                            aria-label={`Color ${c}`}
                             onClick={() => setEditColor(c)}
                           />
                         ))}
                       </div>
-                    </div>
+                    </>
                   ) : (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <>
+                      <div className="acct-ident">
                         <span
-                          className="color-dot"
-                          style={{ width: 11, height: 11, background: profile.color }}
-                        />
+                          className="acct-avatar"
+                          style={{
+                            color: profile.color,
+                            background: `color-mix(in srgb, ${profile.color} 16%, transparent)`,
+                            boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${profile.color} 34%, transparent)`,
+                          }}
+                        >
+                          {(profile.name.trim()[0] || '?').toUpperCase()}
+                        </span>
                         <div style={{ minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontWeight: 600,
-                              fontSize: 13,
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              flexWrap: 'wrap',
-                            }}
-                          >
+                          <div className="acct-name">
                             {profile.name}
-                            {isActive && (
-                              <span className="mini-badge shell" style={{ fontSize: 10 }}>
-                                Active
-                              </span>
-                            )}
+                            {isActive && <span className="mini-badge shell">Active</span>}
                             {profile.planHint && (
-                              <span className="mini-badge claude" style={{ fontSize: 10 }}>
-                                {profile.planHint}
-                              </span>
+                              <span className="mini-badge claude">{profile.planHint}</span>
                             )}
                             {profile.hasCredentials ? (
-                              <span
-                                style={{
-                                  fontSize: 11,
-                                  color: 'var(--accent-shell)',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: 3,
-                                }}
-                              >
+                              <span className="acct-signed">
                                 <CheckCircle2 size={11} />
                                 {profile.accountHint || 'Signed in'}
                               </span>
                             ) : (
-                              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                Login required
-                              </span>
+                              <span className="acct-signed off">Login required</span>
                             )}
                           </div>
-                          <div
-                            style={{
-                              fontSize: 11,
-                              color: 'var(--text-muted)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                            title={profile.configDir}
-                          >
+                          <div className="acct-dir" title={profile.configDir}>
                             {profile.configDir}
                           </div>
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                      <div className="acct-actions">
                         {!isActive && (
                           <button
                             className="btn sm"
@@ -363,36 +312,56 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           </>
                         )}
                       </div>
-                    </div>
+                    </>
                   )}
                 </div>
               );
             })}
           </div>
 
-          <form className="card-box" onSubmit={handleAdd}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>Add Claude Account Profile</div>
-            <div className="form-grid">
-              <div className="field">
-                <label>Profile Name</label>
+          <div className="acct-section-head">
+            <h4>Add account profile</h4>
+          </div>
+
+          <form className="sx-card" onSubmit={handleAdd}>
+            <div className="sx-row">
+              <div className="sx-row-text">
+                <div className="sx-row-copy">
+                  <label className="sx-row-label" htmlFor="acct-new-name">
+                    Profile name
+                  </label>
+                  <div className="sx-row-help">Shown on tabs and in the account picker.</div>
+                </div>
+              </div>
+              <div className="sx-row-control">
                 <input
+                  id="acct-new-name"
                   type="text"
+                  className="sx-input"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Work, Max #2, Personal"
                   required
                 />
               </div>
+            </div>
 
-              <div className="field">
-                <label>Color Tag</label>
-                <div className="color-swatches" style={{ paddingTop: 4 }}>
+            <div className="sx-row">
+              <div className="sx-row-text">
+                <div className="sx-row-copy">
+                  <div className="sx-row-label">Color tag</div>
+                  <div className="sx-row-help">Helps tell accounts apart at a glance.</div>
+                </div>
+              </div>
+              <div className="sx-row-control">
+                <div className="color-swatches">
                   {SWATCH_COLORS.map((c) => (
                     <button
                       type="button"
                       key={c}
                       className={`swatch ${color === c ? 'selected' : ''}`}
                       style={{ background: c }}
+                      aria-label={`Color ${c}`}
                       onClick={() => setColor(c)}
                     />
                   ))}
@@ -400,39 +369,62 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
               </div>
             </div>
 
-            <div className="field">
-              <label>Custom Config Folder (optional — auto-created if empty)</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  type="text"
-                  value={customDir}
-                  onChange={(e) => setCustomDir(e.target.value)}
-                  placeholder="Auto: ~/.vice/claude-profiles/<profile>"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="btn sm"
-                  onClick={async () => {
-                    const picked = await window.termdesk.pickFolder();
-                    if (picked) setCustomDir(picked);
-                  }}
-                >
-                  <FolderOpen size={13} /> Browse
-                </button>
+            <div className="sx-row stacked">
+              <div className="sx-row-text">
+                <div className="sx-row-copy">
+                  <label className="sx-row-label" htmlFor="acct-new-dir">
+                    Custom config folder
+                  </label>
+                  <div className="sx-row-help">Optional — auto-created if empty.</div>
+                </div>
+              </div>
+              <div className="sx-row-control">
+                <div className="sx-inline-group">
+                  <input
+                    id="acct-new-dir"
+                    type="text"
+                    className="sx-input mono grow"
+                    value={customDir}
+                    onChange={(e) => setCustomDir(e.target.value)}
+                    placeholder="Auto: ~/.vice/claude-profiles/<profile>"
+                  />
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={async () => {
+                      const picked = await window.termdesk.pickFolder();
+                      if (picked) setCustomDir(picked);
+                    }}
+                  >
+                    <FolderOpen size={13} /> Browse
+                  </button>
+                </div>
               </div>
             </div>
 
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={shareConfig}
-                onChange={(e) => setShareConfig(e.target.checked)}
-              />
-              Share skills, hooks, agents, and CLAUDE.md from default profile (auth stays isolated)
+            <label className="sx-row" htmlFor="acct-share-config" style={{ cursor: 'pointer' }}>
+              <div className="sx-row-text">
+                <div className="sx-row-copy">
+                  <div className="sx-row-label">Share config from default profile</div>
+                  <div className="sx-row-help">
+                    Skills, hooks, agents and CLAUDE.md are shared; auth stays isolated.
+                  </div>
+                </div>
+              </div>
+              <div className="sx-row-control">
+                <input
+                  id="acct-share-config"
+                  type="checkbox"
+                  role="switch"
+                  aria-checked={shareConfig}
+                  className="sx-switch"
+                  checked={shareConfig}
+                  onChange={(e) => setShareConfig(e.target.checked)}
+                />
+              </div>
             </label>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <div className="acct-form-foot">
               <button type="submit" className="btn primary" disabled={busy || !name.trim()}>
                 <Plus size={14} /> Add Profile
               </button>

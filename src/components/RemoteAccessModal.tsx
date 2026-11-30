@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { isMaskedSecret, type RemoteAccessStatus, type RemoteTunnelMode } from '../shared/types';
+import './settings.css';
 
 /**
  * Extra status fields sent by electron/services/remoteBridge.ts (RemoteAccessStatusExt)
@@ -201,11 +202,13 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
         style={{ width: 620, maxWidth: '94vw' }}
       >
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <Smartphone size={16} color="var(--accent-primary)" />
-            <span>Remote Access (Mobile &amp; Cloudflare Tunnel)</span>
+          <div className="sx-header-title">
+            <span className="sx-header-icon accent">
+              <Smartphone size={14} />
+            </span>
+            <h3>Remote Access (Mobile &amp; Cloudflare Tunnel)</h3>
           </div>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={15} />
           </button>
         </div>
@@ -335,7 +338,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   </div>
                 )}
                 {pairingCode && (
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                  <div className="remote-qr-footnote">
                     One-time code for a single device,{' '}
                     {pairingMsLeft > 0
                       ? `expires in ${formatCountdown(pairingMsLeft)}`
@@ -343,8 +346,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     . A fresh QR appears automatically after each pairing or expiry.{' '}
                     <button
                       type="button"
-                      className="link-btn"
-                      style={{ background: 'none', border: 'none', padding: 0, color: 'var(--accent)', cursor: 'pointer', fontSize: 11 }}
+                      className="link-btn sx-link"
                       onClick={handleRefreshPairingCode}
                       disabled={busy}
                     >
@@ -536,39 +538,47 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
 
           {/* Security & Behavior Settings */}
           <div className="remote-options-card">
-            <div className="remote-options-row">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={readOnly}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setReadOnly(next);
-                    persistConfig({ readOnly: next }).catch(() => {});
-                  }}
-                />
-                <span>
-                  <b>Read-Only Mode</b> (phone can view terminals &amp; files, cannot type or spawn)
+            <label className="remote-options-row">
+              <span className="remote-opt-text">
+                <span className="remote-opt-title">Read-Only Mode</span>
+                <span className="remote-opt-help">
+                  Phone can view terminals &amp; files, cannot type or spawn.
                 </span>
-              </label>
-            </div>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={readOnly}
+                className="sx-switch"
+                checked={readOnly}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setReadOnly(next);
+                  persistConfig({ readOnly: next }).catch(() => {});
+                }}
+              />
+            </label>
 
-            <div className="remote-options-row">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={autoStart}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setAutoStart(next);
-                    persistConfig({ autoStart: next }).catch(() => {});
-                  }}
-                />
-                <span>
-                  <b>Auto-Start on Launch</b> (keeps permanent domain ready whenever Vice starts)
+            <label className="remote-options-row">
+              <span className="remote-opt-text">
+                <span className="remote-opt-title">Auto-Start on Launch</span>
+                <span className="remote-opt-help">
+                  Keeps the permanent domain ready whenever Vice starts.
                 </span>
-              </label>
-            </div>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-checked={autoStart}
+                className="sx-switch"
+                checked={autoStart}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoStart(next);
+                  persistConfig({ autoStart: next }).catch(() => {});
+                }}
+              />
+            </label>
 
             <div className="remote-options-footer">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
