@@ -2,13 +2,13 @@
   "$comment": "TRUSTED Vice modules (reviewed by the maintainers; shown with a check badge). You do NOT need to be here to publish: any PUBLIC GitHub repo with vice-module.json at its root and the GitHub topic `vice-module` appears in Vice under Community automatically. To request the Trusted badge, open a pull request that appends { \"repo\": \"https://github.com/<owner>/<name>\" } (optionally with \"ref\": \"<branch or tag>\") to \"modules\". Name, description, version, icon and permissions are read from your vice-module.json - do not duplicate them here. See docs/modules.md.",
   "modules": [
     {
-      "repo": "https://github.com/TaskStudios/buhar"
-    },
-    {
       "repo": "https://github.com/OxygenButBeta/vice-agent-tools"
     },
     {
       "repo": "https://github.com/TaskStudios/vice-steam-core"
+    },
+    {
+      "repo": "https://github.com/TaskStudios/vice-steampipe-uploader"
     }
   ]
 }

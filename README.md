@@ -46,7 +46,10 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
   local folder while developing.
   - **Trusted** modules come from [`modules/registry.json`](modules/registry.json).
   - **Community** modules are found automatically through the GitHub topic `vice-module`.
-- Example: [Buhar](https://github.com/TaskStudios/buhar), a SteamPipe uploader.
+- Examples: [SteamPipe Uploader](https://github.com/TaskStudios/vice-steampipe-uploader) (upload builds
+  to Steam), which requires [Steam Core](https://github.com/TaskStudios/vice-steam-core), and
+  [Agent Tools](https://github.com/OxygenButBeta/vice-agent-tools), which gives Claude Code, Codex and
+  AGY tools from Vice and its modules.
 - See the [module guide](docs/modules.md) to build or publish one.
 
 ### Windows integration
