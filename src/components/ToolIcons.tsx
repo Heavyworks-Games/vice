@@ -24,7 +24,7 @@ export const ClaudeIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   </svg>
 );
 
-/** Minimal Antigravity (AGY) orbital-A glyph */
+/** Antigravity (AGY): bold solid "A" with a spark — reads clearly at 12px */
 export const AgyIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg
     width={size}
@@ -36,47 +36,50 @@ export const AgyIcon: React.FC<IconProps> = ({ size = 14, className }) => (
     aria-label="AGY"
   >
     <path
-      d="M12 3L4.2 20.2H7.9L9.85 15.6H14.15L16.1 20.2H19.8L12 3ZM10.95 12.6L12 9.95L13.05 12.6H10.95Z"
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M10.2 3.2H13.8L20.6 21H16.5L15.05 17H8.95L7.5 21H3.4L10.2 3.2ZM10.2 13.6H13.8L12 8.5L10.2 13.6Z"
       fill="currentColor"
     />
-    <path
-      d="M4.5 14.8C7.8 12.3 16.2 10.2 20.5 10.9"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      opacity="0.7"
-    />
+    <circle cx="19.6" cy="4.4" r="2.1" fill="currentColor" />
   </svg>
 );
 
-/** Minimal OpenAI Codex hexagon-knot glyph */
-export const CodexIcon: React.FC<IconProps> = ({ size = 14, className }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-label="Codex"
-  >
-    <path
-      d="M12 2.6L19.9 7.15V16.25L12 20.8L4.1 16.25V7.15L12 2.6Z"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinejoin="round"
-    />
-    <path
-      d="M9.4 9.2L6.8 11.8L9.4 14.4M14.6 9.2L17.2 11.8L14.6 14.4M12.9 8.6L11.1 15"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
+/** OpenAI Codex: solid hexagon with cut-out code brackets "< >" (distinct from the shell ">_") */
+export const CodexIcon: React.FC<IconProps> = ({ size = 14, className }) => {
+  const maskId = `codex-cut-${React.useId().replace(/:/g, '')}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-label="Codex"
+    >
+      <defs>
+        <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+          <rect width="24" height="24" fill="white" />
+          <path
+            d="M10 8.4L6.9 12L10 15.6M14 8.4L17.1 12L14 15.6"
+            stroke="black"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </mask>
+      </defs>
+      <path
+        d="M10.6 2.55C11.47 2.05 12.53 2.05 13.4 2.55L19.6 6.13C20.47 6.63 21 7.55 21 8.55V15.45C21 16.45 20.47 17.37 19.6 17.87L13.4 21.45C12.53 21.95 11.47 21.95 10.6 21.45L4.4 17.87C3.53 17.37 3 16.45 3 15.45V8.55C3 7.55 3.53 6.63 4.4 6.13L10.6 2.55Z"
+        fill="currentColor"
+        mask={`url(#${maskId})`}
+      />
+    </svg>
+  );
+};
 
-/** Minimal Shell prompt glyph */
+/** Shell: bold prompt ">_" */
 export const ShellIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg
     width={size}
@@ -88,18 +91,13 @@ export const ShellIcon: React.FC<IconProps> = ({ size = 14, className }) => (
     aria-label="Shell"
   >
     <path
-      d="M5 7L10.5 12L5 17"
+      d="M4.5 6.5L10.5 12L4.5 17.5"
       stroke="currentColor"
-      strokeWidth="2.2"
+      strokeWidth="2.8"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
-    <path
-      d="M12.5 17H19"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-    />
+    <path d="M12.5 18H19.5" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" />
   </svg>
 );
 

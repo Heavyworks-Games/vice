@@ -37,7 +37,8 @@ function cleanLine(text: string): string {
     text
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .find((l) => l.length > 0) || '';
+      // skip decoration-only lines (──────, ====, ***) — need at least one letter or digit
+      .find((l) => /[\p{L}\p{N}]/u.test(l)) || '';
   const collapsed = line.replace(/\s+/g, ' ');
   return collapsed.length > 140 ? `${collapsed.slice(0, 140)}…` : collapsed;
 }
