@@ -233,22 +233,25 @@ lives in [`examples/modules/compat-fixture`](../examples/modules/compat-fixture)
 ## 6. Publishing
 
 A module is installable by anyone once it is a **public GitHub repository with `vice-module.json`
-at the repository root**. There are two ways to make it show up in Vice's Module Library:
+at the repository root**. Publishing needs **no approval from anyone**:
 
-1. **Community (no review):** add the GitHub topic **`vice-module`** to your repository
+1. **Publish (Community):** add the GitHub topic **`vice-module`** to your repository
    (repo page → ⚙ next to *About* → *Topics*). Vice discovers public, non-fork repositories with
-   this topic and lists them under *Community* (sorted by last update; the GitHub search is cached
-   for an hour).
-2. **Listed:** open a pull request against the Vice repository that appends your repo to
-   [`modules/registry.json`](../modules/registry.json):
+   this topic and lists them in the Module Library under *Community* (sorted by last update; the
+   GitHub search is cached for an hour, so it can take up to an hour to appear). Users see a
+   "not reviewed" warning when installing community modules.
+2. **Optional — the ✓ Trusted badge:** [`modules/registry.json`](../modules/registry.json) is the
+   *trusted list*: modules the Vice maintainers reviewed. To request it, open a pull request
+   against the Vice repository that appends your repo:
 
    ```json
    { "modules": [ { "repo": "https://github.com/<owner>/<name>", "ref": "main" } ] }
    ```
 
    Only `repo` (and optionally `ref`, a branch or tag) goes there — name, description, version,
-   icon and permissions are read from your `vice-module.json`. Listed entries win over community
-   ones for the same repository; ids must be unique.
+   icon and permissions are read from your `vice-module.json`. Trusted entries are shown first,
+   win over community ones for the same repository, and ids must be unique. Your module works the
+   same either way; Trusted is only a review badge.
 
 For both, Vice fetches `https://raw.githubusercontent.com/<owner>/<name>/<ref or HEAD>/vice-module.json`
 and validates it; broken manifests are shown as not installable with the reason. When a user

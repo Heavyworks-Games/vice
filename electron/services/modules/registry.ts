@@ -183,6 +183,12 @@ export class ModuleRegistry {
     return hit?.id ?? null;
   }
 
+  /** True when the repo is in modules/registry.json (the reviewed "Trusted" list). */
+  isTrusted(repo: string): boolean {
+    const key = normalizeRepoUrl(repo);
+    return Boolean(this.memo?.modules.some((m) => m.origin === 'listed' && normalizeRepoUrl(m.repo) === key));
+  }
+
   async get(force = false): Promise<ModuleRegistryResult> {
     if (!force && this.memo && Date.now() - this.memo.fetchedAt < LIST_TTL_MS) return this.memo;
     if (this.inflight) return this.inflight;

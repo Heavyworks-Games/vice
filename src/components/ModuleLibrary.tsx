@@ -112,12 +112,15 @@ function compactCount(n: number): string {
 
 const OriginBadge: React.FC<{ entry: RegistryModule }> = ({ entry }) =>
   registryOrigin(entry) === 'community' ? (
-    <span className="mod-chip origin-community" title="Discovered via the GitHub topic “vice-module” (not reviewed)">
+    <span
+      className="mod-chip origin-community"
+      title="Found via the GitHub topic “vice-module”. Anyone can publish this way — not reviewed by Vice."
+    >
       Community
     </span>
   ) : (
-    <span className="mod-chip origin-listed" title="Listed in the Vice module registry">
-      Listed
+    <span className="mod-chip origin-listed" title="Reviewed and on the trusted Vice module list (modules/registry.json)">
+      ✓ Trusted
     </span>
   );
 
@@ -1054,7 +1057,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
       {(
         [
           ['all', 'All', originCounts.all],
-          ['listed', 'Listed', originCounts.listed],
+          ['listed', 'Trusted', originCounts.listed],
           ['community', 'Community', originCounts.community],
         ] as Array<[OriginFilter, string, number]>
       ).map(([key, label, count]) => (
@@ -1467,16 +1470,17 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               </button>
               {publishOpen && (
                 <div className="modlib-publish-body">
-                  <p>Create a public GitHub repo with <code>vice-module.json</code> at the root. Then either:</p>
+                  <p>Create a public GitHub repo with <code>vice-module.json</code> at the root, then:</p>
                   <ul>
                     <li>
-                      <b>Community</b> — add the <code>vice-module</code> topic to the repo; it shows up under
-                      Community automatically.
+                      <b>Publish</b> — add the <code>vice-module</code> topic to the repo (GitHub → repo → ⚙ next to
+                      About → Topics). It shows up here under <b>Community</b> within the hour. No approval needed.
                     </li>
                     <li>
-                      <b>Listed</b> — open a PR adding{' '}
+                      <b>Get the ✓ Trusted badge</b> (optional) — open a PR adding{' '}
                       <code>{'{ "repo": "https://github.com/you/your-module" }'}</code> to{' '}
-                      <code>modules/registry.json</code> in the Vice repo.
+                      <code>modules/registry.json</code> in the Vice repo. Trusted modules are reviewed by the
+                      Vice maintainers.
                     </li>
                   </ul>
                   <button type="button" className="modlib-link" onClick={() => openExternal(PUBLISH_DOCS_URL)}>

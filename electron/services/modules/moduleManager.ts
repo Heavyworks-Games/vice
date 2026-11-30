@@ -1039,11 +1039,15 @@ export class ModuleManager {
   ): Promise<boolean> {
     if (this.devNoConfirm) return true;
     const perms = manifest.permissions?.length ? manifest.permissions.join(', ') : 'none';
+    const trusted = this.registry.isTrusted(repo);
     const res = await this.showBox({
       type: 'warning',
       title: replacing ? 'Update Vice module' : 'Install Vice module',
       message: `${replacing ? 'Update' : 'Install'} "${manifest.name}" ${manifest.version}?`,
       detail:
+        (trusted
+          ? '\u2713 Trusted: this module is on the reviewed Vice module list.\n\n'
+          : '\u26A0 Not reviewed: this module is not on the trusted Vice module list (community / Git URL).\n\n') +
         `From: ${repo}${ref ? ` (${ref})` : ''}\nCommit: ${commit.slice(0, 10)}` +
         (manifest.author ? `\nAuthor: ${manifest.author}` : '') +
         `\n\nRequested permissions: ${perms}` +
