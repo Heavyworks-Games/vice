@@ -49,7 +49,10 @@ interface SidebarProps {
   selectedFolderGit: GitFolderStatus | null;
   historyItems: HistoryItem[];
   sessions: TerminalSession[];
+  /** Sessions shown right now (the active tab of some pane group). */
   visibleSessionIds: Set<string>;
+  /** Sessions whose tab was closed while they kept running (in no pane group). */
+  closedSessionIds?: Set<string>;
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
   chatAliases: Record<string, string>;
@@ -239,6 +242,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   historyItems,
   sessions,
   visibleSessionIds,
+  closedSessionIds,
   profiles,
   activeProfile,
   chatAliases,
@@ -1584,6 +1588,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ) : (
                 sessions.map((sess) => {
                   const isOnScreen = visibleSessionIds.has(sess.id);
+                  const isClosedTab = Boolean(closedSessionIds?.has(sess.id));
+                  const placeLabel = isOnScreen ? 'Visible' : isClosedTab ? 'Tab closed' : 'Background tab';
                   const statusLabel =
                     sess.status === 'exited' && sess.exitCode != null
                       ? `Exited (${sess.exitCode})`
@@ -1624,7 +1630,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span className={`sb-status-label ${sess.status}`}>{statusLabel}</span>
                           <span>· {baseName(sess.cwd)}</span>
                           <span className={isOnScreen ? 'sb-on-screen' : ''}>
-                            · {isOnScreen ? 'Visible' : 'Background'}
+                            · {placeLabel}
                           </span>
                         </div>
                       </div>

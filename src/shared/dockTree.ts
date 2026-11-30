@@ -1,9 +1,18 @@
 export type DockDropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 
+/**
+ * A dock leaf is a pane *tab group* (the VS Code "editor group" model): it owns an ordered list
+ * of tab ids (terminal sessions, file previews, git diff tabs) and shows exactly one of them.
+ * `sessionId` is the ACTIVE tab (always one of `tabs`, or null when the group is empty — only the
+ * lone root group may be empty: it then shows the start page).
+ */
 export interface DockLeaf {
   type: 'leaf';
   id: string;
+  /** Active tab of this group (null = empty group). */
   sessionId: string | null;
+  /** Ordered tab ids of this group. */
+  tabs: string[];
 }
 
 export interface DockSplit {
@@ -22,8 +31,14 @@ export function genDockId(prefix = 'dock'): string {
   return `${prefix}-${Date.now().toString(36)}-${nodeCounter}`;
 }
 
+export function createLeaf(tabs: string[] = [], active?: string | null): DockLeaf {
+  const unique = Array.from(new Set(tabs));
+  const act = active && unique.includes(active) ? active : unique[0] ?? null;
+  return { type: 'leaf', id: genDockId('leaf'), sessionId: act, tabs: unique };
+}
+
 export function createEmptyDock(): DockLeaf {
-  return { type: 'leaf', id: genDockId('leaf'), sessionId: null };
+  return createLeaf([]);
 }
 
 export function createDualDock(firstSessionId: string, secondSessionId: string): DockSplit {
@@ -32,10 +47,7 @@ export function createDualDock(firstSessionId: string, secondSessionId: string):
     id: genDockId('split'),
     direction: 'row',
     sizes: [50, 50],
-    children: [
-      { type: 'leaf', id: genDockId('leaf'), sessionId: firstSessionId },
-      { type: 'leaf', id: genDockId('leaf'), sessionId: secondSessionId },
-    ],
+    children: [createLeaf([firstSessionId]), createLeaf([secondSessionId])],
   };
 }
 
@@ -48,18 +60,27 @@ export function collectLeaves(node: DockNode): DockLeaf[] {
   return out;
 }
 
+/** Active (= on-screen) tab of every group, in leaf order. */
 export function collectVisibleSessionIds(node: DockNode): string[] {
   return collectLeaves(node)
     .map((l) => l.sessionId)
     .filter((id): id is string => Boolean(id));
 }
 
-export function findLeafBySession(node: DockNode, sessionId: string): DockLeaf | null {
+/** Every tab id of every group (leaf order, then tab order). */
+export function collectAllTabIds(node: DockNode): string[] {
+  const out: string[] = [];
+  for (const l of collectLeaves(node)) out.push(...l.tabs);
+  return out;
+}
+
+/** The group that holds `tabId` (active or not). */
+export function findLeafByTab(node: DockNode, tabId: string): DockLeaf | null {
   if (node.type === 'leaf') {
-    return node.sessionId === sessionId ? node : null;
+    return node.tabs.includes(tabId) ? node : null;
   }
   for (const child of node.children) {
-    const found = findLeafBySession(child, sessionId);
+    const found = findLeafByTab(child, tabId);
     if (found) return found;
   }
   return null;
@@ -156,30 +177,127 @@ function removeLeafInternal(node: DockNode, leafId: string): DockNode | null {
   };
 }
 
+/** Removes a whole group (and its tabs) from the tree; collapses the split around it. */
 export function undockLeaf(root: DockNode, leafId: string): DockNode {
   const updated = removeLeafInternal(root, leafId);
   if (!updated) return createEmptyDock();
   return normalizeDockTree(updated);
 }
 
-export function undockSession(root: DockNode, sessionId: string): DockNode {
-  const existing = findLeafBySession(root, sessionId);
-  if (!existing) return root;
-  return undockLeaf(root, existing.id);
+function mapLeaf(node: DockNode, leafId: string, fn: (leaf: DockLeaf) => DockLeaf): DockNode {
+  if (node.type === 'leaf') {
+    return node.id === leafId ? fn(node) : node;
+  }
+  let changed = false;
+  const children = node.children.map((c) => {
+    const next = mapLeaf(c, leafId, fn);
+    if (next !== c) changed = true;
+    return next;
+  });
+  return changed ? { ...node, children } : node;
 }
 
-export function replaceLeafSession(
-  node: DockNode,
-  leafId: string,
-  sessionId: string | null
-): DockNode {
-  if (node.type === 'leaf') {
-    return node.id === leafId ? { ...node, sessionId } : node;
+/* ----------------------------------------------------------------------------
+   Tab-group operations (pure)
+   ---------------------------------------------------------------------------- */
+
+/** Makes `tabId` the active tab of the group that holds it. No-op if it is in no group. */
+export function activateTab(root: DockNode, tabId: string): DockNode {
+  const leaf = findLeafByTab(root, tabId);
+  if (!leaf || leaf.sessionId === tabId) return root;
+  return mapLeaf(root, leaf.id, (l) => ({ ...l, sessionId: tabId }));
+}
+
+/**
+ * Removes `tabId` from its group. When it was the active tab, the neighbor becomes active
+ * (VS Code: the tab to the right, else the one to the left). A group left empty is removed
+ * (its split collapses) unless it is the only group — that one stays as an empty start page.
+ */
+export function removeTab(root: DockNode, tabId: string): DockNode {
+  const leaf = findLeafByTab(root, tabId);
+  if (!leaf) return root;
+  const idx = leaf.tabs.indexOf(tabId);
+  const tabs = leaf.tabs.filter((t) => t !== tabId);
+  if (tabs.length === 0) {
+    if (collectLeaves(root).length > 1) return undockLeaf(root, leaf.id);
+    return mapLeaf(root, leaf.id, (l) => ({ ...l, tabs: [], sessionId: null }));
   }
-  return {
-    ...node,
-    children: node.children.map((c) => replaceLeafSession(c, leafId, sessionId)),
-  };
+  let active = leaf.sessionId;
+  if (active === tabId || !active || !tabs.includes(active)) {
+    active = tabs[Math.min(idx, tabs.length - 1)] ?? tabs[0];
+  }
+  return mapLeaf(root, leaf.id, (l) => ({ ...l, tabs, sessionId: active }));
+}
+
+/**
+ * Inserts `tabId` into group `leafId` at `index` (default: after the active tab, like VS Code).
+ * The tab must not be in another group (call removeTab first). An empty group always activates it.
+ */
+function insertTab(
+  root: DockNode,
+  leafId: string,
+  tabId: string,
+  opts?: { index?: number; activate?: boolean }
+): DockNode {
+  return mapLeaf(root, leafId, (l) => {
+    const tabs = l.tabs.filter((t) => t !== tabId);
+    let at: number;
+    if (typeof opts?.index === 'number') {
+      at = Math.max(0, Math.min(tabs.length, opts.index));
+    } else {
+      const activeIdx = l.sessionId ? tabs.indexOf(l.sessionId) : -1;
+      at = activeIdx === -1 ? tabs.length : activeIdx + 1;
+    }
+    tabs.splice(at, 0, tabId);
+    const activate = opts?.activate !== false || !l.sessionId;
+    return { ...l, tabs, sessionId: activate ? tabId : l.sessionId };
+  });
+}
+
+/**
+ * Moves (or reorders) `tabId` into group `targetLeafId` at `index` (undefined: after the active
+ * tab, or the end when reordering) and activates it. A source group left empty is removed.
+ * Works for ids that are not in any group yet (they are simply added).
+ */
+export function moveTabToGroup(
+  root: DockNode,
+  tabId: string,
+  targetLeafId: string,
+  index?: number
+): { tree: DockNode; focusedLeafId: string } {
+  const target = findLeafById(root, targetLeafId);
+  if (!target) {
+    const first = collectLeaves(root)[0];
+    return { tree: root, focusedLeafId: first?.id || '' };
+  }
+  const source = findLeafByTab(root, tabId);
+  if (source && source.id === target.id) {
+    // Reorder within the same strip. `index` refers to the list *with* the tab still in it.
+    if (typeof index !== 'number') {
+      return { tree: activateTab(root, tabId), focusedLeafId: target.id };
+    }
+    const from = source.tabs.indexOf(tabId);
+    const at = index > from ? index - 1 : index;
+    return {
+      tree: insertTab(root, target.id, tabId, { index: at, activate: true }),
+      focusedLeafId: target.id,
+    };
+  }
+  let tree = root;
+  if (source) {
+    // Removing the dragged tab can collapse its (now empty) source group; target survives.
+    const without = source.tabs.filter((t) => t !== tabId);
+    if (without.length === 0) {
+      tree = undockLeaf(tree, source.id);
+    } else {
+      tree = removeTab(tree, tabId);
+    }
+  }
+  if (!findLeafById(tree, target.id)) {
+    return { tree: root, focusedLeafId: target.id };
+  }
+  tree = insertTab(tree, target.id, tabId, { index, activate: true });
+  return { tree: normalizeDockTree(tree), focusedLeafId: target.id };
 }
 
 function insertAdjacentToLeaf(
@@ -242,105 +360,94 @@ function insertAdjacentToLeaf(
   };
 }
 
-export function dockSessionAtRootEdge(
+/** Takes `tabId` out of its group and docks it as a new group on the outer workspace edge. */
+export function dockTabAtRootEdge(
   root: DockNode,
-  draggedSessionId: string,
+  tabId: string,
   zone: Exclude<DockDropZone, 'center'>
 ): { tree: DockNode; focusedLeafId: string } {
-  const existing = findLeafBySession(root, draggedSessionId);
-  let workingTree = root;
-  if (existing) {
-    workingTree = undockLeaf(workingTree, existing.id);
+  let workingTree = removeTab(root, tabId);
+  const newLeaf = createLeaf([tabId]);
+
+  // If the remaining tree is a single empty group, just occupy it
+  if (workingTree.type === 'leaf' && workingTree.tabs.length === 0) {
+    const filled: DockLeaf = { ...workingTree, tabs: [tabId], sessionId: tabId };
+    return { tree: filled, focusedLeafId: filled.id };
   }
+
   const direction: 'row' | 'col' = zone === 'left' || zone === 'right' ? 'row' : 'col';
   const before = zone === 'left' || zone === 'top';
-  const newLeaf: DockLeaf = {
-    type: 'leaf',
-    id: genDockId('leaf'),
-    sessionId: draggedSessionId,
-  };
-
-  // If workingTree became a single empty leaf, just occupy it
-  if (workingTree.type === 'leaf' && workingTree.sessionId === null) {
-    return { tree: newLeaf, focusedLeafId: newLeaf.id };
-  }
-
-  const nextRoot: DockSplit = {
+  workingTree = {
     type: 'split',
     id: genDockId('split'),
     direction,
     sizes: before ? [35, 65] : [65, 35],
     children: before ? [newLeaf, workingTree] : [workingTree, newLeaf],
   };
-  return { tree: normalizeDockTree(nextRoot), focusedLeafId: newLeaf.id };
+  return { tree: normalizeDockTree(workingTree), focusedLeafId: newLeaf.id };
 }
 
-export function dockSessionAt(
+/**
+ * Drops `tabId` onto a pane edge of group `targetLeafId`: splits that group, creating a new group
+ * that holds the tab. Center (or an empty target) moves the tab into the target group instead.
+ */
+export function dockTabAt(
   root: DockNode,
-  draggedSessionId: string,
+  tabId: string,
   targetLeafId: string,
   zone: DockDropZone
 ): { tree: DockNode; focusedLeafId: string } {
-  const targetLeaf = findLeafById(root, targetLeafId);
-  if (!targetLeaf) {
+  const target = findLeafById(root, targetLeafId);
+  if (!target) {
     return { tree: root, focusedLeafId: collectLeaves(root)[0]?.id || '' };
   }
-
-  // Dropping a panel onto its OWN edge when 2+ panels are visible -> dock it to the outer workspace edge!
-  if (targetLeaf.sessionId === draggedSessionId) {
-    if (zone !== 'center' && collectLeaves(root).length > 1) {
-      return dockSessionAtRootEdge(root, draggedSessionId, zone);
-    }
-    return { tree: root, focusedLeafId: targetLeaf.id };
+  if (zone === 'center' || target.tabs.length === 0) {
+    return moveTabToGroup(root, tabId, target.id);
   }
 
-  // Center drop OR dropping into an empty leaf -> swap or replace in place
-  if (zone === 'center' || targetLeaf.sessionId === null) {
-    const existingLeaf = findLeafBySession(root, draggedSessionId);
-    let nextTree = root;
-    if (existingLeaf && existingLeaf.id !== targetLeaf.id) {
-      // Swap the two panels cleanly
-      nextTree = replaceLeafSession(nextTree, existingLeaf.id, targetLeaf.sessionId);
-      nextTree = replaceLeafSession(nextTree, targetLeaf.id, draggedSessionId);
-    } else {
-      nextTree = replaceLeafSession(nextTree, targetLeaf.id, draggedSessionId);
-    }
-    return { tree: normalizeDockTree(nextTree), focusedLeafId: targetLeaf.id };
+  const source = findLeafByTab(root, tabId);
+  if (source && source.id === target.id && source.tabs.length === 1) {
+    // The group's only tab dropped onto its own edge: with 2+ groups dock it to the outer
+    // workspace edge, otherwise there is nothing to split.
+    if (collectLeaves(root).length > 1) return dockTabAtRootEdge(root, tabId, zone);
+    return { tree: root, focusedLeafId: target.id };
   }
 
-  // Edge drop: remove dragged session from its previous pane (if docked) then split targetLeaf
   let workingTree = root;
-  const existingLeaf = findLeafBySession(workingTree, draggedSessionId);
-  if (existingLeaf) {
-    workingTree = undockLeaf(workingTree, existingLeaf.id);
+  if (source) {
+    workingTree =
+      source.tabs.length === 1 ? undockLeaf(workingTree, source.id) : removeTab(workingTree, tabId);
+  }
+  if (!findLeafById(workingTree, target.id)) {
+    return { tree: root, focusedLeafId: target.id };
   }
 
   const direction: 'row' | 'col' = zone === 'left' || zone === 'right' ? 'row' : 'col';
   const before = zone === 'left' || zone === 'top';
-  const newLeaf: DockLeaf = {
-    type: 'leaf',
-    id: genDockId('leaf'),
-    sessionId: draggedSessionId,
-  };
-
+  const newLeaf = createLeaf([tabId]);
   const { node, inserted } = insertAdjacentToLeaf(
     workingTree,
-    targetLeafId,
+    target.id,
     newLeaf,
     direction,
     before
   );
-
   if (!inserted) {
-    return { tree: workingTree, focusedLeafId: collectLeaves(workingTree)[0]?.id || '' };
+    return { tree: root, focusedLeafId: target.id };
   }
-
   return { tree: normalizeDockTree(node), focusedLeafId: newLeaf.id };
 }
 
-export function placeSessionInDock(
+/**
+ * Shows `tabId` somewhere sensible:
+ * - `targetLeafId`: move it into that group (activated);
+ * - already in a group (and not `inNewPane`): activate it there;
+ * - `inNewPane`: a new group split to the right of the focused group (an empty group is reused);
+ * - otherwise: a new tab in the focused group (or the first group).
+ */
+export function placeTabInDock(
   root: DockNode,
-  sessionId: string,
+  tabId: string,
   opts?: {
     targetLeafId?: string;
     focusedLeafId?: string | null;
@@ -349,46 +456,103 @@ export function placeSessionInDock(
 ): { tree: DockNode; focusedLeafId: string } {
   const leaves = collectLeaves(root);
 
-  if (opts?.targetLeafId) {
-    return dockSessionAt(root, sessionId, opts.targetLeafId, 'center');
+  if (opts?.targetLeafId && findLeafById(root, opts.targetLeafId)) {
+    return moveTabToGroup(root, tabId, opts.targetLeafId);
   }
 
-  const existing = findLeafBySession(root, sessionId);
-  if (existing && !opts?.inNewPane) {
-    return { tree: root, focusedLeafId: existing.id };
+  const existing = findLeafByTab(root, tabId);
+  if (existing && (!opts?.inNewPane || existing.tabs.length === 1)) {
+    return { tree: activateTab(root, tabId), focusedLeafId: existing.id };
   }
 
   if (opts?.inNewPane) {
-    const emptyLeaf = leaves.find((l) => l.sessionId === null);
-    if (emptyLeaf) {
-      return dockSessionAt(root, sessionId, emptyLeaf.id, 'center');
-    }
+    const emptyLeaf = leaves.find((l) => l.tabs.length === 0);
+    if (emptyLeaf) return moveTabToGroup(root, tabId, emptyLeaf.id);
     const anchor =
       (opts.focusedLeafId && findLeafById(root, opts.focusedLeafId)) || leaves[leaves.length - 1];
-    if (anchor) {
-      return dockSessionAt(root, sessionId, anchor.id, 'right');
-    }
-  }
-
-  const emptyLeaf = leaves.find((l) => l.sessionId === null);
-  if (emptyLeaf) {
-    return {
-      tree: replaceLeafSession(root, emptyLeaf.id, sessionId),
-      focusedLeafId: emptyLeaf.id,
-    };
+    if (anchor) return dockTabAt(root, tabId, anchor.id, 'right');
   }
 
   const target =
     (opts?.focusedLeafId && findLeafById(root, opts.focusedLeafId)) || leaves[0];
   if (!target) {
-    const fresh: DockLeaf = { type: 'leaf', id: genDockId('leaf'), sessionId };
+    const fresh = createLeaf([tabId]);
     return { tree: fresh, focusedLeafId: fresh.id };
   }
+  return moveTabToGroup(root, tabId, target.id);
+}
 
-  return {
-    tree: replaceLeafSession(root, target.id, sessionId),
-    focusedLeafId: target.id,
-  };
+/**
+ * Keeps the groups in sync with the set of open tab ids: tabs that no longer exist are dropped
+ * (neighbor activation / group collapse as in removeTab), open ids that sit in no group are
+ * adopted by `adoptLeafId` (or the first group) as inactive tabs, and every group's active tab is
+ * guaranteed to be one of its tabs. Returns `root` itself when nothing changed.
+ */
+export function reconcileDockTabs(
+  root: DockNode,
+  known: Set<string>,
+  adoptOrder: string[],
+  adoptLeafId?: string | null
+): DockNode {
+  let tree = root;
+  for (const id of collectAllTabIds(root)) {
+    if (!known.has(id)) tree = removeTab(tree, id);
+  }
+  // Repair duplicates / dangling active ids
+  const seen = new Set<string>();
+  for (const leaf of collectLeaves(tree)) {
+    const tabs = leaf.tabs.filter((t) => {
+      if (seen.has(t)) return false;
+      seen.add(t);
+      return true;
+    });
+    const active = leaf.sessionId && tabs.includes(leaf.sessionId) ? leaf.sessionId : tabs[0] ?? null;
+    if (tabs.length !== leaf.tabs.length || active !== leaf.sessionId) {
+      tree = mapLeaf(tree, leaf.id, (l) => ({ ...l, tabs, sessionId: active }));
+    }
+  }
+  // Only the lone root group may be empty
+  for (const leaf of collectLeaves(tree)) {
+    if (leaf.tabs.length === 0 && collectLeaves(tree).length > 1) tree = undockLeaf(tree, leaf.id);
+  }
+  const orphans = adoptOrder.filter((id) => known.has(id) && !seen.has(id));
+  if (orphans.length > 0) {
+    const target =
+      (adoptLeafId && findLeafById(tree, adoptLeafId)) || collectLeaves(tree)[0] || null;
+    if (target) {
+      tree = mapLeaf(tree, target.id, (l) => {
+        const tabs = [...l.tabs, ...orphans];
+        return { ...l, tabs, sessionId: l.sessionId ?? tabs[0] ?? null };
+      });
+    }
+  }
+  return tree;
+}
+
+/** Validates an untrusted (e.g. JSON-parsed) dock tree; returns null when it is malformed. */
+export function sanitizeDockTree(raw: unknown, depth = 0): DockNode | null {
+  if (!raw || typeof raw !== 'object' || depth > 32) return null;
+  const n = raw as Record<string, unknown>;
+  if (typeof n.id !== 'string' || !n.id) return null;
+  if (n.type === 'leaf') {
+    const tabs = Array.isArray(n.tabs) ? n.tabs.filter((t): t is string => typeof t === 'string') : [];
+    const active = typeof n.sessionId === 'string' ? n.sessionId : null;
+    return {
+      type: 'leaf',
+      id: n.id,
+      tabs: Array.from(new Set(tabs)),
+      sessionId: active && tabs.includes(active) ? active : tabs[0] ?? null,
+    };
+  }
+  if (n.type === 'split' && (n.direction === 'row' || n.direction === 'col') && Array.isArray(n.children)) {
+    const children = n.children
+      .map((c) => sanitizeDockTree(c, depth + 1))
+      .filter((c): c is DockNode => Boolean(c));
+    if (children.length === 0) return null;
+    const sizes = Array.isArray(n.sizes) ? n.sizes.map((s) => Number(s)) : [];
+    return normalizeDockTree({ type: 'split', id: n.id, direction: n.direction, sizes, children });
+  }
+  return null;
 }
 
 export function updateSplitSizes(

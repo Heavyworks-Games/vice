@@ -236,6 +236,86 @@
   box-shadow: inset 0 0 0 1.5px var(--text-muted), 0 0 0 2px var(--tab-surface, var(--bg-titlebar));
 }
 
+/* Solid tool badge (matches the sidebar's .sb-tool-tile): white glyph on the tool color, the
+   status dot sits on the bottom-right corner, cut out by a ring in the tab's own background. */
+.tab-tool-badge.solid,
+.start-row-icon.tool {
+  --tool: var(--text-muted);
+}
+.tab-tool-badge.solid.tool-claude,
+.start-row-icon.tool.tool-claude {
+  --tool: var(--accent-claude);
+}
+.tab-tool-badge.solid.tool-agy,
+.start-row-icon.tool.tool-agy {
+  --tool: var(--accent-agy);
+}
+.tab-tool-badge.solid.tool-codex,
+.start-row-icon.tool.tool-codex {
+  --tool: var(--accent-codex);
+}
+.tab-tool-badge.solid.tool-shell,
+.start-row-icon.tool.tool-shell {
+  --tool: var(--accent-shell);
+}
+.tab-tool-badge.solid,
+.start-launch-card .start-launch-icon,
+.start-row-icon.tool {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--tool) 92%, white),
+    color-mix(in srgb, var(--tool) 78%, black)
+  );
+  border: 1px solid color-mix(in srgb, var(--tool) 60%, black);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.25);
+  color: #fff;
+}
+.tab-tool-badge.solid {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.tab-tool-badge.solid > span:not(.tab-status-dot),
+.start-launch-card .start-launch-icon > span,
+.start-row-icon.tool > span {
+  width: 62%;
+  height: 62%;
+  color: #fff !important;
+}
+.tab-tool-badge.solid svg,
+.start-launch-card .start-launch-icon svg,
+.start-row-icon.tool svg {
+  width: 100% !important;
+  height: 100% !important;
+  color: #fff !important;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.18));
+}
+.tab-tool-badge.solid .tab-status-dot {
+  right: -3px;
+  bottom: -3px;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 2px var(--tab-surface, var(--bg-titlebar));
+}
+.tab-tool-badge.solid.st-exited {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+/* The ring must follow whatever the tab currently paints behind the badge */
+.session-tab {
+  background: var(--tab-surface);
+}
+.start-bg-item .tab-tool-badge.solid .tab-status-dot {
+  box-shadow: 0 0 0 2px var(--bg-elevated);
+}
+.start-launch-card .start-launch-icon {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px -2px
+      color-mix(in srgb, var(--tool) 60%, transparent);
+}
+.start-row-icon.tool {
+  border-radius: 7px;
+}
+
 .tab-profile-dot {
   width: 6px;
   height: 6px;
@@ -1100,6 +1180,110 @@
 }
 .dock-flat-host.is-resizing .dock-leaf-slot {
   pointer-events: none;
+}
+
+/* ----------------------------------------------------------------------------
+   Pane groups: every dock leaf owns a tab strip on top of its pane
+   [group tabs][+] ........ [zoom pill][active pane's actions]
+   ---------------------------------------------------------------------------- */
+
+.app-shell {
+  --group-strip-h: var(--tabsbar-h, 32px);
+}
+
+.dock-group-strip-slot {
+  position: absolute;
+  z-index: 2;
+  min-width: 0;
+  overflow: hidden;
+  transition: none !important;
+}
+.dock-group-strip-slot.is-hidden {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.dock-group-strip-slot.is-hidden * {
+  visibility: hidden !important;
+}
+.dock-flat-host.is-resizing .dock-group-strip-slot {
+  pointer-events: none;
+}
+
+.tabs-bar.group-strip {
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+  container: group-strip / inline-size;
+  transition: background 140ms ease;
+}
+/* Overflowing tabs scroll with the wheel; no scrollbar eating the strip's height */
+.group-tabs-scroll {
+  scrollbar-width: none;
+}
+.group-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+/* Separate neighbouring groups' strips (a splitter sits on the boundary) */
+.dock-flat-host.is-multi .dock-group-strip-slot:not(.at-left) .group-strip {
+  border-left: 1px solid var(--border-subtle);
+}
+.dock-flat-host.is-multi .dock-group-strip-slot:not(.at-top) .group-strip {
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Inactive groups: their action cluster recedes until hovered */
+.dock-flat-host.is-multi .dock-group-strip-slot:not(.is-focused-group) .pane-tabbar-cluster {
+  opacity: 0.62;
+  transition: opacity 140ms ease;
+}
+.dock-flat-host.is-multi .dock-group-strip-slot:not(.is-focused-group):hover .pane-tabbar-cluster,
+.dock-flat-host.is-multi .dock-group-strip-slot .pane-tabbar-cluster:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+/* Tab drag: insertion markers (before a tab / after the last tab / end of the strip) */
+.session-tab.drag-over-after {
+  box-shadow: inset -2px 0 0 var(--accent-primary);
+}
+.tabs-bar .new-tab-icon-btn.drag-over-end {
+  box-shadow: inset 2px 0 0 var(--accent-primary);
+}
+.tabs-bar.group-strip.drag-over-empty {
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-titlebar));
+}
+
+/* Narrow groups: drop the least important strip content first */
+@container group-strip (max-width: 760px) {
+  .pane-tabbar-cluster .ctx-usage-pill.pane-chip > span:last-child,
+  .pane-tabbar-cluster .profile-tag.pane-chip {
+    display: none;
+  }
+  .zoom-indicator-pill .zoom-pill-label {
+    display: none;
+  }
+}
+@container group-strip (max-width: 600px) {
+  .pane-tabbar-info,
+  .pane-tabbar-sep {
+    display: none !important;
+  }
+  .pane-tabbar-cluster .pane-prompts-btn > span:not(.pane-prompts-count) {
+    display: none;
+  }
+  .pane-tabbar-cluster .icon-btn.pane-prompts-btn {
+    padding: 0 6px;
+  }
+  .group-strip .session-tab {
+    max-width: 170px;
+  }
+}
+@container group-strip (max-width: 420px) {
+  .group-strip .session-tab {
+    min-width: 72px;
+  }
+  .group-strip .tabbar-actions-slot {
+    max-width: 55%;
+  }
 }
 
 /* ----------------------------------------------------------------------------

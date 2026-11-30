@@ -46,6 +46,8 @@ interface PreviewPaneProps {
   fontFamily: string;
   /** 'full' (default) own header row; 'tabbar' actions portaled into #vice-tabbar-actions */
   headerMode?: PaneHeaderMode;
+  /** Id of the group tab-strip slot this pane portals its actions into ('tabbar' mode). */
+  tabbarSlotId?: string;
   // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
   onFocus: (leafId: string) => void;
   onClose: (tabId: string) => void;
@@ -382,6 +384,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
   fontSize,
   fontFamily,
   headerMode = 'full',
+  tabbarSlotId,
   onFocus,
   onClose,
   onToggleZoom,
@@ -520,7 +523,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
   };
 
   // Header mode: the only visible pane portals its actions into the tab bar (falls back to header)
-  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar');
+  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar', tabbarSlotId);
   const headless = tabbarSlot !== null;
 
   const parentDir = tab.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');

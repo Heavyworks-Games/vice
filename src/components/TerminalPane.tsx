@@ -53,20 +53,25 @@ import './pane-chrome.css';
 
 /**
  * 'full'   — the pane renders its own header row (title, path, chips, actions).
- * 'tabbar' — the pane is the only visible one: no header row; its action cluster is portaled into
- *            the tab bar slot (#vice-tabbar-actions). Falls back to 'full' while the slot is absent.
+ * 'tabbar' — the pane is the active tab of a pane group: no header row; its action cluster is
+ *            portaled into that group's tab strip slot (`tabbarSlotId`, default
+ *            #vice-tabbar-actions). Falls back to 'full' while the slot is absent.
  */
 export type PaneHeaderMode = 'full' | 'tabbar';
 
 export const TABBAR_ACTIONS_ID = 'vice-tabbar-actions';
 
 /**
- * Resolves the tab bar action slot while `enabled`. The slot may mount after the pane or be
+ * Resolves the tab bar action slot (default #vice-tabbar-actions; each pane group renders its own
+ * `vice-tabbar-actions-<leafId>` slot) while `enabled`. The slot may mount after the pane or be
  * re-created by App, so it is re-checked when its parent's children change (MutationObserver on
  * the parent only — never the whole document, xterm mutates the DOM constantly), with a short rAF
  * retry burst on mount and a cheap low-frequency safety poll. Returns null when disabled/absent.
  */
-export function useTabbarActionsSlot(enabled: boolean): HTMLElement | null {
+export function useTabbarActionsSlot(
+  enabled: boolean,
+  slotId: string = TABBAR_ACTIONS_ID
+): HTMLElement | null {
   const [slot, setSlot] = useState<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
@@ -86,7 +91,7 @@ export function useTabbarActionsSlot(enabled: boolean): HTMLElement | null {
     function check() {
       raf = 0;
       if (disposed) return;
-      const el = document.getElementById(TABBAR_ACTIONS_ID);
+      const el = document.getElementById(slotId);
       setSlot((prev) => (prev === el ? prev : el));
       const parent = el?.parentNode ?? null;
       if (parent !== observedParent) {
@@ -112,9 +117,13 @@ export function useTabbarActionsSlot(enabled: boolean): HTMLElement | null {
       if (raf) cancelAnimationFrame(raf);
       window.clearInterval(poll);
     };
-  }, [enabled]);
+  }, [enabled, slotId]);
 
-  return enabled ? slot : null;
+  if (!enabled) return null;
+  // Never portal into the previous group's slot for the one render before the effect re-resolves
+  // (a tab moved to another group): resolve the new slot directly instead.
+  if (slot && slot.id === slotId && slot.isConnected) return slot;
+  return document.getElementById(slotId);
 }
 
 /** Replaces the Windows/Unix user home prefix with `~` for compact display. */
@@ -401,10 +410,13 @@ interface TerminalPaneProps {
    */
   hidden?: boolean;
   /**
-   * 'full' (default): own header row. 'tabbar': this is the only visible pane — no header row,
-   * the action cluster is portaled into #vice-tabbar-actions (hidden panes never portal).
+   * 'full' (default): own header row. 'tabbar': the active pane of a tab group — no header row,
+   * the action cluster is portaled into its group strip's slot `tabbarSlotId` (hidden panes never
+   * portal).
    */
   headerMode?: PaneHeaderMode;
+  /** Id of the tab-strip slot this pane portals into in 'tabbar' mode (its group's strip). */
+  tabbarSlotId?: string;
   // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
   onFocus: (leafId: string) => void;
   onHideFromDock: (leafId: string) => void;
@@ -565,6 +577,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   leafId,
   hidden = false,
   headerMode = 'full',
+  tabbarSlotId = TABBAR_ACTIONS_ID,
   focused,
   canZoom,
   isZoomed,
@@ -1339,7 +1352,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
 
   // Header mode: the only visible pane portals its actions into the tab bar (hidden panes never do).
   // If the slot is missing the pane falls back to its normal header.
-  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar' && !hidden);
+  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar' && !hidden, tabbarSlotId);
   const headless = headerMode === 'tabbar' && (hidden || tabbarSlot !== null);
 
   const isLive = session.status === 'running' || session.status === 'waiting';
@@ -1502,7 +1515,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     // The tab carries its own close button, so the pane's hide/close lives in the menu here
     overflowItems.push({
       id: 'close',
-      label: isLive ? 'Hide pane (keeps running)' : 'Close & free RAM',
+      label: isLive ? 'Close tab (keeps running)' : 'Close tab & free RAM',
       icon: isLive ? <EyeOff size={13} /> : <X size={13} />,
       hint: 'Ctrl+Shift+W',
       onSelect: handleClosePane,

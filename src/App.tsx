@@ -64,23 +64,29 @@ import type {
   WorkspacePreset,
 } from './shared/types';
 import {
+  activateTab,
   collectLeaves,
   collectVisibleSessionIds,
   createDualDock,
   createEmptyDock,
-  dockSessionAt,
+  createLeaf,
+  dockTabAt,
   findLeafById,
-  findLeafBySession,
-  placeSessionInDock,
+  findLeafByTab,
+  genDockId,
+  moveTabToGroup,
+  placeTabInDock,
+  reconcileDockTabs,
+  removeTab,
+  sanitizeDockTree,
   undockLeaf,
-  undockSession,
   updateSplitSizes,
   type DockDropZone,
   type DockLeaf,
   type DockNode,
 } from './shared/dockTree';
 import { Sidebar } from './components/Sidebar';
-import { TerminalPane } from './components/TerminalPane';
+import { TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
 import { DockLayout } from './components/DockLayout';
@@ -195,6 +201,65 @@ function prefersReducedMotion(): boolean {
   }
 }
 
+// Per-window pane-group layout for renderer reloads (sessions survive in main, ids stay valid).
+const DOCK_LAYOUT_KEY = 'vice.dockLayout.v1';
+
+function writeSessionDockLayout(tree: DockNode, focusedLeafId: string, hidden: Set<string>): void {
+  try {
+    sessionStorage.setItem(
+      DOCK_LAYOUT_KEY,
+      JSON.stringify({ tree, focusedLeafId, hidden: Array.from(hidden) })
+    );
+  } catch {
+    // storage unavailable: a reload then falls back to one group
+  }
+}
+
+function readSessionDockLayout(
+  liveIds: string[]
+): { tree: DockNode; focusedLeafId: string; hidden: Set<string> } | null {
+  try {
+    const raw = sessionStorage.getItem(DOCK_LAYOUT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tree?: unknown; focusedLeafId?: unknown; hidden?: unknown };
+    const base = sanitizeDockTree(parsed.tree);
+    if (!base) return null;
+    const live = new Set(liveIds);
+    const hidden = new Set(
+      (Array.isArray(parsed.hidden) ? parsed.hidden : []).filter(
+        (id): id is string => typeof id === 'string' && live.has(id)
+      )
+    );
+    const known = new Set(liveIds.filter((id) => !hidden.has(id)));
+    const tree = reconcileDockTabs(base, known, liveIds, null);
+    const leaves = collectLeaves(tree);
+    if (leaves.every((l) => l.tabs.length === 0) && known.size > 0) return null;
+    const focusedLeafId =
+      typeof parsed.focusedLeafId === 'string' && findLeafById(tree, parsed.focusedLeafId)
+        ? parsed.focusedLeafId
+        : leaves[0]?.id || '';
+    return { tree, focusedLeafId, hidden };
+  } catch {
+    return null;
+  }
+}
+
+/** DOM id of a pane group's action slot (its active pane portals its header actions there). */
+function groupSlotId(leafId: string): string {
+  return `${TABBAR_ACTIONS_ID}-${leafId}`;
+}
+
+/** Scrolls only the tab strip itself (scrollIntoView could also nudge overflow:hidden ancestors). */
+function scrollTabIntoStrip(host: HTMLElement, el: HTMLElement): void {
+  const hostRect = host.getBoundingClientRect();
+  const tabRect = el.getBoundingClientRect();
+  if (tabRect.left < hostRect.left) {
+    host.scrollLeft -= hostRect.left - tabRect.left + 8;
+  } else if (tabRect.right > hostRect.right) {
+    host.scrollLeft += tabRect.right - hostRect.right + 8;
+  }
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -215,8 +280,8 @@ const START_SHORTCUTS: Array<{ keys: string[]; label: string }> = [
   { keys: ['Ctrl', 'K'], label: 'Command palette' },
   { keys: ['Ctrl', 'Shift', 'T'], label: 'New tab' },
   { keys: ['Ctrl', 'Shift', 'P'], label: 'Find file' },
-  { keys: ['Ctrl', 'Tab'], label: 'Next tab' },
-  { keys: ['Ctrl', '1–9'], label: 'Jump to tab' },
+  { keys: ['Ctrl', 'Tab'], label: 'Next tab in pane' },
+  { keys: ['Ctrl', '1–9'], label: 'Jump to tab in pane' },
   { keys: ['Alt', 'W'], label: 'Next waiting session' },
   { keys: ['Ctrl', 'Shift', 'Z'], label: 'Maximize pane' },
   { keys: ['Ctrl', 'Shift', 'B'], label: 'Broadcast prompt' },
@@ -390,7 +455,7 @@ function StartPage({
                   onClick={() => onFocusSession(s.id)}
                   title={`${s.title}\n${STATUS_LABEL[s.status]}\n${s.cwd}`}
                 >
-                  <span className={`tab-tool-badge st-${s.status}`}>
+                  <span className={`tab-tool-badge solid tool-${s.tool} st-${s.status}`}>
                     <ToolLogo tool={s.tool} size={12} />
                     <span className="tab-status-dot" />
                   </span>
@@ -488,7 +553,7 @@ function StartPage({
                       onClick={() => onResume(h)}
                       title={`Resume “${title}”\n${h.cwd}${h.preview ? `\n\n${h.preview.slice(0, 220)}` : ''}`}
                     >
-                      <span className="start-row-icon tool">
+                      <span className={`start-row-icon tool tool-${h.tool}`}>
                         <ToolLogo tool={h.tool} size={12} />
                       </span>
                       <span className="start-row-main">
@@ -600,13 +665,13 @@ export default function App() {
   const tabMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Tab drag-and-drop state
-  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  // Insertion point while a tab is dragged over a group's strip (index into that group's tabs)
+  const [stripDrop, setStripDrop] = useState<{ leafId: string; index: number } | null>(null);
   const [dragOverEmptyLeafId, setDragOverEmptyLeafId] = useState<string | null>(null);
 
   // Tabs playing their close animation (the real close/hide runs once it finishes).
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set());
   const closingTabIdsRef = useRef<Set<string>>(new Set());
-  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Status bar: width-driven density (progressively hides lower-priority items)
   const statusBarRef = useRef<HTMLElement | null>(null);
@@ -650,7 +715,6 @@ export default function App() {
 
   // Latest refs for clean, pure state transitions
   const sessionsRef = useRef(sessions);
-  const openTabSessionsRef = useRef(openTabSessions);
   const hiddenTabIdsRef = useRef(hiddenTabIds);
   const previewTabsRef = useRef(previewTabs);
   const gitDiffTabsRef = useRef(gitDiffTabs);
@@ -664,7 +728,6 @@ export default function App() {
   const terminatedIdsRef = useRef<Set<string>>(new Set());
 
   sessionsRef.current = sessions;
-  openTabSessionsRef.current = openTabSessions;
   hiddenTabIdsRef.current = hiddenTabIds;
   previewTabsRef.current = previewTabs;
   gitDiffTabsRef.current = gitDiffTabs;
@@ -813,34 +876,62 @@ export default function App() {
         createdList.push(created);
       }
       setSessions(createdList);
-      // paneIndices[i] = index into saved.sessions (== createdList) of the i-th docked pane
-      // (null for non-terminal panes like previews). Dock exactly those sessions, in pane order.
-      const dockIdx: number[] = [];
-      for (const idx of saved.paneIndices || [0]) {
-        if (
-          typeof idx === 'number' &&
-          idx >= 0 &&
-          idx < createdList.length &&
-          !dockIdx.includes(idx)
-        ) {
-          dockIdx.push(idx);
+      // paneIndices[i] = index into saved.sessions (== createdList) of the i-th pane's ACTIVE tab
+      // (null for non-terminal panes like previews). paneGroups[i] (newer saves) = every session
+      // index of that pane's tab group, in tab order. Older saves without paneGroups: one group
+      // per docked session, the remaining sessions become inactive tabs of the first group.
+      const valid = (idx: unknown): idx is number =>
+        typeof idx === 'number' && idx >= 0 && idx < createdList.length;
+      const used = new Set<number>();
+      const groups: Array<{ tabs: number[]; active: number | null }> = [];
+      const paneIndices = saved.paneIndices || [0];
+      const paneGroups = Array.isArray(saved.paneGroups) ? saved.paneGroups : null;
+      const paneCount = Math.max(paneIndices.length, paneGroups?.length || 0);
+      for (let i = 0; i < paneCount; i++) {
+        const tabs: number[] = [];
+        const candidates = paneGroups?.[i] ?? [];
+        for (const idx of Array.isArray(candidates) ? candidates : []) {
+          if (valid(idx) && !used.has(idx)) {
+            tabs.push(idx);
+            used.add(idx);
+          }
         }
+        const act = paneIndices[i];
+        if (valid(act) && !used.has(act)) {
+          tabs.push(act);
+          used.add(act);
+        }
+        if (tabs.length === 0) continue; // e.g. a preview-only pane
+        groups.push({ tabs, active: valid(act) && tabs.includes(act) ? act : tabs[0] });
       }
-      if (dockIdx.length === 0 && createdList.length > 0) dockIdx.push(0);
+      const leftovers = createdList.map((_, idx) => idx).filter((idx) => !used.has(idx));
+      if (groups.length === 0) {
+        if (leftovers.length > 0) groups.push({ tabs: leftovers, active: leftovers[0] });
+      } else {
+        groups[0].tabs.push(...leftovers);
+      }
 
-      let tree: DockNode = createEmptyDock();
-      let focusId = tree.id;
-      dockIdx.forEach((idx, i) => {
-        const res = placeSessionInDock(
-          tree,
-          createdList[idx].id,
-          i === 0 ? undefined : { focusedLeafId: focusId, inNewPane: true }
-        );
-        tree = res.tree;
-        focusId = res.focusedLeafId;
-      });
+      // Groups side by side in one row (same geometry the old per-pane restore produced)
+      const groupLeaves = groups.map((g) =>
+        createLeaf(
+          g.tabs.map((idx) => createdList[idx].id),
+          g.active !== null ? createdList[g.active].id : null
+        )
+      );
+      const tree: DockNode =
+        groupLeaves.length === 0
+          ? createEmptyDock()
+          : groupLeaves.length === 1
+            ? groupLeaves[0]
+            : {
+                type: 'split',
+                id: genDockId('split'),
+                direction: 'row',
+                sizes: groupLeaves.map(() => 100 / groupLeaves.length),
+                children: groupLeaves,
+              };
       setDockTree(tree);
-      setFocusedLeafId(focusId);
+      setFocusedLeafId(collectLeaves(tree)[0]?.id || '');
       setZoomedLeafId(null);
     } finally {
       setRestoringWorkspace(false);
@@ -875,9 +966,22 @@ export default function App() {
       }
 
       if (existing.length > 0) {
-        const initial = placeSessionInDock(createEmptyDock(), existing[0].id);
-        setDockTree(initial.tree);
-        setFocusedLeafId(initial.focusedLeafId);
+        // Sessions still alive in main (window reload / second window). A reload of this window
+        // gets its pane groups back from sessionStorage; otherwise all become tabs of one group.
+        const restored = readSessionDockLayout(existing.map((s) => s.id));
+        if (restored) {
+          hiddenTabIdsRef.current = restored.hidden;
+          setHiddenTabIds(restored.hidden);
+          setDockTree(restored.tree);
+          setFocusedLeafId(restored.focusedLeafId);
+        } else {
+          const initial = createLeaf(
+            existing.map((s) => s.id),
+            existing[0].id
+          );
+          setDockTree(initial);
+          setFocusedLeafId(initial.id);
+        }
       } else if (s.savedWorkspace && s.savedWorkspace.sessions.length > 0) {
         if (s.autoRestoreWorkspace) {
           restoreWorkspaceState(s.savedWorkspace);
@@ -895,9 +999,11 @@ export default function App() {
   useEffect(() => {
     if (!bootstrappedRef.current || !settings || pendingRestore || restoringWorkspace) return;
     const timer = setTimeout(() => {
+      // Closed-but-running sessions (hidden tabs) are not part of the saved layout
       const persistSessions = sessions.filter((s) => !hiddenTabIds.has(s.id));
       const idToIdx = new Map<string, number>();
       persistSessions.forEach((s, idx) => idToIdx.set(s.id, idx));
+      const groupLeaves = collectLeaves(dockTree);
 
       const snapshot: SavedWorkspaceState = {
         layoutVersion: 4,
@@ -912,7 +1018,14 @@ export default function App() {
           resumeId: s.resumeId,
           extraArgs: s.extraArgs,
         })),
-        paneIndices: visibleSessionIds.map((id) => (idToIdx.has(id) ? idToIdx.get(id)! : null)),
+        // One entry per pane (tab group), in leaf order: its active tab ...
+        paneIndices: groupLeaves.map((l) =>
+          l.sessionId && idToIdx.has(l.sessionId) ? idToIdx.get(l.sessionId)! : null
+        ),
+        // ... and all of its terminal tabs, in tab order (previews / diffs are not restored)
+        paneGroups: groupLeaves.map((l) =>
+          l.tabs.filter((id) => idToIdx.has(id)).map((id) => idToIdx.get(id)!)
+        ),
       };
       window.termdesk.updateSettings({ savedWorkspace: snapshot }).catch(() => {});
     }, 600);
@@ -923,7 +1036,8 @@ export default function App() {
     sidebarWidth,
     selectedFolder,
     sessions,
-    visibleSessionIds,
+    hiddenTabIds,
+    dockTree,
     settings,
     pendingRestore,
     restoringWorkspace,
@@ -1094,21 +1208,24 @@ export default function App() {
     return () => window.removeEventListener('wheel', onWheel);
   }, [handleAdjustFontSize]);
 
-  // Dock / focus a session into the split tree (also unhides its tab if it was dismissed to background)
+  // Show / focus a tab: activates it in its group, or opens it as a new tab in the focused group
+  // (`inNewPane`: a new group split to the right; `targetLeafId`: that group). Also reopens a
+  // closed-but-running session (hidden tab).
   const showSessionInDock = useCallback(
     (sessionId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
       if (hiddenTabIdsRef.current.has(sessionId)) {
-        setHiddenTabIds((prev) => {
-          const next = new Set(prev);
-          next.delete(sessionId);
-          return next;
-        });
+        const nextHidden = new Set(hiddenTabIdsRef.current);
+        nextHidden.delete(sessionId);
+        hiddenTabIdsRef.current = nextHidden;
+        setHiddenTabIds(nextHidden);
       }
-      const res = placeSessionInDock(dockTreeRef.current, sessionId, {
+      const res = placeTabInDock(dockTreeRef.current, sessionId, {
         targetLeafId: opts?.targetLeafId,
         focusedLeafId: focusedLeafIdRef.current,
         inNewPane: opts?.inNewPane,
       });
+      dockTreeRef.current = res.tree;
+      focusedLeafIdRef.current = res.focusedLeafId;
       setDockTree(res.tree);
       setFocusedLeafId(res.focusedLeafId);
       const curZoom = zoomedLeafIdRef.current;
@@ -1129,71 +1246,69 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Drag-and-drop docking onto any pane edge (left / right / top / bottom / center swap).
-  // Also supports docking the currently open main panel itself:
-  // - With 1 visible pane + other open tabs: splits main panel to chosen edge & opens next tab in opposite half!
-  // - With 2+ visible panes: docks main panel to the outer workspace edge!
+  // Applies a new dock tree + focused group (and keeps the refs current for same-tick callers).
+  const commitDock = useCallback((tree: DockNode, focusId: string | null) => {
+    dockTreeRef.current = tree;
+    setDockTree(tree);
+    if (focusId) {
+      focusedLeafIdRef.current = focusId;
+      setFocusedLeafId(focusId);
+    }
+  }, []);
+
+  const unhideTab = useCallback((tabId: string) => {
+    if (!hiddenTabIdsRef.current.has(tabId)) return;
+    const next = new Set(hiddenTabIdsRef.current);
+    next.delete(tabId);
+    hiddenTabIdsRef.current = next;
+    setHiddenTabIds(next);
+  }, []);
+
+  // Drag-and-drop onto a pane: an edge splits the target group, creating a new group that holds
+  // the dragged tab; center moves the tab into the target group. A source group left empty
+  // collapses. The only tab of a group dropped on its own edge docks to the outer workspace edge.
   const handleDockDrop = useCallback(
     (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => {
-      if (hiddenTabIdsRef.current.has(draggedSessionId)) {
-        setHiddenTabIds((prev) => {
-          const next = new Set(prev);
-          next.delete(draggedSessionId);
-          return next;
-        });
-      }
-
-      const curTree = dockTreeRef.current;
-      const curLeaves = collectLeaves(curTree);
-      const targetLeaf = findLeafById(curTree, targetLeafId);
-
-      if (
-        zone !== 'center' &&
-        curLeaves.length === 1 &&
-        targetLeaf &&
-        targetLeaf.sessionId === draggedSessionId
-      ) {
-        const otherId =
-          openTabSessionsRef.current.find((s) => s.id !== draggedSessionId)?.id ||
-          previewTabsRef.current.find((p) => p.id !== draggedSessionId)?.id;
-        if (otherId) {
-          const placedOther = dockSessionAt(curTree, otherId, targetLeafId, 'center');
-          const res = dockSessionAt(placedOther.tree, draggedSessionId, placedOther.focusedLeafId, zone);
-          setDockTree(res.tree);
-          setFocusedLeafId(res.focusedLeafId);
-          setZoomedLeafId(null);
-          return;
-        }
-      }
-
-      const res = dockSessionAt(curTree, draggedSessionId, targetLeafId, zone);
-      setDockTree(res.tree);
-      setFocusedLeafId(res.focusedLeafId);
+      unhideTab(draggedSessionId);
+      const res = dockTabAt(dockTreeRef.current, draggedSessionId, targetLeafId, zone);
+      commitDock(res.tree, res.focusedLeafId);
       setZoomedLeafId(null);
     },
-    []
+    [commitDock, unhideTab]
   );
 
-  // Tier 1: Dismiss tab & undock panel to background WITHOUT killing the running agent process!
-  // It stays visible & controllable (Focus / Terminate) in Sidebar -> Active.
+  // Drop onto a group's tab strip: reorder (same group) or move into that group at `index`.
+  const handleTabStripDrop = useCallback(
+    (draggedId: string, targetLeafId: string, index?: number) => {
+      unhideTab(draggedId);
+      const res = moveTabToGroup(dockTreeRef.current, draggedId, targetLeafId, index);
+      commitDock(res.tree, res.focusedLeafId);
+      const curZoom = zoomedLeafIdRef.current;
+      if (curZoom && !findLeafById(res.tree, curZoom)) setZoomedLeafId(null);
+    },
+    [commitDock, unhideTab]
+  );
+
+  // Activate a tab of a group (click) and focus that group.
+  const handleActivateTab = useCallback(
+    (tabId: string) => {
+      const leaf = findLeafByTab(dockTreeRef.current, tabId);
+      if (!leaf) return;
+      commitDock(activateTab(dockTreeRef.current, tabId), leaf.id);
+    },
+    [commitDock]
+  );
+
+  // Tier 1: Close the tab WITHOUT killing the running agent process (a "closed-but-running"
+  // hidden tab). It stays controllable (Focus / Terminate) in Sidebar -> Active and is the only
+  // kind of session the opt-in idle reaper may terminate.
   const handleHideSessionFromDock = useCallback((sessionId: string) => {
     const nextHidden = new Set(hiddenTabIdsRef.current);
     nextHidden.add(sessionId);
+    hiddenTabIdsRef.current = nextHidden;
     setHiddenTabIds(nextHidden);
-
-    let nextTree = undockSession(dockTreeRef.current, sessionId);
-    const nextLeaves = collectLeaves(nextTree);
-    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
-      const nextVisibleTab = sessionsRef.current.find((s) => !nextHidden.has(s.id));
-      const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
-      if (fallbackId) {
-        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
-      }
-    }
-    setDockTree(nextTree);
-    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-    setZoomedLeafId(null);
-  }, []);
+    commitDock(removeTab(dockTreeRef.current, sessionId), null);
+  }, [commitDock]);
 
   const handleHideLeafFromDock = useCallback(
     (leafId: string) => {
@@ -1202,12 +1317,11 @@ export default function App() {
         handleHideSessionFromDock(targetLeaf.sessionId);
         return;
       }
-      const nextTree = undockLeaf(dockTreeRef.current, leafId);
-      setDockTree(nextTree);
-      setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-      setZoomedLeafId(null);
+      if (collectLeaves(dockTreeRef.current).length > 1) {
+        commitDock(undockLeaf(dockTreeRef.current, leafId), null);
+      }
     },
-    [handleHideSessionFromDock]
+    [commitDock, handleHideSessionFromDock]
   );
 
   // Tier 2: Actually terminate / kill the PTY process & remove from open sessions list
@@ -1230,35 +1344,23 @@ export default function App() {
         return;
       }
 
-      const wasZoomedPane =
-        zoomedLeafIdRef.current !== null &&
-        findLeafById(dockTreeRef.current, zoomedLeafIdRef.current)?.sessionId === sessionId;
-
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       setHiddenTabIds((prev) => {
         if (!prev.has(sessionId)) return prev;
         const next = new Set(prev);
         next.delete(sessionId);
+        hiddenTabIdsRef.current = next;
         return next;
       });
+      // Close its tab: the neighbor tab of the same group becomes active; a group left empty
+      // collapses (the last remaining group shows the start page). If the focused group
+      // disappeared, activeLeaf falls back to the first remaining group; a stale zoom is cleared
+      // by the effect that watches the tree.
       setDockTree((prevTree) => {
-        if (!findLeafBySession(prevTree, sessionId)) return prevTree;
-        let nextTree = undockSession(prevTree, sessionId);
-        const nextLeaves = collectLeaves(nextTree);
-        if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
-          const hidden = hiddenTabIdsRef.current;
-          const nextVisibleTab = sessionsRef.current.find(
-            (s) => s.id !== sessionId && !killed.has(s.id) && !hidden.has(s.id)
-          );
-          const fallbackId = nextVisibleTab?.id || previewTabsRef.current[0]?.id;
-          if (fallbackId) {
-            nextTree = placeSessionInDock(nextTree, fallbackId).tree;
-          }
-        }
+        const nextTree = findLeafByTab(prevTree, sessionId) ? removeTab(prevTree, sessionId) : prevTree;
+        dockTreeRef.current = nextTree;
         return nextTree;
       });
-      // If the focused leaf disappeared, activeLeaf falls back to the first remaining leaf.
-      if (wasZoomedPane) setZoomedLeafId(null);
     },
     [pushToast]
   );
@@ -1356,15 +1458,15 @@ export default function App() {
       setPreviewTabs((prev) => [...prev, newTab]);
 
       // Smart dock placement:
-      // 1) Reuse an already visible preview leaf if one is docked (keeps workspace tidy)
+      // 1) Add it to a group that already shows / holds previews (keeps workspace tidy)
       // 2) Otherwise open side-by-side next to the active terminal pane!
       const currentLeaves = collectLeaves(dockTreeRef.current);
       const previewIdSet = new Set(previewTabsRef.current.map((t) => t.id));
-      const visiblePreviewLeaf = currentLeaves.find(
-        (l) => l.sessionId && previewIdSet.has(l.sessionId)
-      );
-      if (visiblePreviewLeaf) {
-        showSessionInDock(newTab.id, { targetLeafId: visiblePreviewLeaf.id });
+      const previewLeaf =
+        currentLeaves.find((l) => l.sessionId && previewIdSet.has(l.sessionId)) ||
+        currentLeaves.find((l) => l.tabs.some((id) => previewIdSet.has(id)));
+      if (previewLeaf) {
+        showSessionInDock(newTab.id, { targetLeafId: previewLeaf.id });
       } else {
         const hasVisibleContent = currentLeaves.some((l) => l.sessionId !== null);
         showSessionInDock(newTab.id, { inNewPane: hasVisibleContent });
@@ -1373,21 +1475,15 @@ export default function App() {
     [showSessionInDock, pushToast]
   );
 
-  const handleClosePreviewTab = useCallback((tabId: string) => {
-    const remainingPreviews = previewTabsRef.current.filter((t) => t.id !== tabId);
-    let nextTree = undockSession(dockTreeRef.current, tabId);
-    const nextLeaves = collectLeaves(nextTree);
-    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
-      const fallbackId = remainingPreviews[0]?.id || sessionsRef.current[0]?.id;
-      if (fallbackId) {
-        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
-      }
-    }
-    setPreviewTabs(remainingPreviews);
-    setDockTree(nextTree);
-    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-    setZoomedLeafId(null);
-  }, []);
+  const handleClosePreviewTab = useCallback(
+    (tabId: string) => {
+      const remainingPreviews = previewTabsRef.current.filter((t) => t.id !== tabId);
+      previewTabsRef.current = remainingPreviews;
+      setPreviewTabs(remainingPreviews);
+      commitDock(removeTab(dockTreeRef.current, tabId), null);
+    },
+    [commitDock]
+  );
 
   const handlePickAndOpenFile = useCallback(async () => {
     const picked = await window.termdesk.pickFile();
@@ -1426,22 +1522,15 @@ export default function App() {
     [showSessionInDock]
   );
 
-  const handleCloseGitDiffTab = useCallback((tabId: string) => {
-    const remaining = gitDiffTabsRef.current.filter((t) => t.id !== tabId);
-    let nextTree = undockSession(dockTreeRef.current, tabId);
-    const nextLeaves = collectLeaves(nextTree);
-    if (nextLeaves.length === 1 && nextLeaves[0].sessionId === null) {
-      const fallbackId =
-        remaining[0]?.id || previewTabsRef.current[0]?.id || sessionsRef.current[0]?.id;
-      if (fallbackId) {
-        nextTree = placeSessionInDock(nextTree, fallbackId).tree;
-      }
-    }
-    setGitDiffTabs(remaining);
-    setDockTree(nextTree);
-    setFocusedLeafId(collectLeaves(nextTree)[0]?.id || '');
-    setZoomedLeafId(null);
-  }, []);
+  const handleCloseGitDiffTab = useCallback(
+    (tabId: string) => {
+      const remaining = gitDiffTabsRef.current.filter((t) => t.id !== tabId);
+      gitDiffTabsRef.current = remaining;
+      setGitDiffTabs(remaining);
+      commitDock(removeTab(dockTreeRef.current, tabId), null);
+    },
+    [commitDock]
+  );
 
   const handlePastePathToTerminal = useCallback((filePath: string) => {
     const quoted = /\s/.test(filePath) ? `"${filePath.replace(/"/g, '\\"')}"` : filePath;
@@ -1636,7 +1725,8 @@ export default function App() {
           extraArgs: pn.extraArgs,
         });
         createdList.push(created);
-        const placed = placeSessionInDock(tree, created.id, {
+        // One group per preset pane (tabs that were open before are adopted by the first group)
+        const placed = placeTabInDock(tree, created.id, {
           focusedLeafId: focusId,
           inNewPane: i > 0,
         });
@@ -1853,19 +1943,6 @@ export default function App() {
     }
   }, [renameDraft, renamingSessionId]);
 
-  const handleReorderTabs = useCallback((draggedId: string, targetId: string) => {
-    if (draggedId === targetId) return;
-    setSessions((prev) => {
-      const fromIdx = prev.findIndex((s) => s.id === draggedId);
-      const toIdx = prev.findIndex((s) => s.id === targetId);
-      if (fromIdx === -1 || toIdx === -1) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(fromIdx, 1);
-      copy.splice(toIdx, 0, moved);
-      return copy;
-    });
-  }, []);
-
   const toggleZoomFocusedPane = useCallback(() => {
     const allLeaves = collectLeaves(dockTreeRef.current);
     if (allLeaves.length <= 1) return;
@@ -1992,13 +2069,19 @@ export default function App() {
         jumpToNextWaiting();
         return;
       }
-      if (e.ctrlKey && key === 'tab' && openTabSessionsRef.current.length > 1) {
-        e.preventDefault();
-        const list = openTabSessionsRef.current;
-        const curIdx = list.findIndex((s) => s.id === focusedSessionIdRef.current);
-        const delta = e.shiftKey ? -1 : 1;
-        const nextIdx = (curIdx + delta + list.length) % list.length;
-        showSessionInDock(list[nextIdx].id);
+      // Ctrl+Tab / Ctrl+Shift+Tab: cycle the tabs of the focused group
+      if (e.ctrlKey && key === 'tab') {
+        const group = findLeafById(dockTreeRef.current, focusedLeafIdRef.current);
+        const list = group?.tabs || [];
+        if (list.length > 1) {
+          e.preventDefault();
+          const curIdx = list.indexOf(group?.sessionId || '');
+          const delta = e.shiftKey ? -1 : 1;
+          const nextIdx = (curIdx + delta + list.length) % list.length;
+          handleActivateTab(list[nextIdx]);
+        } else if (list.length === 1) {
+          e.preventDefault();
+        }
         return;
       }
       if (e.ctrlKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
@@ -2006,17 +2089,22 @@ export default function App() {
         handleAdjustFontSize(e.key === '0' ? 'reset' : e.key === '-' ? -1 : 1);
         return;
       }
+      // Ctrl+1..8: Nth tab of the focused group, Ctrl+9: its last tab (VS Code / browser style)
       if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
-        const idx = Number(e.key) - 1;
-        if (openTabSessionsRef.current[idx]) {
+        const group = findLeafById(dockTreeRef.current, focusedLeafIdRef.current);
+        const list = group?.tabs || [];
+        const n = Number(e.key);
+        const target = n === 9 ? list[list.length - 1] : list[n - 1];
+        if (target) {
           e.preventDefault();
-          showSessionInDock(openTabSessionsRef.current[idx].id);
+          handleActivateTab(target);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    handleActivateTab,
     handleAdjustFontSize,
     handleCloseGitDiffTab,
     handleClosePreviewTab,
@@ -2181,22 +2269,56 @@ export default function App() {
     if (changed) setClosingTabIds(new Set(closing));
   }, [openTabSessions, previewTabs, gitDiffTabs]);
 
-  // Keep the focused tab scrolled into view in the tab strip.
+  // Keep every group's active tab scrolled into view in its tab strip.
+  const activeTabsKey = visibleSessionIds.join('|');
   useEffect(() => {
-    if (!focusedSessionId) return;
-    const host = tabsScrollRef.current;
-    if (!host) return;
-    const el = host.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(focusedSessionId)}"]`);
-    if (!el) return;
-    // Scroll only the tab strip itself (scrollIntoView could also nudge overflow:hidden ancestors).
-    const hostRect = host.getBoundingClientRect();
-    const tabRect = el.getBoundingClientRect();
-    if (tabRect.left < hostRect.left) {
-      host.scrollLeft -= hostRect.left - tabRect.left + 8;
-    } else if (tabRect.right > hostRect.right) {
-      host.scrollLeft += tabRect.right - hostRect.right + 8;
+    for (const id of activeTabsKey ? activeTabsKey.split('|') : []) {
+      const el = document.querySelector<HTMLElement>(
+        `.group-tabs-scroll [data-tab-id="${CSS.escape(id)}"]`
+      );
+      const host = el?.closest<HTMLElement>('.group-tabs-scroll');
+      if (el && host) scrollTabIntoStrip(host, el);
     }
-  }, [focusedSessionId]);
+  }, [activeTabsKey]);
+
+  // Unknown ids leave the groups; open tabs that sit in no group (remote / mobile-created
+  // sessions, a layout rebuilt by a preset or the dual launch...) join the focused group as
+  // inactive tabs. Closed-but-running (hidden) sessions stay out of every group.
+  useEffect(() => {
+    const known = new Set<string>();
+    const order: string[] = [];
+    for (const s of sessions) {
+      if (!hiddenTabIds.has(s.id)) {
+        known.add(s.id);
+        order.push(s.id);
+      }
+    }
+    for (const t of previewTabs) {
+      known.add(t.id);
+      order.push(t.id);
+    }
+    for (const t of gitDiffTabs) {
+      known.add(t.id);
+      order.push(t.id);
+    }
+    const next = reconcileDockTabs(dockTree, known, order, focusedLeafIdRef.current);
+    if (next !== dockTree) {
+      dockTreeRef.current = next;
+      setDockTree(next);
+    }
+  }, [sessions, hiddenTabIds, previewTabs, gitDiffTabs, dockTree]);
+
+  // Remember this window's pane groups for a renderer reload (never before bootstrap read them).
+  const activeLeafIdForStorage = activeLeaf?.id || '';
+  useEffect(() => {
+    if (!bootstrappedRef.current) return;
+    writeSessionDockLayout(dockTree, activeLeafIdForStorage, hiddenTabIds);
+  }, [dockTree, activeLeafIdForStorage, hiddenTabIds]);
+
+  // A maximized group that no longer exists un-zooms the layout.
+  useEffect(() => {
+    if (zoomedLeafId && !findLeafById(dockTree, zoomedLeafId)) setZoomedLeafId(null);
+  }, [dockTree, zoomedLeafId]);
 
   // Status bar density from its own width (sidebar width changes it too, not just the window).
   useEffect(() => {
@@ -2250,15 +2372,6 @@ export default function App() {
     (statusFolderGit?.modified || 0) +
     (statusFolderGit?.untracked || 0);
 
-  // Exactly one visible pane (single leaf, or a maximized one) -> its actions move into the tab bar.
-  const zoomActiveInTree =
-    zoomedLeafId !== null && leaves.some((l) => l.id === zoomedLeafId);
-  const singleVisibleLeafId: string | null = zoomActiveInTree
-    ? zoomedLeafId
-    : leaves.length === 1
-      ? leaves[0].id
-      : null;
-
   // Stable, id-parameterised pane callbacks so memoised panes don't re-render on every App state
   // change (status ticks, toasts, sidebar / split drag mousemoves...).
   const handlePaneFocus = useCallback((leafId: string) => {
@@ -2305,15 +2418,15 @@ export default function App() {
   const renderTerminalPane = (
     session: TerminalSession,
     leafId: string,
-    hidden: boolean,
-    headerMode: 'full' | 'tabbar' = 'full'
+    hidden: boolean
   ) => (
     <TerminalPane
       key={session.id}
       session={session}
       leafId={leafId}
       hidden={hidden}
-      headerMode={headerMode}
+      headerMode="tabbar"
+      tabbarSlotId={leafId ? groupSlotId(leafId) : undefined}
       focused={!hidden && leafId !== '' && leafId === activeLeaf?.id}
       canZoom={leaves.length > 1}
       isZoomed={leafId !== '' && zoomedLeafId === leafId}
@@ -2336,8 +2449,9 @@ export default function App() {
     />
   );
 
-  // Open terminal sessions that are not docked in any leaf: kept mounted (hidden) so xterm keeps
-  // its full scrollback / TUI state instead of being torn down and re-hydrated.
+  // Open terminal sessions that are not the active tab of any group (inactive tabs and closed-but-
+  // running sessions): kept mounted (hidden) so xterm keeps its full scrollback / TUI state instead
+  // of being torn down and re-hydrated on tab switch.
   const backgroundSessionIds = useMemo(
     () => sessions.filter((s) => !visibleSessionSet.has(s.id)).map((s) => s.id),
     [sessions, visibleSessionSet]
@@ -2355,8 +2469,10 @@ export default function App() {
     const gitDiffTab =
       !session && !previewTab && leaf.sessionId ? gitDiffTabMap.get(leaf.sessionId) : undefined;
     const isFocusedLeaf = !hidden && leaf.id === activeLeaf?.id;
-    const headerMode: 'full' | 'tabbar' =
-      !hidden && leaf.id === singleVisibleLeafId ? 'tabbar' : 'full';
+    // Every visible pane is headless: its actions live in its group's tab strip (hidden panes
+    // never portal)
+    const headerMode: 'full' | 'tabbar' = hidden ? 'full' : 'tabbar';
+    const tabbarSlotId = groupSlotId(leaf.id);
 
     if (gitDiffTab) {
       return (
@@ -2365,6 +2481,7 @@ export default function App() {
           tab={gitDiffTab}
           leafId={leaf.id}
           headerMode={headerMode}
+          tabbarSlotId={tabbarSlotId}
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
@@ -2387,6 +2504,7 @@ export default function App() {
           tab={previewTab}
           leafId={leaf.id}
           headerMode={headerMode}
+          tabbarSlotId={tabbarSlotId}
           focused={isFocusedLeaf}
           canZoom={leaves.length > 1}
           isZoomed={zoomedLeafId === leaf.id}
@@ -2490,12 +2608,332 @@ export default function App() {
       );
     }
 
-    return renderTerminalPane(session, leaf.id, hidden, headerMode);
+    return renderTerminalPane(session, leaf.id, hidden);
   };
+
+  // ---- Group tab strips (one per pane group) --------------------------------------------------
+
+  const isTabDrag = (e: React.DragEvent) =>
+    e.dataTransfer.types.includes('application/x-termdesk-session');
+
+  const openTabMenu = (e: React.MouseEvent, tabId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(e.clientX, window.innerWidth - 230);
+    const y = Math.min(e.clientY, window.innerHeight - 210);
+    setTabMenu({ sessionId: tabId, x: Math.max(8, x), y: Math.max(8, y) });
+  };
+
+  // Shared drag/drop/click wiring of a tab inside group `leaf` at position `idx`.
+  const tabDragProps = (leaf: DockLeaf, tabId: string, idx: number, draggable: boolean) => ({
+    'data-tab-id': tabId,
+    draggable,
+    onDragStart: (e: React.DragEvent) => {
+      e.dataTransfer.setData('application/x-termdesk-session', tabId);
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    onDragOver: (e: React.DragEvent) => {
+      if (!isTabDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      const r = e.currentTarget.getBoundingClientRect();
+      const index = e.clientX > r.left + r.width / 2 ? idx + 1 : idx;
+      if (!stripDrop || stripDrop.leafId !== leaf.id || stripDrop.index !== index) {
+        setStripDrop({ leafId: leaf.id, index });
+      }
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!isTabDrag(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+      const r = e.currentTarget.getBoundingClientRect();
+      const index = e.clientX > r.left + r.width / 2 ? idx + 1 : idx;
+      setStripDrop(null);
+      if (draggedId) handleTabStripDrop(draggedId, leaf.id, index);
+    },
+    onMouseDown: (e: React.MouseEvent) => {
+      if (e.button === 1) e.preventDefault();
+    },
+    onClick: () => handleActivateTab(tabId),
+  });
+
+  const dropMarkClass = (leaf: DockLeaf, idx: number) =>
+    stripDrop && stripDrop.leafId === leaf.id
+      ? stripDrop.index === idx
+        ? 'drag-over'
+        : stripDrop.index === idx + 1 && idx === leaf.tabs.length - 1
+          ? 'drag-over-after'
+          : ''
+      : '';
+
+  const renderGroupTab = (leaf: DockLeaf, tabId: string, idx: number, groupFocused: boolean) => {
+    const isActive = leaf.sessionId === tabId;
+    const stateClass = isActive ? (groupFocused ? 'focused' : 'visible') : 'background';
+    const isClosing = closingTabIds.has(tabId);
+    const kbdHint = idx < 8 ? `Ctrl+${idx + 1}` : idx === leaf.tabs.length - 1 ? 'Ctrl+9' : '';
+    const mark = dropMarkClass(leaf, idx);
+
+    const sess = sessionMap.get(tabId);
+    if (sess) {
+      const isRenaming = renamingSessionId === sess.id;
+      const statusText = STATUS_LABEL[sess.status] || sess.status;
+      const accountText =
+        sess.tool === 'claude' && sess.profileName ? ` (${sess.profileName})` : '';
+      return (
+        <div
+          key={sess.id}
+          {...tabDragProps(leaf, sess.id, idx, !isRenaming && !isClosing)}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              animateTabClose(sess.id, () => handleTabDismiss(sess));
+            }
+          }}
+          onContextMenu={(e) => openTabMenu(e, sess.id)}
+          className={`session-tab tool-${sess.tool} st-${sess.status} ${stateClass} ${mark} ${
+            isClosing ? 'is-closing' : ''
+          }`}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            setRenamingSessionId(sess.id);
+            setRenameDraft(sess.title);
+          }}
+          title={[
+            sess.title,
+            `${TOOL_LABEL[sess.tool]}${accountText} · ${statusText}`,
+            sess.cwd,
+            '',
+            `${kbdHint ? `${kbdHint} · ` : ''}Double-click to rename · Drag to another pane or onto a pane edge to split`,
+            'Middle-click / ×: close (active sessions keep running in Sidebar → Active)',
+          ].join('\n')}
+        >
+          <span
+            className={`tab-tool-badge solid tool-${sess.tool} st-${sess.status}`}
+            aria-label={statusText}
+          >
+            <ToolLogo tool={sess.tool} size={13} />
+            <span className="tab-status-dot" />
+          </span>
+          {isRenaming ? (
+            <input
+              className="tab-rename-input"
+              value={renameDraft}
+              autoFocus
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={handleCommitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCommitRename();
+                if (e.key === 'Escape') setRenamingSessionId(null);
+              }}
+            />
+          ) : (
+            <span className="session-tab-title">{sess.title}</span>
+          )}
+          {sess.status === 'waiting' && !isRenaming && (
+            <span className="tab-waiting-pill">Input</span>
+          )}
+          <button
+            className="tab-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              animateTabClose(sess.id, () => handleTabDismiss(sess));
+            }}
+            title={
+              sess.status === 'running' || sess.status === 'waiting'
+                ? 'Close tab (still active — keeps running in Sidebar → Active)'
+                : 'Close tab & free RAM (chat stays saved in Chats)'
+            }
+          >
+            <X size={12} />
+          </button>
+        </div>
+      );
+    }
+
+    const ptab = previewTabMap.get(tabId);
+    if (ptab) {
+      return (
+        <div
+          key={ptab.id}
+          {...tabDragProps(leaf, ptab.id, idx, !isClosing)}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
+            }
+          }}
+          onContextMenu={(e) => openTabMenu(e, ptab.id)}
+          className={`session-tab preview-tab ${stateClass} ${mark} ${isClosing ? 'is-closing' : ''}`}
+          title={`${ptab.path}\nFile preview${kbdHint ? ` · ${kbdHint}` : ''} · Middle-click / ×: close · Drag onto a pane edge to split`}
+        >
+          <span className="tab-tool-badge">
+            <PreviewFileIcon kind={ptab.kind} size={13} />
+          </span>
+          <span className="session-tab-title">{ptab.name}</span>
+          <button
+            className="tab-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
+            }}
+            title="Close preview tab"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      );
+    }
+
+    const gtab = gitDiffTabMap.get(tabId);
+    if (gtab) {
+      return (
+        <div
+          key={gtab.id}
+          {...tabDragProps(leaf, gtab.id, idx, !isClosing)}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
+            }
+          }}
+          className={`session-tab preview-tab ${stateClass} ${mark} ${isClosing ? 'is-closing' : ''}`}
+          title={`${gtab.cwd}\nGit diff & commit review${kbdHint ? ` · ${kbdHint}` : ''}`}
+        >
+          <span className="tab-tool-badge">
+            <FileDiff size={13} color="var(--accent-primary)" />
+          </span>
+          <span className="session-tab-title">{gtab.name}</span>
+          <button
+            className="tab-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
+            }}
+            title="Close Git Diff tab"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  // [group tabs][+] ........ [zoom pill][active pane's actions]
+  const renderGroupStrip = (leaf: DockLeaf, hidden: boolean, groupFocused: boolean) => {
+    const endDrop = stripDrop && stripDrop.leafId === leaf.id && stripDrop.index >= leaf.tabs.length;
+    return (
+      <div
+        className={`tabs-bar group-strip ${groupFocused ? 'is-focused' : ''} ${
+          endDrop && leaf.tabs.length === 0 ? 'drag-over-empty' : ''
+        }`}
+        onMouseDown={() => {
+          if (!hidden) setFocusedLeafId(leaf.id);
+        }}
+        onDragOver={(e) => {
+          if (isTabDrag(e)) {
+            // Anywhere on the strip but a tab: append at the end of this group
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (!stripDrop || stripDrop.leafId !== leaf.id || stripDrop.index !== leaf.tabs.length) {
+              setStripDrop({ leafId: leaf.id, index: leaf.tabs.length });
+            }
+          } else if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node) && stripDrop?.leafId === leaf.id) {
+            setStripDrop(null);
+          }
+        }}
+        onDrop={(e) => {
+          if (isTabDrag(e)) {
+            e.preventDefault();
+            setStripDrop(null);
+            const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
+            if (draggedId) handleTabStripDrop(draggedId, leaf.id, leaf.tabs.length);
+            return;
+          }
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            e.preventDefault();
+            setFocusedLeafId(leaf.id);
+            for (const file of Array.from(e.dataTransfer.files)) {
+              const filePath = window.termdesk.getPathForFile(file);
+              if (filePath) {
+                handleOpenFileInTab(filePath).catch(() => {});
+              }
+            }
+          }
+        }}
+      >
+        <div
+          className="tabs-scroll group-tabs-scroll"
+          role="tablist"
+          onWheel={(e) => {
+            if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              e.currentTarget.scrollLeft += e.deltaY;
+            }
+          }}
+        >
+          {leaf.tabs.map((id, idx) => renderGroupTab(leaf, id, idx, groupFocused))}
+        </div>
+
+        <button
+          className={`new-tab-icon-btn ${endDrop && leaf.tabs.length > 0 ? 'drag-over-end' : ''}`}
+          title="New tab in this pane (Ctrl+Shift+T)"
+          onClick={() => {
+            setFocusedLeafId(leaf.id);
+            focusedLeafIdRef.current = leaf.id;
+            setNewTabModalOpen(true);
+          }}
+        >
+          <Plus size={15} />
+        </button>
+
+        <div className="tabs-bar-spacer" />
+
+        {zoomedLeafId === leaf.id && (
+          <button
+            className="zoom-indicator-pill"
+            onClick={() => setZoomedLeafId(null)}
+            title="Restore split layout (Ctrl+Shift+Z)"
+          >
+            <Maximize2 size={11} />
+            <span className="zoom-pill-label">Maximized · Restore</span>
+          </button>
+        )}
+
+        {/* The group's active pane portals its header actions here (headerMode="tabbar"). */}
+        <div id={groupSlotId(leaf.id)} className="tabbar-actions-slot" />
+      </div>
+    );
+  };
+
+  // Clear the strip insertion marker when a drag ends anywhere (drop outside, Esc...)
+  useEffect(() => {
+    if (!stripDrop) return;
+    const clear = () => setStripDrop(null);
+    window.addEventListener('dragend', clear);
+    window.addEventListener('drop', clear);
+    return () => {
+      window.removeEventListener('dragend', clear);
+      window.removeEventListener('drop', clear);
+    };
+  }, [stripDrop]);
 
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
   const tabMenuPreview = tabMenu ? previewTabMap.get(tabMenu.sessionId) : undefined;
-  const tabMenuVisible = tabMenu ? visibleSessionSet.has(tabMenu.sessionId) : false;
+  const tabMenuGroup = tabMenu ? findLeafByTab(dockTree, tabMenu.sessionId) : null;
+  // Split Right / Down act on the tab's own group (falls back to the focused group)
+  const tabMenuSplitTarget = tabMenuGroup?.id || activeLeaf?.id;
 
   return (
     <div
@@ -3001,6 +3439,7 @@ export default function App() {
               historyItems={historyItems}
               sessions={sessions}
               visibleSessionIds={visibleSessionSet}
+              closedSessionIds={hiddenTabIds}
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}
               chatAliases={settings?.chatAliases || {}}
@@ -3065,292 +3504,22 @@ export default function App() {
             </div>
           )}
 
-          {/* Open Session & File Preview Tabs Bar (drop OS files here to preview inside a tab!) */}
-          <div
-            className="tabs-bar"
-            onDragOver={(e) => {
-              if (e.dataTransfer.types.includes('Files')) {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
-              }
-            }}
-            onDrop={(e) => {
-              if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                e.preventDefault();
-                for (const file of Array.from(e.dataTransfer.files)) {
-                  const filePath = window.termdesk.getPathForFile(file);
-                  if (filePath) {
-                    handleOpenFileInTab(filePath).catch(() => {});
-                  }
-                }
-              }
-            }}
-          >
-            <div
-              className="tabs-scroll"
-              ref={tabsScrollRef}
-              onWheel={(e) => {
-                if (!e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                  e.currentTarget.scrollLeft += e.deltaY;
-                }
-              }}
-            >
-              {openTabSessions.map((sess, idx) => {
-                const isVisible = visibleSessionSet.has(sess.id);
-                const isFocused = focusedSessionId === sess.id;
-                const isRenaming = renamingSessionId === sess.id;
-                const isClosing = closingTabIds.has(sess.id);
-                const statusText = STATUS_LABEL[sess.status] || sess.status;
-                const accountText =
-                  sess.tool === 'claude' && sess.profileName ? ` (${sess.profileName})` : '';
-
-                return (
-                  <div
-                    key={sess.id}
-                    data-tab-id={sess.id}
-                    draggable={!isRenaming && !isClosing}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-termdesk-session', sess.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onDragOver={(e) => {
-                      if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
-                        e.preventDefault();
-                        setDragOverTabId(sess.id);
-                      }
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverTabId === sess.id) setDragOverTabId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragOverTabId(null);
-                      const draggedId = e.dataTransfer.getData('application/x-termdesk-session');
-                      if (draggedId && draggedId !== sess.id) {
-                        handleReorderTabs(draggedId, sess.id);
-                      }
-                    }}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) e.preventDefault();
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        animateTabClose(sess.id, () => handleTabDismiss(sess));
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const x = Math.min(e.clientX, window.innerWidth - 230);
-                      const y = Math.min(e.clientY, window.innerHeight - 210);
-                      setTabMenu({ sessionId: sess.id, x: Math.max(8, x), y: Math.max(8, y) });
-                    }}
-                    className={`session-tab tool-${sess.tool} st-${sess.status} ${
-                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                    } ${dragOverTabId === sess.id ? 'drag-over' : ''} ${isClosing ? 'is-closing' : ''}`}
-                    onClick={() => showSessionInDock(sess.id)}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingSessionId(sess.id);
-                      setRenameDraft(sess.title);
-                    }}
-                    title={[
-                      sess.title,
-                      `${TOOL_LABEL[sess.tool]}${accountText} · ${statusText}`,
-                      sess.cwd,
-                      '',
-                      `Ctrl+${idx + 1} · Double-click to rename · Drag onto a pane edge to split`,
-                      'Middle-click / ×: close (active sessions keep running in Sidebar → Active)',
-                    ].join('\n')}
-                  >
-                    <span className={`tab-tool-badge st-${sess.status}`} aria-label={statusText}>
-                      <ToolLogo tool={sess.tool} size={13} />
-                      <span className="tab-status-dot" />
-                    </span>
-                    {sess.tool === 'claude' && sess.profileColor && (
-                      <span
-                        className="color-dot tab-profile-dot"
-                        style={{ background: sess.profileColor }}
-                        title={`Account: ${sess.profileName}`}
-                      />
-                    )}
-                    {isRenaming ? (
-                      <input
-                        className="tab-rename-input"
-                        value={renameDraft}
-                        autoFocus
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={handleCommitRename}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleCommitRename();
-                          if (e.key === 'Escape') setRenamingSessionId(null);
-                        }}
-                      />
-                    ) : (
-                      <span className="session-tab-title">{sess.title}</span>
-                    )}
-                    {sess.status === 'waiting' && !isRenaming && (
-                      <span className="tab-waiting-pill">Input</span>
-                    )}
-                    <button
-                      className="tab-close"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        animateTabClose(sess.id, () => handleTabDismiss(sess));
-                      }}
-                      title={
-                        sess.status === 'running' || sess.status === 'waiting'
-                          ? 'Close tab (still active — keeps running in Sidebar → Active)'
-                          : 'Close tab & free RAM (chat stays saved in Chats)'
-                      }
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {previewTabs.map((ptab) => {
-                const isVisible = visibleSessionSet.has(ptab.id);
-                const isFocused = focusedSessionId === ptab.id;
-                const isClosing = closingTabIds.has(ptab.id);
-
-                return (
-                  <div
-                    key={ptab.id}
-                    data-tab-id={ptab.id}
-                    draggable={!isClosing}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-termdesk-session', ptab.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) e.preventDefault();
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const x = Math.min(e.clientX, window.innerWidth - 230);
-                      const y = Math.min(e.clientY, window.innerHeight - 210);
-                      setTabMenu({ sessionId: ptab.id, x: Math.max(8, x), y: Math.max(8, y) });
-                    }}
-                    className={`session-tab preview-tab ${
-                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                    } ${isClosing ? 'is-closing' : ''}`}
-                    onClick={() => showSessionInDock(ptab.id)}
-                    title={`${ptab.path}\nFile preview · Middle-click / ×: close · Drag onto a pane edge to split`}
-                  >
-                    <span className="tab-tool-badge">
-                      <PreviewFileIcon kind={ptab.kind} size={13} />
-                    </span>
-                    <span className="session-tab-title">{ptab.name}</span>
-                    <button
-                      className="tab-close"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        animateTabClose(ptab.id, () => handleClosePreviewTab(ptab.id));
-                      }}
-                      title="Close preview tab"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {gitDiffTabs.map((gtab) => {
-                const isVisible = visibleSessionSet.has(gtab.id);
-                const isFocused = focusedSessionId === gtab.id;
-                const isClosing = closingTabIds.has(gtab.id);
-                return (
-                  <div
-                    key={gtab.id}
-                    data-tab-id={gtab.id}
-                    draggable={!isClosing}
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData('application/x-termdesk-session', gtab.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                    }}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) e.preventDefault();
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
-                      }
-                    }}
-                    className={`session-tab preview-tab ${
-                      isFocused ? 'focused' : isVisible ? 'visible' : 'background'
-                    } ${isClosing ? 'is-closing' : ''}`}
-                    onClick={() => showSessionInDock(gtab.id)}
-                    title={`${gtab.cwd}\nGit diff & commit review`}
-                  >
-                    <span className="tab-tool-badge">
-                      <FileDiff size={13} color="var(--accent-primary)" />
-                    </span>
-                    <span className="session-tab-title">{gtab.name}</span>
-                    <button
-                      className="tab-close"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        animateTabClose(gtab.id, () => handleCloseGitDiffTab(gtab.id));
-                      }}
-                      title="Close Git Diff tab"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              className="new-tab-icon-btn"
-              title="New Tab (Ctrl+Shift+T)"
-              onClick={() => setNewTabModalOpen(true)}
-            >
-              <Plus size={15} />
-            </button>
-
-            <div className="tabs-bar-spacer" />
-
-            {zoomedLeafId !== null && (
-              <button
-                className="zoom-indicator-pill"
-                onClick={() => setZoomedLeafId(null)}
-                title="Restore split layout (Ctrl+Shift+Z)"
-              >
-                <Maximize2 size={11} />
-                <span className="zoom-pill-label">Maximized · Restore</span>
-              </button>
-            )}
-
-            {/* The single visible pane portals its header actions here (headerMode="tabbar"). */}
-            <div id="vice-tabbar-actions" className="tabbar-actions-slot" />
-          </div>
-
-          {/* Recursive Drag-and-Drop Docking Workspace */}
+          {/* Pane groups: every pane has its own tab strip on top (VS Code editor groups) */}
           <div className="dock-workspace">
             <DockLayout
               node={dockTree}
               zoomedLeafId={zoomedLeafId}
               renderLeaf={renderDockLeaf}
+              renderLeafHeader={renderGroupStrip}
+              focusedLeafId={activeLeaf?.id || null}
               backgroundIds={backgroundSessionIds}
               renderBackground={renderBackgroundSession}
               onResizeSplit={(splitId, nextSizes) =>
-                setDockTree((prev) => updateSplitSizes(prev, splitId, nextSizes))
+                setDockTree((prev) => {
+                  const next = updateSplitSizes(prev, splitId, nextSizes);
+                  dockTreeRef.current = next;
+                  return next;
+                })
               }
             />
           </div>
@@ -3497,7 +3666,11 @@ export default function App() {
               {backgroundSessionIds.length > 0 && (
                 <span
                   className="status-chip sb-count muted sb-p3"
-                  title="Open sessions not shown in any pane — manage them in Sidebar → Active"
+                  title={(() => {
+                    const closed = backgroundSessionIds.filter((id) => hiddenTabIds.has(id)).length;
+                    const inactive = backgroundSessionIds.length - closed;
+                    return `Open sessions not on screen: ${inactive} inactive tab(s), ${closed} closed tab(s) still running\nManage them in Sidebar → Active`;
+                  })()}
                 >
                   {backgroundSessionIds.length} in background
                 </span>
@@ -3757,7 +3930,7 @@ export default function App() {
           <button
             className="ctx-item"
             onClick={() => {
-              const target = activeLeaf?.id;
+              const target = tabMenuSplitTarget;
               if (target) handleDockDrop(tabMenuSession.id, target, 'right');
               else showSessionInDock(tabMenuSession.id, { inNewPane: true });
               setTabMenu(null);
@@ -3771,7 +3944,7 @@ export default function App() {
           <button
             className="ctx-item"
             onClick={() => {
-              const target = activeLeaf?.id;
+              const target = tabMenuSplitTarget;
               if (target) handleDockDrop(tabMenuSession.id, target, 'bottom');
               else showSessionInDock(tabMenuSession.id, { inNewPane: true });
               setTabMenu(null);
@@ -3795,19 +3968,18 @@ export default function App() {
             </span>
           </button>
 
-          {tabMenuVisible && (
-            <button
-              className="ctx-item"
-              onClick={() => {
-                handleHideSessionFromDock(tabMenuSession.id);
-                setTabMenu(null);
-              }}
-            >
-              <span className="ctx-item-left">
-                <EyeOff size={13} /> Hide to Background
-              </span>
-            </button>
-          )}
+          <button
+            className="ctx-item"
+            onClick={() => {
+              handleHideSessionFromDock(tabMenuSession.id);
+              setTabMenu(null);
+            }}
+            title="Close the tab but keep the process running (Sidebar → Active)"
+          >
+            <span className="ctx-item-left">
+              <EyeOff size={13} /> Close Tab, Keep Running
+            </span>
+          </button>
 
           <div className="dropdown-sep" />
 
@@ -3836,7 +4008,7 @@ export default function App() {
           <button
             className="ctx-item"
             onClick={() => {
-              const target = activeLeaf?.id;
+              const target = tabMenuSplitTarget;
               if (target) handleDockDrop(tabMenuPreview.id, target, 'right');
               else showSessionInDock(tabMenuPreview.id, { inNewPane: true });
               setTabMenu(null);
@@ -3850,7 +4022,7 @@ export default function App() {
           <button
             className="ctx-item"
             onClick={() => {
-              const target = activeLeaf?.id;
+              const target = tabMenuSplitTarget;
               if (target) handleDockDrop(tabMenuPreview.id, target, 'bottom');
               else showSessionInDock(tabMenuPreview.id, { inNewPane: true });
               setTabMenu(null);

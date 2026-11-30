@@ -137,6 +137,8 @@ export interface SavedWorkspaceState {
   selectedFolder: string | null;
   sessions: SavedSessionSnapshot[];
   paneIndices?: Array<number | null>;
+  /** Per-pane tab groups: for each pane (same order as paneIndices) the session indices it holds. */
+  paneGroups?: number[][];
 }
 
 export interface PromptSnippet {
@@ -351,6 +353,8 @@ export interface AppSettings {
   /** Opt-in: auto-terminate sessions the user closed (hidden tabs) after N idle minutes. Default off. */
   autoReapIdleSessions?: boolean;
   idleReapMinutes?: number;
+  /** Whole-interface zoom (Electron zoom factor), 0.8-1.6. Terminal font size is separate. */
+  uiScale?: number;
 }
 
 export interface HistoryScanResult {

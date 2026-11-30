@@ -11,20 +11,31 @@ interface DockLayoutProps {
   zoomedLeafId: string | null;
   /** `hidden` is true for leaves that are docked but covered by a zoomed (maximized) pane. */
   renderLeaf: (leaf: DockLeaf, hidden: boolean) => React.ReactNode;
+  /**
+   * Renders the tab strip of a group (leaf). It sits on top of the group's rect; the pane slot
+   * starts below it (height: --group-strip-h). Keyed by leaf id, so a strip never remounts
+   * when the group's active tab changes.
+   */
+  renderLeafHeader?: (leaf: DockLeaf, hidden: boolean, focused: boolean) => React.ReactNode;
+  focusedLeafId?: string | null;
   onResizeSplit: (splitId: string, nextSizes: number[]) => void;
   /**
-   * Ids of open sessions that are not docked in any leaf. They are rendered in hidden slots with
-   * the same `sess-<id>` key as a docked slot, so moving a session between "docked" and
-   * "background" (tab switch, hide, zoom) never unmounts its xterm.
+   * Ids of open sessions that are not the active tab of any group (inactive tabs, closed-but-
+   * running sessions). They are rendered in hidden slots with the same `sess-<id>` key as a
+   * docked slot, so switching tabs / moving them between groups never unmounts their xterm.
    */
   backgroundIds?: string[];
   renderBackground?: (id: string) => React.ReactNode;
 }
 
+const STRIP_H = 'var(--group-strip-h)';
+
 export const DockLayout: React.FC<DockLayoutProps> = ({
   node,
   zoomedLeafId,
   renderLeaf,
+  renderLeafHeader,
+  focusedLeafId,
   onResizeSplit,
   backgroundIds,
   renderBackground,
@@ -82,10 +93,53 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
     document.addEventListener('mouseup', onUp);
   };
 
+  const multi = leaves.length > 1 && !zoomActive;
+
   return (
-    <div ref={hostRef} className={`dock-flat-host ${draggingKey ? 'is-resizing' : ''}`}>
-      {/* Every leaf is a direct child keyed by sessionId -> ZERO xterm unmount & instant 0ms snap on split close */}
-      {leaves.map(({ leaf, left, top, width, height }) => {
+    <div
+      ref={hostRef}
+      className={`dock-flat-host ${draggingKey ? 'is-resizing' : ''} ${
+        renderLeafHeader ? 'has-group-strips' : ''
+      } ${multi ? 'is-multi' : 'is-single'}`}
+    >
+      {/* Group tab strips: one per leaf, keyed by leaf id */}
+      {renderLeafHeader &&
+        leaves.map(({ leaf, left, top, width, height }) => {
+          const isZoomedLeaf = zoomActive && leaf.id === zoomedLeafId;
+          const hidden = zoomActive && !isZoomedLeaf;
+          const rect = isZoomedLeaf ? { left: 0, top: 0, width: 100 } : { left, top, width };
+          // Edges of the workspace: lets CSS square off / separate strips between groups
+          const atLeft = rect.left < 0.01;
+          const atTop = rect.top < 0.01;
+          return (
+            <div
+              key={`strip-${leaf.id}`}
+              className={`dock-group-strip-slot ${hidden ? 'is-hidden' : ''} ${
+                atLeft ? 'at-left' : ''
+              } ${atTop ? 'at-top' : ''} ${
+                !hidden && leaf.id === focusedLeafId ? 'is-focused-group' : ''
+              }`}
+              inert={hidden}
+              aria-hidden={hidden || undefined}
+              style={{
+                left: `${rect.left}%`,
+                top: `${rect.top}%`,
+                width: `${rect.width}%`,
+                height: STRIP_H,
+                // keep the strip inside its leaf even for very short leaves
+                maxHeight: `${isZoomedLeaf ? 100 : height}%`,
+              }}
+            >
+              {renderLeafHeader(leaf, hidden, !hidden && leaf.id === focusedLeafId)}
+            </div>
+          );
+        })}
+
+      {/* Every leaf is a direct child keyed by sessionId -> ZERO xterm unmount & instant 0ms snap on
+          split close. Docked and background slots MUST live in one keyed array: React only matches
+          keys within the same array, so a tab switch (background <-> docked) keeps its xterm. */}
+      {[
+        ...leaves.map(({ leaf, left, top, width, height }) => {
         const slotKey = leaf.sessionId ? `sess-${leaf.sessionId}` : leaf.id;
         const isZoomedLeaf = zoomActive && leaf.id === zoomedLeafId;
         const hidden = zoomActive && !isZoomedLeaf;
@@ -97,33 +151,43 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
             key={slotKey}
             className={`dock-leaf-slot ${hidden ? 'is-hidden' : ''} ${
               isZoomedLeaf ? 'is-zoomed' : ''
-            }`}
+            } ${renderLeafHeader ? 'has-strip' : ''}`}
             inert={hidden}
             aria-hidden={hidden || undefined}
-            style={{
-              left: `${rect.left}%`,
-              top: `${rect.top}%`,
-              width: `${rect.width}%`,
-              height: `${rect.height}%`,
-            }}
+            style={
+              renderLeafHeader
+                ? {
+                    left: `${rect.left}%`,
+                    top: `calc(${rect.top}% + ${STRIP_H})`,
+                    width: `${rect.width}%`,
+                    height: `calc(${rect.height}% - ${STRIP_H})`,
+                  }
+                : {
+                    left: `${rect.left}%`,
+                    top: `${rect.top}%`,
+                    width: `${rect.width}%`,
+                    height: `${rect.height}%`,
+                  }
+            }
           >
             {renderLeaf(leaf, hidden)}
           </div>
         );
-      })}
-
-      {/* Open-but-undocked sessions: mounted off-layout & invisible (never display:none) */}
-      {renderBackground &&
-        (backgroundIds || []).map((id) => (
-          <div
-            key={`sess-${id}`}
-            className="dock-leaf-slot is-hidden is-background"
-            inert
-            aria-hidden
-          >
-            {renderBackground(id)}
-          </div>
-        ))}
+        }),
+        // Inactive tabs / closed-but-running sessions: mounted off-layout & invisible (never display:none)
+        ...(renderBackground
+          ? (backgroundIds || []).map((id) => (
+              <div
+                key={`sess-${id}`}
+                className="dock-leaf-slot is-hidden is-background"
+                inert
+                aria-hidden
+              >
+                {renderBackground(id)}
+              </div>
+            ))
+          : []),
+      ]}
 
       {/* Positioned interactive resize splitters */}
       {!zoomActive &&
