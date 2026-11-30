@@ -960,10 +960,27 @@ function storageFile(): string {
 }
 function loadStorage(): Record<string, unknown> {
   if (storageCache) return storageCache;
+  const file = storageFile();
+  let text: string | null = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(storageFile(), 'utf8'));
-    storageCache = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    text = fs.readFileSync(file, 'utf8');
   } catch {
+    storageCache = {}; // no storage yet
+    return storageCache;
+  }
+  try {
+    // Tolerate a UTF-8 BOM (files written by e.g. PowerShell's Set-Content -Encoding UTF8)
+    const raw = JSON.parse(text.replace(/^﻿/, ''));
+    storageCache = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch (err) {
+    // Never silently overwrite an unreadable store on the next save: keep it aside and say so.
+    const aside = `${file}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(file, aside);
+    } catch {
+      /* ignore */
+    }
+    console.log(`[vice] storage file was unreadable (${(err as Error).message}); moved to ${aside}`);
     storageCache = {};
   }
   return storageCache!;
