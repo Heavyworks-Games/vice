@@ -31,7 +31,15 @@ export type TerminalThemeId =
   | 'alabaster-light'
   | 'warm-paper'
   | 'github-light'
-  | 'catppuccin-latte';
+  | 'catppuccin-latte'
+  | 'aurora'
+  | 'graphite-mono'
+  | 'nord-frost'
+  | 'synthwave-dusk'
+  | 'oceanic-deep'
+  | 'amber-dusk'
+  | 'solarized-light'
+  | 'sakura-dawn';
 
 export interface ClaudeProfile {
   id: string;
