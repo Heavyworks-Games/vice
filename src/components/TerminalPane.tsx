@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -9,12 +10,15 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
   ClipboardPaste,
   Copy,
   Download,
+  Ellipsis,
   Eraser,
   ExternalLink,
   Eye,
+  EyeOff,
   FolderOpen,
   GitBranch,
   GripVertical,
@@ -41,6 +45,343 @@ import type { DockDropZone } from '../shared/dockTree';
 import { isPathPreviewableByName } from '../shared/filePreview';
 import { getTerminalTheme } from '../shared/themes';
 import { AgyIcon, ClaudeIcon, CodexIcon, ToolLogo } from './ToolIcons';
+import './pane-chrome.css';
+
+/* ============================================================================
+   Shared pane chrome (used by TerminalPane, PreviewPane and GitDiffPane)
+   ============================================================================ */
+
+/**
+ * 'full'   — the pane renders its own header row (title, path, chips, actions).
+ * 'tabbar' — the pane is the only visible one: no header row; its action cluster is portaled into
+ *            the tab bar slot (#vice-tabbar-actions). Falls back to 'full' while the slot is absent.
+ */
+export type PaneHeaderMode = 'full' | 'tabbar';
+
+export const TABBAR_ACTIONS_ID = 'vice-tabbar-actions';
+
+/**
+ * Resolves the tab bar action slot while `enabled`. The slot may mount after the pane or be
+ * re-created by App, so it is re-checked when its parent's children change (MutationObserver on
+ * the parent only — never the whole document, xterm mutates the DOM constantly), with a short rAF
+ * retry burst on mount and a cheap low-frequency safety poll. Returns null when disabled/absent.
+ */
+export function useTabbarActionsSlot(enabled: boolean): HTMLElement | null {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (!enabled) {
+      setSlot(null);
+      return;
+    }
+    let disposed = false;
+    let raf = 0;
+    let retries = 0;
+    let observer: MutationObserver | null = null;
+    let observedParent: Node | null = null;
+
+    const schedule = () => {
+      if (!raf && !disposed) raf = requestAnimationFrame(check);
+    };
+    function check() {
+      raf = 0;
+      if (disposed) return;
+      const el = document.getElementById(TABBAR_ACTIONS_ID);
+      setSlot((prev) => (prev === el ? prev : el));
+      const parent = el?.parentNode ?? null;
+      if (parent !== observedParent) {
+        observer?.disconnect();
+        observer = null;
+        observedParent = parent;
+        if (parent) {
+          observer = new MutationObserver(schedule);
+          observer.observe(parent, { childList: true });
+        }
+      }
+      if (!el && retries < 30) {
+        retries += 1;
+        schedule();
+      }
+    }
+
+    check();
+    const poll = window.setInterval(check, 500);
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+      window.clearInterval(poll);
+    };
+  }, [enabled]);
+
+  return enabled ? slot : null;
+}
+
+/** Replaces the Windows/Unix user home prefix with `~` for compact display. */
+export function tildifyPath(p: string): string {
+  if (!p) return '';
+  return p.replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, '~').replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~');
+}
+
+/**
+ * Muted mono path that truncates from the LEFT so the folder / file name stays visible.
+ * (rtl container + ltr-isolated inner text; the ellipsis lands at the start.)
+ */
+export const PanePath: React.FC<{
+  path: string;
+  title?: string;
+  onClick?: (e: React.MouseEvent) => void;
+  className?: string;
+}> = ({ path, title, onClick, className = '' }) => (
+  <span
+    className={`pane-path ${onClick ? 'clickable' : ''} ${className}`}
+    title={title ?? path}
+    onClick={onClick}
+  >
+    <bdi>{tildifyPath(path)}</bdi>
+  </span>
+);
+
+export interface PaneMenuItem {
+  id: string;
+  label: string;
+  icon?: React.ReactNode;
+  /** Right-aligned hint: keyboard shortcut or short secondary text */
+  hint?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  /** Draw a separator above this item */
+  separatorBefore?: boolean;
+  onSelect: () => void;
+}
+
+interface PaneMenuButtonProps {
+  items: PaneMenuItem[];
+  /** Tooltip + accessible name for the trigger */
+  title: string;
+  /** Optional muted header line (e.g. the pane's full path) */
+  header?: string;
+  className?: string;
+  children: React.ReactNode;
+  minWidth?: number;
+}
+
+/**
+ * Trigger button + dropdown menu (`.dropdown-menu` / `.dropdown-item`). The menu is portaled into
+ * `.app-shell` (theme variables live there) with position: fixed computed from the trigger rect,
+ * so it never clips inside a pane or the tab bar and never overflows the window.
+ * Keyboard: Enter/Space/ArrowDown open + focus first item, ArrowUp/Down/Home/End move, Esc closes
+ * (focus returns to the trigger), Tab closes. Click outside / window resize / blur close it.
+ */
+export const PaneMenuButton: React.FC<PaneMenuButtonProps> = ({
+  items,
+  title,
+  header,
+  className = 'icon-btn sm',
+  children,
+  minWidth = 224,
+}) => {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuId = useId();
+
+  const close = useCallback((restoreFocus: boolean) => {
+    setOpen(false);
+    setPos(null);
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Position from the trigger rect, measured after the (invisible) first render of the menu
+  useLayoutEffect(() => {
+    if (!open) return;
+    const btn = triggerRef.current;
+    const menu = menuRef.current;
+    if (!btn || !menu) return;
+    const margin = 8;
+    const r = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = menu.offsetWidth || minWidth;
+    const h = menu.scrollHeight || menu.offsetHeight;
+    const left = Math.max(margin, Math.min(r.right - w, vw - w - margin));
+    const spaceBelow = vh - r.bottom - 4 - margin;
+    const spaceAbove = r.top - 4 - margin;
+    let top: number;
+    let maxHeight: number;
+    if (h <= spaceBelow || spaceBelow >= spaceAbove) {
+      top = r.bottom + 4;
+      maxHeight = Math.max(120, spaceBelow);
+    } else {
+      maxHeight = Math.max(120, spaceAbove);
+      top = Math.max(margin, r.top - 4 - Math.min(h, maxHeight));
+    }
+    setPos((prev) =>
+      prev && prev.top === top && prev.left === left && prev.maxHeight === maxHeight
+        ? prev
+        : { top, left, maxHeight }
+    );
+  }, [open, minWidth, items.length, header]);
+
+  // Focus the first enabled item once positioned (only on open, not on every reposition)
+  const positioned = pos !== null;
+  useEffect(() => {
+    if (!open || !positioned) return;
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    first?.focus({ preventScroll: true });
+  }, [open, positioned]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (menuRef.current?.contains(t) || triggerRef.current?.contains(t)) return;
+      close(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      // Focus left the menu (e.g. back in xterm): close, but let Esc still reach the terminal
+      if (e.key === 'Escape' && !menuRef.current?.contains(document.activeElement)) close(false);
+    };
+    const onDismiss = () => close(false);
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
+    return () => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+    };
+  }, [open, close]);
+
+  const onMenuKeyDown = (e: React.KeyboardEvent) => {
+    const nodes = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []
+    );
+    const idx = nodes.indexOf(document.activeElement as HTMLButtonElement);
+    const move = (next: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (nodes.length) nodes[(next + nodes.length) % nodes.length]?.focus({ preventScroll: true });
+    };
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === 'ArrowDown') move(idx + 1);
+    else if (e.key === 'ArrowUp') move(idx <= 0 ? nodes.length - 1 : idx - 1);
+    else if (e.key === 'Home') move(0);
+    else if (e.key === 'End') move(nodes.length - 1);
+    else if (e.key === 'Tab') close(false);
+  };
+
+  const portalHost =
+    open && triggerRef.current
+      ? ((triggerRef.current.closest('.app-shell') as HTMLElement | null) ?? document.body)
+      : null;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={`${className} ${open ? 'active' : ''}`}
+        title={title}
+        aria-label={title}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (open) close(false);
+          else setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (!open && e.key === 'ArrowDown') {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        {children}
+      </button>
+      {portalHost &&
+        createPortal(
+          <div
+            ref={menuRef}
+            id={menuId}
+            role="menu"
+            aria-label={title}
+            className="dropdown-menu pane-menu"
+            style={{
+              top: pos?.top ?? 0,
+              left: pos?.left ?? 0,
+              minWidth,
+              maxHeight: pos?.maxHeight,
+              visibility: pos ? 'visible' : 'hidden',
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={onMenuKeyDown}
+          >
+            {header && (
+              <div className="dropdown-header pane-menu-header" title={header}>
+                <bdi>{header}</bdi>
+              </div>
+            )}
+            {items.map((item) => (
+              <React.Fragment key={item.id}>
+                {item.separatorBefore && <div className="dropdown-sep" role="separator" />}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`dropdown-item pane-menu-item ${item.danger ? 'danger' : ''}`}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    close(false);
+                    item.onSelect();
+                  }}
+                >
+                  <span className="pane-menu-item-left">
+                    <span className="pane-menu-icon">{item.icon}</span>
+                    <span className="pane-menu-label">{item.label}</span>
+                  </span>
+                  {item.hint && <span className="ctx-kbd">{item.hint}</span>}
+                </button>
+              </React.Fragment>
+            ))}
+          </div>,
+          portalHost
+        )}
+    </>
+  );
+};
+
+/**
+ * The pane's action cluster portaled into the tab bar slot (tabbar header mode). `info` (compact
+ * chips: git branch, context meter, file meta) leads the cluster, followed by the actions.
+ */
+export const PaneTabbarCluster: React.FC<{
+  slot: HTMLElement;
+  info?: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ slot, info, children }) =>
+  createPortal(
+    <div
+      className="pane-tabbar-cluster"
+      onMouseDown={(e) => e.stopPropagation()}
+      onDragStart={(e) => e.stopPropagation()}
+    >
+      {info && <div className="pane-tabbar-info">{info}</div>}
+      {info && <span className="pane-tabbar-sep" aria-hidden="true" />}
+      <div className="pane-tabbar-actions">{children}</div>
+    </div>,
+    slot
+  );
 
 interface TerminalPaneProps {
   session: TerminalSession;
@@ -59,6 +400,11 @@ interface TerminalPaneProps {
    * never fits / resizes the pty, never takes focus and pauses its polling; it refits on reveal.
    */
   hidden?: boolean;
+  /**
+   * 'full' (default): own header row. 'tabbar': this is the only visible pane — no header row,
+   * the action cluster is portaled into #vice-tabbar-actions (hidden panes never portal).
+   */
+  headerMode?: PaneHeaderMode;
   // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
   onFocus: (leafId: string) => void;
   onHideFromDock: (leafId: string) => void;
@@ -78,13 +424,6 @@ function quotePathForTerminal(filePath: string): string {
     return `"${filePath.replace(/"/g, '\\"')}"`;
   }
   return filePath;
-}
-
-function shortFolderLabel(cwd: string): string {
-  if (!cwd) return '';
-  const parts = cwd.replace(/[\\/]+$/, '').split(/[\\/]/);
-  if (parts.length <= 2) return cwd;
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
 }
 
 function isAppLevelShortcut(ev: KeyboardEvent): boolean {
@@ -225,6 +564,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   session,
   leafId,
   hidden = false,
+  headerMode = 'full',
   focused,
   canZoom,
   isZoomed,
@@ -997,235 +1337,333 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
 
   const cursorColor = themePreset.xterm.cursor || '#548af7';
 
+  // Header mode: the only visible pane portals its actions into the tab bar (hidden panes never do).
+  // If the slot is missing the pane falls back to its normal header.
+  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar' && !hidden);
+  const headless = headerMode === 'tabbar' && (hidden || tabbarSlot !== null);
+
+  const isLive = session.status === 'running' || session.status === 'waiting';
+  const closeTitle = isLive
+    ? 'Hide pane — keeps running in Sidebar → Active (Ctrl+Shift+W)'
+    : 'Close & free RAM — chat history stays in Chats (Ctrl+Shift+W)';
+  const handleClosePane = () => {
+    if (isLive) onHideFromDock(leafId);
+    else onTerminate(session.id);
+  };
+
+  const profileTag =
+    session.tool === 'claude' && session.profileName ? (
+      <span className="profile-tag pane-chip" title={`Claude account: ${session.profileName}`}>
+        <span className="color-dot" style={{ background: session.profileColor || '#d49a6a' }} />
+        {session.profileName}
+      </span>
+    ) : null;
+
+  const gitChip = gitStatus?.isRepo ? (
+    <button
+      type="button"
+      className={`git-pill pane-chip ${gitStatus.dirty ? 'dirty' : ''}`}
+      title={`Git branch: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Modified: ${gitStatus.modified || 0}, Untracked: ${gitStatus.untracked || 0}\n(Click to open Git Diff tab)`}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (onOpenGitDiffTab) onOpenGitDiffTab(session.cwd);
+        else refreshGit(true);
+      }}
+    >
+      <GitBranch size={11} />
+      <span>{gitStatus.branch}</span>
+      {dirtyTotal > 0 && <span className="git-dirty-count">*{dirtyTotal}</span>}
+      {(gitStatus.ahead || 0) > 0 && <span>↑{gitStatus.ahead}</span>}
+      {(gitStatus.behind || 0) > 0 && <span>↓{gitStatus.behind}</span>}
+    </button>
+  ) : null;
+
+  const ctxChip = ctxUsage?.available
+    ? (() => {
+        const effectiveMax = ctxUsage.maxContextTokens || 200_000;
+        const effectivePct = Math.min(
+          100,
+          Math.round((ctxUsage.contextTokens / effectiveMax) * 100)
+        );
+        const ctxLabel =
+          ctxUsage.contextTokens >= 1_000_000
+            ? `${(ctxUsage.contextTokens / 1_000_000).toFixed(2)}M`
+            : ctxUsage.contextTokens >= 1_000
+              ? `${Math.round(ctxUsage.contextTokens / 1_000)}k`
+              : String(ctxUsage.contextTokens);
+        const limitLabel =
+          effectiveMax >= 1_000_000
+            ? `${effectiveMax / 1_000_000}M`
+            : `${Math.round(effectiveMax / 1_000)}k`;
+        const levelClass = effectivePct >= 85 ? 'critical' : effectivePct >= 65 ? 'warn' : '';
+        return (
+          <span
+            className={`ctx-usage-pill pane-chip ${levelClass}`}
+            title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\nModel: ${
+              ctxUsage.model || 'Claude'
+            }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${
+              ctxUsage.turns
+            } turns · 0 extra tokens`}
+          >
+            <span className="ctx-usage-bar">
+              <span
+                className="ctx-usage-fill"
+                style={{ width: `${Math.max(2, Math.min(100, effectivePct))}%` }}
+              />
+            </span>
+            <span>
+              {effectivePct}% · {ctxLabel}/{limitLabel}
+            </span>
+          </span>
+        );
+      })()
+    : null;
+
+  // Secondary actions live in the ⋯ overflow menu (nothing removed, only moved)
+  const overflowItems: PaneMenuItem[] = [];
+  if (onHandoff && session.tool !== 'shell') {
+    overflowItems.push({
+      id: 'handoff',
+      label: 'Hand off to another agent…',
+      icon: <ArrowRightLeft size={13} />,
+      hint: '0 tokens',
+      onSelect: () => {
+        setSnippetsOpen(false);
+        setHandoffOpen(true);
+      },
+    });
+  }
+  overflowItems.push(
+    {
+      id: 'copy-transcript',
+      label: 'Copy clean transcript',
+      icon: <Copy size={13} />,
+      separatorBefore: overflowItems.length > 0,
+      onSelect: () => {
+        void handleCopyTranscript();
+      },
+    },
+    {
+      id: 'save-transcript',
+      label: 'Save transcript (.txt)',
+      icon: <Download size={13} />,
+      onSelect: () => {
+        void handleSaveTranscript();
+      },
+    },
+    {
+      id: 'clear',
+      label: 'Clear screen',
+      icon: <Eraser size={13} />,
+      onSelect: () => {
+        termRef.current?.clear();
+        termRef.current?.focus();
+      },
+    },
+    {
+      id: 'copy-cwd',
+      label: 'Copy working directory',
+      icon: <ClipboardCopy size={13} />,
+      separatorBefore: true,
+      onSelect: () => {
+        navigator.clipboard.writeText(session.cwd).catch(() => {});
+      },
+    },
+    {
+      id: 'open-folder',
+      label: 'Open folder in Explorer',
+      icon: <FolderOpen size={13} />,
+      onSelect: () => {
+        window.termdesk.openInExplorer(session.cwd);
+      },
+    }
+  );
+  if (canZoom) {
+    overflowItems.push({
+      id: 'zoom',
+      label: isZoomed ? 'Restore split layout' : 'Maximize pane',
+      icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
+      hint: 'Ctrl+Shift+Z',
+      separatorBefore: true,
+      onSelect: () => onToggleZoom(leafId),
+    });
+  }
+  overflowItems.push({
+    id: 'restart',
+    label: 'Restart session',
+    icon: <RotateCw size={13} />,
+    separatorBefore: !canZoom,
+    onSelect: () => {
+      termRef.current?.reset();
+      onRestart(session.id);
+    },
+  });
+  if (headless) {
+    // The tab carries its own close button, so the pane's hide/close lives in the menu here
+    overflowItems.push({
+      id: 'close',
+      label: isLive ? 'Hide pane (keeps running)' : 'Close & free RAM',
+      icon: isLive ? <EyeOff size={13} /> : <X size={13} />,
+      hint: 'Ctrl+Shift+W',
+      onSelect: handleClosePane,
+    });
+  }
+  if (isLive) {
+    overflowItems.push({
+      id: 'terminate',
+      label: 'Terminate session',
+      icon: <Power size={13} />,
+      danger: true,
+      onSelect: () => onTerminate(session.id),
+    });
+  }
+
+  // Quick, non-navigating actions hand keyboard focus back to the terminal afterwards
+  const REFOCUS_AFTER = new Set(['copy-transcript', 'save-transcript', 'copy-cwd', 'restart', 'zoom']);
+  const menuItems = overflowItems.map((item) =>
+    REFOCUS_AFTER.has(item.id)
+      ? {
+          ...item,
+          onSelect: () => {
+            item.onSelect();
+            termRef.current?.focus();
+          },
+        }
+      : item
+  );
+
+  const renderActions = (inTabbar: boolean) => (
+    <>
+      <button
+        type="button"
+        className={`icon-btn sm ${searchOpen ? 'active' : ''}`}
+        title="Find in terminal (Ctrl+F)"
+        aria-label="Find in terminal"
+        onClick={(e) => {
+          e.stopPropagation();
+          setSearchOpen((v) => !v);
+          setTimeout(() => searchInputRef.current?.focus(), 20);
+        }}
+      >
+        <Search size={13} />
+      </button>
+
+      <button
+        type="button"
+        className={`icon-btn sm pane-prompts-btn ${snippetsOpen ? 'active' : ''}`}
+        title="Quick prompts / snippets (0 extra tokens)"
+        onClick={(e) => {
+          e.stopPropagation();
+          setHandoffOpen(false);
+          setSnippetsOpen((v) => !v);
+        }}
+      >
+        <Sparkles size={12} />
+        <span>Prompts</span>
+        {compatibleSnippets.length > 0 && (
+          <span className="pane-prompts-count">{compatibleSnippets.length}</span>
+        )}
+      </button>
+
+      <PaneMenuButton
+        items={menuItems}
+        title={copiedFeedback ? 'Transcript copied' : 'More actions'}
+        header={session.cwd}
+        className={`icon-btn sm pane-more-btn ${handoffOpen ? 'active' : ''}`}
+      >
+        {copiedFeedback ? <Check size={13} color="var(--accent-shell)" /> : <Ellipsis size={15} />}
+      </PaneMenuButton>
+
+      {!inTabbar && (
+        <button
+          type="button"
+          className="icon-btn sm pane-close-btn"
+          title={closeTitle}
+          aria-label={isLive ? 'Hide pane' : 'Close pane'}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleClosePane();
+          }}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </>
+  );
+
+  const metaChips = gitChip || ctxChip ? (
+    <>
+      {gitChip}
+      {ctxChip}
+    </>
+  ) : null;
+
   return (
     <div
       ref={paneRef}
       className={`terminal-pane ${focused ? 'focused' : ''} ${
         fileDragOver ? 'drag-over-file' : ''
-      }`}
+      } ${headless ? 'pane-headless' : ''}`}
       style={{ background: themePreset.xterm.background }}
       onMouseDown={() => onFocus(leafId)}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Draggable Pane Header (drag onto any other pane edge to dock 2/3/4+ panels!) */}
-      <div
-        className="pane-header"
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData('application/x-termdesk-session', session.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-        title="Drag header onto any pane edge to dock or split"
-      >
-        <div className="pane-header-left">
-          <GripVertical size={13} className="pane-drag-grip" />
-          <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
-          <ToolLogo tool={session.tool} size={13} />
-          {session.tool === 'claude' && session.profileName && (
-            <span className="profile-tag" title={`Claude Account: ${session.profileName}`}>
-              <span
-                className="color-dot"
-                style={{ background: session.profileColor || '#d49a6a' }}
-              />
-              {session.profileName}
+      {/* Draggable pane header (drag onto any other pane edge to dock 2/3/4+ panels) */}
+      {!headless && (
+        <div
+          className="pane-header pane-chrome"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/x-termdesk-session', session.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          title="Drag onto any pane edge to dock or split"
+        >
+          <div className="pane-header-left">
+            <GripVertical size={13} className="pane-drag-grip" />
+            <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
+            <ToolLogo tool={session.tool} size={13} />
+            <span className="pane-title" title={session.title}>
+              {session.title}
             </span>
-          )}
-          <span className="pane-title" title={session.title}>
-            {session.title}
-          </span>
-          {gitStatus?.isRepo && (
-            <button
-              className={`git-pill ${gitStatus.dirty ? 'dirty' : ''}`}
-              title={`Git branch: ${gitStatus.branch}\nStaged: ${gitStatus.staged || 0}, Modified: ${gitStatus.modified || 0}, Untracked: ${gitStatus.untracked || 0}\n(Click to open Git Diff tab)`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (onOpenGitDiffTab) onOpenGitDiffTab(session.cwd);
-                else refreshGit(true);
-              }}
-            >
-              <GitBranch size={11} />
-              <span>{gitStatus.branch}</span>
-              {dirtyTotal > 0 && <span className="git-dirty-count">*{dirtyTotal}</span>}
-              {(gitStatus.ahead || 0) > 0 && <span>↑{gitStatus.ahead}</span>}
-              {(gitStatus.behind || 0) > 0 && <span>↓{gitStatus.behind}</span>}
-            </button>
-          )}
-          {ctxUsage?.available && (() => {
-            const effectiveMax = ctxUsage.maxContextTokens || 200_000;
-            const effectivePct = Math.min(100, Math.round((ctxUsage.contextTokens / effectiveMax) * 100));
-            const ctxLabel =
-              ctxUsage.contextTokens >= 1_000_000
-                ? `${(ctxUsage.contextTokens / 1_000_000).toFixed(2)}M`
-                : ctxUsage.contextTokens >= 1_000
-                  ? `${Math.round(ctxUsage.contextTokens / 1_000)}k`
-                  : String(ctxUsage.contextTokens);
-            const limitLabel =
-              effectiveMax >= 1_000_000
-                ? `${effectiveMax / 1_000_000}M`
-                : `${Math.round(effectiveMax / 1_000)}k`;
-            const levelClass =
-              effectivePct >= 85 ? 'critical' : effectivePct >= 65 ? 'warn' : '';
-            return (
-              <span
-                className={`ctx-usage-pill ${levelClass}`}
-                title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\nModel: ${
-                  ctxUsage.model || 'Claude'
-                }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${
-                  ctxUsage.turns
-                } turns · 0 extra tokens`}
-              >
-                <span className="ctx-usage-bar">
-                  <span
-                    className="ctx-usage-fill"
-                    style={{ width: `${Math.max(2, Math.min(100, effectivePct))}%` }}
-                  />
-                </span>
-                <span>
-                  {effectivePct}% · {ctxLabel}/{limitLabel}
-                </span>
-              </span>
-            );
-          })()}
-          <span
-            className="pane-cwd"
-            title={`${session.cwd}\n(Click to copy full path)`}
-            onClick={(e) => {
-              e.stopPropagation();
-              navigator.clipboard.writeText(session.cwd).catch(() => {});
-            }}
-            style={{ cursor: 'pointer' }}
-          >
-            {shortFolderLabel(session.cwd)}
-          </span>
-        </div>
-
-        <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            className={`icon-btn ${searchOpen ? 'active' : ''}`}
-            title="Find in Terminal (Ctrl+F)"
-            onClick={(e) => {
-              e.stopPropagation();
-              setSearchOpen((v) => !v);
-              setTimeout(() => searchInputRef.current?.focus(), 20);
-            }}
-          >
-            <Search size={13} />
-          </button>
-
-          <button
-            className={`icon-btn pane-prompts-btn ${snippetsOpen ? 'active' : ''}`}
-            title="Quick Prompts / Snippets (0 extra tokens)"
-            onClick={(e) => {
-              e.stopPropagation();
-              setHandoffOpen(false);
-              setSnippetsOpen((v) => !v);
-            }}
-          >
-            <Sparkles size={12} />
-            <span>Prompts</span>
-            {compatibleSnippets.length > 0 && (
-              <span className="pane-prompts-count">{compatibleSnippets.length}</span>
+            {profileTag}
+            {session.cwd && (
+              <PanePath
+                path={session.cwd}
+                title={`${session.cwd}\n(Click to copy full path)`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigator.clipboard.writeText(session.cwd).catch(() => {});
+                }}
+              />
             )}
-          </button>
+          </div>
 
-          {onHandoff && session.tool !== 'shell' && (
-            <button
-              className={`icon-btn ${handoffOpen ? 'active' : ''}`}
-              title="1-Click Agent Handoff — transfer clean transcript to another agent/account"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSnippetsOpen(false);
-                setHandoffOpen((v) => !v);
-              }}
-            >
-              <ArrowRightLeft size={13} />
-            </button>
-          )}
+          {metaChips && <div className="pane-header-meta">{metaChips}</div>}
 
-          <button
-            className="icon-btn"
-            title="Copy Clean Transcript"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleCopyTranscript();
-            }}
-          >
-            {copiedFeedback ? <Check size={13} color="var(--accent-shell)" /> : <Copy size={13} />}
-          </button>
-
-          <button
-            className="icon-btn"
-            title="Save Transcript (.txt)"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSaveTranscript();
-            }}
-          >
-            <Download size={13} />
-          </button>
-
-          <button
-            className="icon-btn"
-            title="Clear Screen"
-            onClick={(e) => {
-              e.stopPropagation();
-              termRef.current?.clear();
-            }}
-          >
-            <Eraser size={13} />
-          </button>
-
-          {canZoom && (
-            <button
-              className={`icon-btn ${isZoomed ? 'active' : ''}`}
-              title={
-                isZoomed
-                  ? 'Restore Split Layout (Ctrl+Shift+Z)'
-                  : 'Maximize Pane (Ctrl+Shift+Z)'
-              }
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleZoom(leafId);
-              }}
-            >
-              {isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            </button>
-          )}
-
-          <button
-            className="icon-btn"
-            title="Restart Session"
-            onClick={(e) => {
-              e.stopPropagation();
-              termRef.current?.reset();
-              onRestart(session.id);
-            }}
-          >
-            <RotateCw size={13} />
-          </button>
-
-          <button
-            className="icon-btn"
-            title={
-              session.status === 'running' || session.status === 'waiting'
-                ? 'Hide Pane (still active — keeps running in Sidebar → Active)'
-                : 'Close & Free RAM (chat history stays saved in Chats)'
-            }
-            onClick={(e) => {
-              e.stopPropagation();
-              if (session.status === 'running' || session.status === 'waiting') {
-                onHideFromDock(leafId);
-              } else {
-                onTerminate(session.id);
-              }
-            }}
-          >
-            <X size={13} />
-          </button>
+          <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
+            {renderActions(false)}
+          </div>
         </div>
-      </div>
+      )}
+
+      {tabbarSlot && (
+        <PaneTabbarCluster
+          slot={tabbarSlot}
+          info={
+            profileTag || metaChips ? (
+              <>
+                {profileTag}
+                {metaChips}
+              </>
+            ) : null
+          }
+        >
+          {renderActions(true)}
+        </PaneTabbarCluster>
+      )}
 
       {handoffOpen && onHandoff && (
         <div

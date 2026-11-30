@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ClipboardCopy,
   Copy,
+  Ellipsis,
   ExternalLink,
   Eye,
   FileCode2,
@@ -25,6 +27,14 @@ import {
 import type { FileInspectResult, PreviewFileKind, PreviewTab } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
 import { formatFileSize } from '../shared/filePreview';
+import {
+  PaneMenuButton,
+  PanePath,
+  PaneTabbarCluster,
+  useTabbarActionsSlot,
+  type PaneHeaderMode,
+  type PaneMenuItem,
+} from './TerminalPane';
 
 interface PreviewPaneProps {
   tab: PreviewTab;
@@ -34,6 +44,8 @@ interface PreviewPaneProps {
   isZoomed: boolean;
   fontSize: number;
   fontFamily: string;
+  /** 'full' (default) own header row; 'tabbar' actions portaled into #vice-tabbar-actions */
+  headerMode?: PaneHeaderMode;
   // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
   onFocus: (leafId: string) => void;
   onClose: (tabId: string) => void;
@@ -181,13 +193,6 @@ function computeDropZone(e: React.DragEvent, el: HTMLElement): DockDropZone {
   if (minEdge === dRight) return 'right';
   if (minEdge === dTop) return 'top';
   return 'bottom';
-}
-
-function shortParentLabel(filePath: string): string {
-  const normalized = filePath.replace(/[\\/]+$/, '');
-  const parts = normalized.split(/[\\/]/);
-  if (parts.length <= 2) return normalized;
-  return `${parts[parts.length - 3] ? '…\\' : ''}${parts[parts.length - 2]}`;
 }
 
 export const PreviewFileIcon: React.FC<{ kind: PreviewFileKind; size?: number }> = ({
@@ -376,6 +381,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
   isZoomed,
   fontSize,
   fontFamily,
+  headerMode = 'full',
   onFocus,
   onClose,
   onToggleZoom,
@@ -513,92 +519,156 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
     }
   };
 
+  // Header mode: the only visible pane portals its actions into the tab bar (falls back to header)
+  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar');
+  const headless = tabbarSlot !== null;
+
+  const parentDir = tab.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');
+
+  const copyPath = () => {
+    navigator.clipboard.writeText(tab.path).catch(() => {});
+    setCopiedPath(true);
+    setTimeout(() => setCopiedPath(false), 1400);
+  };
+
+  const metaChip = info?.ok ? (
+    <span className="preview-meta-chip pane-chip">
+      {naturalSize ? `${naturalSize.w} × ${naturalSize.h} · ` : ''}
+      {formatFileSize(info.size)}
+      {tab.line ? ` · L${tab.line}` : ''}
+    </span>
+  ) : null;
+
+  const overflowItems: PaneMenuItem[] = [
+    {
+      id: 'reload',
+      label: 'Reload from disk',
+      icon: <RotateCw size={13} />,
+      onSelect: () => setLocalReloadNonce((n) => n + 1),
+    },
+    {
+      id: 'reveal',
+      label: 'Reveal in Explorer',
+      icon: <FolderOpen size={13} />,
+      onSelect: () => {
+        window.termdesk.openLocalPath(tab.path, true).catch(() => {});
+      },
+    },
+    {
+      id: 'copy-path',
+      label: 'Copy file path',
+      icon: <ClipboardCopy size={13} />,
+      onSelect: copyPath,
+    },
+  ];
+  if (canZoom) {
+    overflowItems.push({
+      id: 'zoom',
+      label: isZoomed ? 'Restore split layout' : 'Maximize pane',
+      icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
+      hint: 'Ctrl+Shift+Z',
+      separatorBefore: true,
+      onSelect: () => onToggleZoom(leafId),
+    });
+  }
+  if (headless) {
+    // The tab carries its own close button; keep the pane's close reachable from the menu too
+    overflowItems.push({
+      id: 'close',
+      label: 'Close preview tab',
+      icon: <X size={13} />,
+      hint: 'Ctrl+Shift+W',
+      separatorBefore: !canZoom,
+      onSelect: () => onClose(tab.id),
+    });
+  }
+
+  const renderActions = (inTabbar: boolean) => (
+    <>
+      <button
+        type="button"
+        className="icon-btn sm"
+        title="Open in default OS app"
+        aria-label="Open in default OS app"
+        onClick={() => window.termdesk.openLocalPath(tab.path, false).catch(() => {})}
+      >
+        <ExternalLink size={13} />
+      </button>
+      <PaneMenuButton
+        items={overflowItems}
+        title={copiedPath ? 'Path copied' : 'More actions'}
+        header={tab.path}
+        className="icon-btn sm pane-more-btn"
+      >
+        {copiedPath ? <Check size={13} color="var(--accent-shell)" /> : <Ellipsis size={15} />}
+      </PaneMenuButton>
+      {!inTabbar && (
+        <button
+          type="button"
+          className="icon-btn sm pane-close-btn"
+          title="Close preview tab (Ctrl+Shift+W)"
+          aria-label="Close preview tab"
+          onClick={() => onClose(tab.id)}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div
       ref={paneRef}
-      className={`terminal-pane preview-pane ${focused ? 'focused' : ''}`}
+      className={`terminal-pane preview-pane ${focused ? 'focused' : ''} ${
+        headless ? 'pane-headless' : ''
+      }`}
       onMouseDown={() => onFocus(leafId)}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Draggable Pane Header (dockable onto any terminal or preview pane edge) */}
-      <div
-        className="pane-header"
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData('application/x-termdesk-session', tab.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-        title="Drag header onto any pane edge to dock/split"
-      >
-        <div className="pane-header-left">
-          <GripVertical size={12} className="pane-drag-grip" />
-          <PreviewFileIcon kind={activeKind} size={13} />
-          <span className="pane-title">{info?.name || tab.name}</span>
-          <span className="pane-cwd-chip" title={tab.path}>
-            {shortParentLabel(tab.path)}
-          </span>
-          {info?.ok && (
-            <span className="preview-meta-chip">
-              {naturalSize ? `${naturalSize.w} × ${naturalSize.h} · ` : ''}
-              {formatFileSize(info.size)}
-              {tab.line ? ` · L${tab.line}` : ''}
+      {/* Draggable pane header (dockable onto any terminal or preview pane edge) */}
+      {!headless && (
+        <div
+          className="pane-header pane-chrome"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/x-termdesk-session', tab.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          title="Drag onto any pane edge to dock or split"
+        >
+          <div className="pane-header-left">
+            <GripVertical size={13} className="pane-drag-grip" />
+            <PreviewFileIcon kind={activeKind} size={13} />
+            <span className="pane-title" title={info?.name || tab.name}>
+              {info?.name || tab.name}
             </span>
-          )}
-        </div>
+            {parentDir && (
+              <PanePath
+                path={parentDir}
+                title={`${tab.path}\n(Click to copy full path)`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  copyPath();
+                }}
+              />
+            )}
+          </div>
 
-        <div className="pane-header-actions" onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            className="mini-action-btn"
-            title="Reload from disk"
-            onClick={() => setLocalReloadNonce((n) => n + 1)}
-          >
-            <RotateCw size={12} />
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Reveal in Explorer"
-            onClick={() => window.termdesk.openLocalPath(tab.path, true).catch(() => {})}
-          >
-            <FolderOpen size={12} />
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Open in default OS app"
-            onClick={() => window.termdesk.openLocalPath(tab.path, false).catch(() => {})}
-          >
-            <ExternalLink size={12} />
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Copy file path"
-            onClick={() => {
-              navigator.clipboard.writeText(tab.path).catch(() => {});
-              setCopiedPath(true);
-              setTimeout(() => setCopiedPath(false), 1400);
-            }}
-          >
-            {copiedPath ? <Check size={12} color="var(--accent-shell)" /> : <Copy size={12} />}
-          </button>
-          {canZoom && (
-            <button
-              className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
-              title={isZoomed ? 'Restore split layout' : 'Maximize pane'}
-              onClick={() => onToggleZoom(leafId)}
-            >
-              {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-            </button>
-          )}
-          <button
-            className="mini-action-btn"
-            title="Close preview tab"
-            onClick={() => onClose(tab.id)}
-          >
-            <X size={13} />
-          </button>
+          {metaChip && <div className="pane-header-meta">{metaChip}</div>}
+
+          <div className="pane-header-actions" onMouseDown={(e) => e.stopPropagation()}>
+            {renderActions(false)}
+          </div>
         </div>
-      </div>
+      )}
+
+      {tabbarSlot && (
+        <PaneTabbarCluster slot={tabbarSlot} info={metaChip}>
+          {renderActions(true)}
+        </PaneTabbarCluster>
+      )}
 
       {/* Main Preview Body */}
       <div className="preview-body">

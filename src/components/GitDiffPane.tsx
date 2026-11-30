@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ClipboardCopy,
   Copy,
+  Ellipsis,
+  FolderOpen,
   GitBranch,
   GripVertical,
   Maximize2,
@@ -16,6 +20,14 @@ import {
 import type { GitChangedFile, GitDiffSummary, GitDiffTab, ToolKind } from '../shared/types';
 import type { DockDropZone } from '../shared/dockTree';
 import { AgyIcon, ClaudeIcon, CodexIcon } from './ToolIcons';
+import {
+  PaneMenuButton,
+  PanePath,
+  PaneTabbarCluster,
+  useTabbarActionsSlot,
+  type PaneHeaderMode,
+  type PaneMenuItem,
+} from './TerminalPane';
 
 interface GitDiffPaneProps {
   tab: GitDiffTab;
@@ -25,6 +37,8 @@ interface GitDiffPaneProps {
   isZoomed: boolean;
   fontSize: number;
   fontFamily: string;
+  /** 'full' (default) own header row; 'tabbar' actions portaled into #vice-tabbar-actions */
+  headerMode?: PaneHeaderMode;
   // Id-parameterised callbacks so the parent can pass stable references (React.memo friendly)
   onFocus: (leafId: string) => void;
   onClose: (tabId: string) => void;
@@ -71,6 +85,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
   isZoomed,
   fontSize,
   fontFamily,
+  headerMode = 'full',
   onFocus,
   onClose,
   onToggleZoom,
@@ -389,10 +404,132 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
     );
   };
 
+  // Header mode: the only visible pane portals its actions into the tab bar (falls back to header)
+  const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar');
+  const headless = tabbarSlot !== null;
+
+  const infoChips = summary ? (
+    <>
+      {summary.branch && (
+        <span className="git-pill pane-chip is-static" title={`Branch: ${summary.branch}`}>
+          <GitBranch size={11} />
+          <span>{summary.branch}</span>
+        </span>
+      )}
+      <span className="preview-meta-chip pane-chip">
+        {summary.files.length} changed
+      </span>
+    </>
+  ) : null;
+
+  const reviewItems: PaneMenuItem[] = [
+    {
+      id: 'review-claude',
+      label: 'Review with Claude',
+      icon: <ClaudeIcon size={13} className="tool-svg-claude" />,
+      onSelect: () => handleSendForReview('claude'),
+    },
+    {
+      id: 'review-agy',
+      label: 'Review with AGY',
+      icon: <AgyIcon size={13} className="tool-svg-agy" />,
+      onSelect: () => handleSendForReview('agy'),
+    },
+    {
+      id: 'review-codex',
+      label: 'Review with Codex',
+      icon: <CodexIcon size={13} className="tool-svg-codex" />,
+      onSelect: () => handleSendForReview('codex'),
+    },
+  ];
+
+  const overflowItems: PaneMenuItem[] = [
+    {
+      id: 'refresh',
+      label: 'Refresh diff',
+      icon: <RotateCw size={13} />,
+      onSelect: () => {
+        void loadSummary();
+      },
+    },
+    {
+      id: 'copy-path',
+      label: 'Copy repository path',
+      icon: <ClipboardCopy size={13} />,
+      onSelect: () => {
+        navigator.clipboard.writeText(tab.cwd).catch(() => {});
+      },
+    },
+    {
+      id: 'open-folder',
+      label: 'Open folder in Explorer',
+      icon: <FolderOpen size={13} />,
+      onSelect: () => {
+        window.termdesk.openInExplorer(tab.cwd);
+      },
+    },
+  ];
+  if (canZoom) {
+    overflowItems.push({
+      id: 'zoom',
+      label: isZoomed ? 'Restore split layout' : 'Maximize pane',
+      icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
+      hint: 'Ctrl+Shift+Z',
+      separatorBefore: true,
+      onSelect: () => onToggleZoom(leafId),
+    });
+  }
+  if (headless) {
+    // The tab carries its own close button; keep the pane's close reachable from the menu too
+    overflowItems.push({
+      id: 'close',
+      label: 'Close tab',
+      icon: <X size={13} />,
+      hint: 'Ctrl+Shift+W',
+      separatorBefore: !canZoom,
+      onSelect: () => onClose(tab.id),
+    });
+  }
+
+  const renderActions = (inTabbar: boolean) => (
+    <>
+      <PaneMenuButton
+        items={reviewItems}
+        title="Send this diff to an agent for review"
+        className="mini-action-btn pane-review-btn"
+        minWidth={196}
+      >
+        <span>Review</span>
+        <ChevronDown size={12} />
+      </PaneMenuButton>
+      <PaneMenuButton
+        items={overflowItems}
+        title="More actions"
+        header={tab.cwd}
+        className="icon-btn sm pane-more-btn"
+      >
+        <Ellipsis size={15} />
+      </PaneMenuButton>
+      {!inTabbar && (
+        <button
+          type="button"
+          className="icon-btn sm pane-close-btn"
+          title="Close tab (Ctrl+Shift+W)"
+          aria-label="Close tab"
+          onClick={() => onClose(tab.id)}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div
       ref={paneRef}
-      className={`terminal-pane gitdiff-pane ${focused ? 'focused' : ''}`}
+      className={`terminal-pane gitdiff-pane ${focused ? 'focused' : ''} ${
+        headless ? 'pane-headless' : ''
+      }`}
       onMouseDown={() => onFocus(leafId)}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('application/x-termdesk-session')) {
@@ -413,69 +550,45 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
         }
       }}
     >
-      <div
-        className="pane-header"
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData('application/x-termdesk-session', tab.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-      >
-        <div className="pane-header-left">
-          <GripVertical size={12} className="pane-drag-grip" />
-          <GitBranch size={13} color="var(--accent-primary)" />
-          <span className="pane-title">Git Review · {tab.name}</span>
-          {summary?.branch && <span className="pane-cwd-chip">{summary.branch}</span>}
-          {summary && (
-            <span className="preview-meta-chip">{summary.files.length} changed</span>
-          )}
-        </div>
+      {!headless && (
+        <div
+          className="pane-header pane-chrome"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/x-termdesk-session', tab.id);
+            e.dataTransfer.effectAllowed = 'move';
+          }}
+          title="Drag onto any pane edge to dock or split"
+        >
+          <div className="pane-header-left">
+            <GripVertical size={13} className="pane-drag-grip" />
+            <GitBranch size={13} color="var(--accent-primary)" />
+            <span className="pane-title" title={`Git Review · ${tab.name}`}>
+              Git Review · {tab.name}
+            </span>
+            <PanePath
+              path={tab.cwd}
+              title={`${tab.cwd}\n(Click to copy full path)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                navigator.clipboard.writeText(tab.cwd).catch(() => {});
+              }}
+            />
+          </div>
 
-        <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
-          <button
-            className="mini-action-btn"
-            title="Ask Claude to review this diff"
-            onClick={() => handleSendForReview('claude')}
-          >
-            <ClaudeIcon size={12} className="tool-svg-claude" /> Review
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Ask AGY to review this diff"
-            onClick={() => handleSendForReview('agy')}
-          >
-            <AgyIcon size={12} className="tool-svg-agy" /> Review
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Ask Codex to review this diff"
-            onClick={() => handleSendForReview('codex')}
-          >
-            <CodexIcon size={12} className="tool-svg-codex" /> Review
-          </button>
-          <button
-            className="mini-action-btn"
-            title="Refresh diff"
-            onClick={() => {
-              void loadSummary();
-            }}
-          >
-            <RotateCw size={12} />
-          </button>
-          {canZoom && (
-            <button
-              className={`mini-action-btn ${isZoomed ? 'active' : ''}`}
-              title={isZoomed ? 'Restore layout' : 'Maximize pane'}
-              onClick={() => onToggleZoom(leafId)}
-            >
-              {isZoomed ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
-            </button>
-          )}
-          <button className="mini-action-btn" title="Close tab" onClick={() => onClose(tab.id)}>
-            <X size={13} />
-          </button>
+          {infoChips && <div className="pane-header-meta">{infoChips}</div>}
+
+          <div className="pane-header-right" onMouseDown={(e) => e.stopPropagation()}>
+            {renderActions(false)}
+          </div>
         </div>
-      </div>
+      )}
+
+      {tabbarSlot && (
+        <PaneTabbarCluster slot={tabbarSlot} info={infoChips}>
+          {renderActions(true)}
+        </PaneTabbarCluster>
+      )}
 
       <div className="gitdiff-body">
         {/* Left File & Commit Column */}
