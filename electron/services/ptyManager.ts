@@ -239,18 +239,46 @@ function whereFirst(command: string): string | undefined {
   return undefined;
 }
 
+function psQuoteArg(arg: string): string {
+  return `'${arg.replace(/'/g, "''")}'`;
+}
+
+function probeViaPowerShell(commandName: string): { found: boolean; path?: string } {
+  const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || 'powershell.exe';
+  try {
+    const out = execFileSync(
+      psShell,
+      [
+        '-NoLogo',
+        '-Command',
+        `$c = Get-Command ${psQuoteArg(commandName)} -ErrorAction SilentlyContinue; if ($c) { if ($c.Source) { $c.Source } elseif ($c.Definition) { "PowerShell: " + $c.CommandType } }`,
+      ],
+      { encoding: 'utf8', timeout: 4000, windowsHide: true }
+    ).trim();
+    if (out) return { found: true, path: out };
+  } catch {
+    // not found in PowerShell either
+  }
+  return { found: false };
+}
+
 /**
  * Resolves npm .cmd shims (like claude.cmd / codex.cmd) directly to [node.exe, script.js, ...args]
  * to avoid cmd.exe wrapper quirks ("Terminate batch job (Y/N)?") on Windows ConPTY.
+ * Falls back to PowerShell (with user $PROFILE) if not found in cmd PATH so .ps1 shims,
+ * PowerShell aliases/functions, and $PROFILE PATH additions all launch seamlessly.
  */
 function resolveWindowsCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
   const found = whereFirst(commandName);
 
   if (!found) {
-    // Fallback to cmd.exe so user gets a clear PATH message inside the terminal
+    const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || 'powershell.exe';
+    const quotedArgs = extraArgs.map(psQuoteArg).join(' ');
+    const cmdExpr = /\s/.test(commandName) ? `& ${psQuoteArg(commandName)}` : `& ${commandName}`;
+    const psCmd = quotedArgs ? `${cmdExpr} ${quotedArgs}` : cmdExpr;
     return {
-      file: process.env.ComSpec || 'cmd.exe',
-      args: ['/d', '/c', commandName, ...extraArgs],
+      file: psShell,
+      args: ['-NoLogo', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
     };
   }
 
@@ -345,13 +373,23 @@ export class PtyManager extends EventEmitter {
       }
     }
 
+    let codexFound = Boolean(codexPath);
+    let resolvedCodexPath = codexPath;
+    if (!codexFound) {
+      const psProbe = probeViaPowerShell(settings.codexCommand || 'codex');
+      if (psProbe.found) {
+        codexFound = true;
+        resolvedCodexPath = psProbe.path || 'PowerShell Profile';
+      }
+    }
+
     let codexVersion: string | undefined;
-    if (codexPath) {
+    if (codexFound) {
       try {
         const resolved = resolveWindowsCommand(settings.codexCommand || 'codex', ['--version']);
         codexVersion = execFileSync(resolved.file, resolved.args, {
           encoding: 'utf8',
-          timeout: 4000,
+          timeout: 5000,
           windowsHide: true,
         }).trim();
       } catch {
@@ -362,7 +400,7 @@ export class PtyManager extends EventEmitter {
     return {
       claude: { found: Boolean(claudePath), path: claudePath, version: claudeVersion },
       agy: { found: Boolean(agyPath), path: agyPath, version: agyVersion },
-      codex: { found: Boolean(codexPath), path: codexPath, version: codexVersion },
+      codex: { found: codexFound, path: resolvedCodexPath, version: codexVersion },
       shell: { found: Boolean(shellPath), path: shellPath },
     };
   }
