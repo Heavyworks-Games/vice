@@ -1306,3 +1306,54 @@
     transform: none;
   }
 }
+
+/* ----------------------------------------------------------------------------
+   Start page: launch folder that no longer exists · toast follow-up action
+   ---------------------------------------------------------------------------- */
+.start-cwd-pill.is-missing {
+  border-color: color-mix(in srgb, var(--accent-claude) 40%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-claude) 9%, var(--bg-elevated));
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+.start-cwd-pill.is-missing svg {
+  color: var(--accent-claude);
+}
+.start-cwd-missing {
+  margin-left: 2px;
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--accent-claude);
+  text-decoration: none;
+  display: inline-block;
+}
+.start-inline-link {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  color: var(--accent-primary);
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.start-inline-link:hover {
+  text-decoration: underline;
+}
+.toast .toast-action {
+  margin-top: 8px;
+}
+.toast-stack .toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.toast-stack .toast > .icon-btn {
+  flex-shrink: 0;
+  margin: -2px -4px 0 0;
+}
+.toast-stack .toast-body {
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}

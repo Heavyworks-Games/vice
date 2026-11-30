@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './app-shell.css';
 import {
   Activity,
+  AlertTriangle,
   ArrowUpCircle,
   ArrowDown,
   ArrowUp,
   BellRing,
+  Blocks,
   Check,
   ChevronDown,
   Columns2,
@@ -49,6 +51,8 @@ import type {
   GitDiffTab,
   GitFolderStatus,
   HistoryItem,
+  InstalledModule,
+  ModuleViewInfo,
   PreviewTab,
   PromptSnippet,
   SessionStatus,
@@ -85,11 +89,22 @@ import {
   type DockLeaf,
   type DockNode,
 } from './shared/dockTree';
-import { Sidebar } from './components/Sidebar';
+import { findRelocationCandidate, Sidebar } from './components/Sidebar';
 import { TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
-import { DockLayout } from './components/DockLayout';
+import { DockLayout, type PersistentPlacement } from './components/DockLayout';
+import {
+  getModulesApi,
+  ModuleIcon,
+  moduleErrorText,
+  moduleHasUi,
+  ModulePane,
+  moduleStateKey,
+  moduleStateLabel,
+  moduleTitle,
+} from './components/ModulePane';
+import { ModuleLibrary } from './components/ModuleLibrary';
 import { AccountsModal } from './components/AccountsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { RemoteAccessModal } from './components/RemoteAccessModal';
@@ -244,6 +259,62 @@ function readSessionDockLayout(
   }
 }
 
+// Open module / Library tabs of this window, for renderer reloads (like the dock layout above).
+const MODULE_TABS_KEY = 'vice.moduleTabs.v1';
+/** Dock tab id of the (single) Module Library tab. */
+const LIBRARY_TAB_ID = 'library:modules';
+
+interface ModuleTabState {
+  id: string;
+  moduleId: string;
+  /** From ModuleViewInfo once the pane resolved it. */
+  title?: string;
+  iconUrl?: string;
+}
+
+function isModuleTabId(id: string): boolean {
+  return id.startsWith('module:');
+}
+
+function readSessionModuleTabs(): { tabs: ModuleTabState[]; library: boolean; seq: number } {
+  try {
+    const raw = sessionStorage.getItem(MODULE_TABS_KEY);
+    if (!raw) return { tabs: [], library: false, seq: 0 };
+    const parsed = JSON.parse(raw) as { tabs?: unknown; library?: unknown; seq?: unknown };
+    const tabs = (Array.isArray(parsed.tabs) ? parsed.tabs : [])
+      .filter(
+        (t): t is ModuleTabState =>
+          Boolean(t) &&
+          typeof (t as ModuleTabState).id === 'string' &&
+          isModuleTabId((t as ModuleTabState).id) &&
+          typeof (t as ModuleTabState).moduleId === 'string'
+      )
+      .map((t) => ({ id: t.id, moduleId: t.moduleId, title: typeof t.title === 'string' ? t.title : undefined }));
+    return { tabs, library: parsed.library === true, seq: Number(parsed.seq) || tabs.length };
+  } catch {
+    return { tabs: [], library: false, seq: 0 };
+  }
+}
+
+function writeSessionModuleTabs(tabs: ModuleTabState[], library: boolean, seq: number): void {
+  try {
+    sessionStorage.setItem(
+      MODULE_TABS_KEY,
+      JSON.stringify({ tabs: tabs.map((t) => ({ id: t.id, moduleId: t.moduleId, title: t.title })), library, seq })
+    );
+  } catch {
+    // storage unavailable
+  }
+}
+
+/** `:root{…}` block of the active theme's tokens, injected into module webviews. */
+function buildModuleThemeCss(vars: Record<string, string>, isLight: boolean): string {
+  const decl = Object.entries(vars)
+    .map(([k, v]) => `${k}:${v}`)
+    .join(';');
+  return `:root{${decl};color-scheme:${isLight ? 'light' : 'dark'}}`;
+}
+
 /** DOM id of a pane group's action slot (its active pane portals its header actions there). */
 function groupSlotId(leafId: string): string {
   return `${TABBAR_ACTIONS_ID}-${leafId}`;
@@ -266,6 +337,16 @@ function isTypingTarget(target: EventTarget | null): boolean {
   const tag = el.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
+
+type LaunchNewOpts = {
+  tool: ToolKind;
+  cwd: string;
+  extraArgs?: string[];
+  continueLatest?: boolean;
+  profileId?: string;
+  inNewPane?: boolean;
+  targetLeafId?: string;
+};
 
 type StatusDensity = 'full' | 'compact' | 'tight' | 'min';
 
@@ -314,6 +395,11 @@ interface StartPageProps {
   onResume: (item: HistoryItem) => void;
   onFocusSession: (id: string) => void;
   onOpenPalette: () => void;
+  /** Enabled modules with a tab UI (start page "Modules" row). */
+  modules: InstalledModule[];
+  onOpenModule?: (moduleId: string, leafId: string) => void;
+  onOpenLibrary?: () => void;
+  onRelocateFolder: (fromPath: string, to: WorkspaceFolder) => void;
 }
 
 /** Launchpad shown in the (single, empty) dock pane when nothing is docked. */
@@ -334,8 +420,19 @@ function StartPage({
   onResume,
   onFocusSession,
   onOpenPalette,
+  modules,
+  onOpenModule,
+  onOpenLibrary,
+  onRelocateFolder,
 }: StartPageProps) {
   const launchCwd = selectedFolder || '';
+  const launchFolderMissing = Boolean(
+    launchCwd && folders.some((f) => f.missing && sameFolder(f.path, launchCwd))
+  );
+  const relocation = useMemo(
+    () => (launchFolderMissing ? findRelocationCandidate({ path: launchCwd }, folders) : null),
+    [launchFolderMissing, launchCwd, folders]
+  );
 
   const recentProjects = useMemo(() => {
     const sorted = folders.filter((f) => !f.missing).sort((a, b) => {
@@ -391,14 +488,32 @@ function StartPage({
             <p>
               Launch in{' '}
               {launchCwd ? (
-                <span className="start-cwd-pill" title={launchCwd}>
-                  <Folder size={11} />
+                <span
+                  className={`start-cwd-pill ${launchFolderMissing ? 'is-missing' : ''}`}
+                  title={launchFolderMissing ? `${launchCwd}\nThis folder no longer exists` : launchCwd}
+                >
+                  {launchFolderMissing ? <AlertTriangle size={11} /> : <Folder size={11} />}
                   {folderBaseName(launchCwd)}
+                  {launchFolderMissing && <span className="start-cwd-missing">not found</span>}
                 </span>
               ) : (
                 <span className="start-cwd-pill muted">home folder</span>
               )}
-              <span className="start-hero-sub"> · pick a project below to change</span>
+              {launchFolderMissing && relocation ? (
+                <span className="start-hero-sub">
+                  {' '}
+                  · moved?{' '}
+                  <button
+                    className="start-inline-link"
+                    title={`Switch to ${relocation.path}`}
+                    onClick={() => onRelocateFolder(launchCwd, relocation)}
+                  >
+                    Use {relocation.path}
+                  </button>
+                </span>
+              ) : (
+                <span className="start-hero-sub"> · pick a project below to change</span>
+              )}
             </p>
           </div>
           <button className="start-palette-btn" onClick={onOpenPalette} title="Command palette">
@@ -440,6 +555,47 @@ function StartPage({
             );
           })}
         </section>
+
+        {modules.length > 0 && onOpenModule ? (
+          <section className="start-section" aria-label="Modules">
+            <div className="start-section-head">
+              <span>
+                <Blocks size={12} /> Modules
+              </span>
+              {onOpenLibrary && (
+                <button className="start-link-btn" onClick={onOpenLibrary} title="Open the Module Library">
+                  Browse modules
+                </button>
+              )}
+            </div>
+            <div className="start-module-grid">
+              {modules.slice(0, 8).map((m) => (
+                <button
+                  key={m.id}
+                  className="start-module-card"
+                  onClick={() => onOpenModule(m.id, leafId)}
+                  title={`Open ${m.manifest.name}${m.manifest.description ? `\n${m.manifest.description}` : ''}`}
+                >
+                  <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={28} />
+                  <span className="start-module-text">
+                    <span className="start-module-name">{m.manifest.ui?.title || m.manifest.name}</span>
+                    <span className="start-module-sub">
+                      {m.state === 'crashed'
+                        ? 'Crashed — open to restart'
+                        : m.manifest.description || m.manifest.author || `v${m.manifest.version}`}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : (
+          onOpenLibrary && (
+            <button className="start-link-btn start-modules-link" onClick={onOpenLibrary}>
+              <Blocks size={12} /> Browse modules
+            </button>
+          )
+        )}
 
         {backgroundSessions.length > 0 && (
           <section className="start-section">
@@ -606,6 +762,8 @@ interface ToastItem {
   kind: 'waiting' | 'done';
   title: string;
   body: string;
+  /** Optional one-click follow-up (e.g. "Switch & start"). */
+  action?: { label: string; run: () => void };
 }
 
 export default function App() {
@@ -624,6 +782,20 @@ export default function App() {
   const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
   const previewSeqRef = useRef(0);
   const gitDiffSeqRef = useRef(0);
+
+  // Vice Modules: installed list (from main), open module tabs and the Library tab
+  const modulesApi = useMemo(() => (isRemoteBrowserMode() ? null : getModulesApi()), []);
+  const [installedModules, setInstalledModules] = useState<InstalledModule[]>([]);
+  const [modulesLoaded, setModulesLoaded] = useState(false);
+  const [moduleTabs, setModuleTabs] = useState<ModuleTabState[]>([]);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryFocus, setLibraryFocus] = useState<{ id: string | null; nonce: number }>({
+    id: null,
+    nonce: 0,
+  });
+  const moduleSeqRef = useRef(0);
+  // True once main answered list() / onChanged (a failed list() must not close restored tabs)
+  const modulesListOkRef = useRef(false);
   const [focusedLeafId, setFocusedLeafId] = useState<string>('');
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
@@ -715,9 +887,14 @@ export default function App() {
 
   // Latest refs for clean, pure state transitions
   const sessionsRef = useRef(sessions);
+  const foldersRef = useRef(folders);
+  foldersRef.current = folders;
   const hiddenTabIdsRef = useRef(hiddenTabIds);
   const previewTabsRef = useRef(previewTabs);
   const gitDiffTabsRef = useRef(gitDiffTabs);
+  const moduleTabsRef = useRef(moduleTabs);
+  const libraryOpenRef = useRef(libraryOpen);
+  const installedModulesRef = useRef(installedModules);
   const dockTreeRef = useRef(dockTree);
   const focusedLeafIdRef = useRef(activeLeaf?.id || '');
   const focusedSessionIdRef = useRef(focusedSessionId);
@@ -731,22 +908,28 @@ export default function App() {
   hiddenTabIdsRef.current = hiddenTabIds;
   previewTabsRef.current = previewTabs;
   gitDiffTabsRef.current = gitDiffTabs;
+  moduleTabsRef.current = moduleTabs;
+  libraryOpenRef.current = libraryOpen;
+  installedModulesRef.current = installedModules;
   dockTreeRef.current = dockTree;
   focusedLeafIdRef.current = activeLeaf?.id || '';
   focusedSessionIdRef.current = focusedSessionId;
   settingsRef.current = settings;
   zoomedLeafIdRef.current = zoomedLeafId;
 
-  const pushToast = useCallback((title: string, body: string, ttlMs = 4200) => {
+  const pushToast = useCallback(
+    (title: string, body: string, ttlMs = 4200, action?: ToastItem['action']) => {
     const toastId = `app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [
       ...prev.slice(-2),
-      { id: toastId, sessionId: '', kind: 'waiting', title, body },
+      { id: toastId, sessionId: '', kind: 'waiting', title, body, action },
     ]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== toastId));
     }, ttlMs);
-  }, []);
+    },
+    []
+  );
 
   const refreshSettings = useCallback(async () => {
     const fresh = await window.termdesk.getSettings();
@@ -965,10 +1148,24 @@ export default function App() {
         }
       }
 
-      if (existing.length > 0) {
+      // Module / Library tabs of this window survive a renderer reload (sessionStorage)
+      const savedModuleTabs = modulesApi ? readSessionModuleTabs() : { tabs: [], library: false, seq: 0 };
+      if (savedModuleTabs.tabs.length > 0 || savedModuleTabs.library) {
+        moduleSeqRef.current = Math.max(moduleSeqRef.current, savedModuleTabs.seq);
+        moduleTabsRef.current = savedModuleTabs.tabs;
+        libraryOpenRef.current = savedModuleTabs.library;
+        setModuleTabs(savedModuleTabs.tabs);
+        setLibraryOpen(savedModuleTabs.library);
+      }
+      const extraTabIds = [
+        ...savedModuleTabs.tabs.map((t) => t.id),
+        ...(savedModuleTabs.library ? [LIBRARY_TAB_ID] : []),
+      ];
+
+      if (existing.length > 0 || extraTabIds.length > 0) {
         // Sessions still alive in main (window reload / second window). A reload of this window
         // gets its pane groups back from sessionStorage; otherwise all become tabs of one group.
-        const restored = readSessionDockLayout(existing.map((s) => s.id));
+        const restored = readSessionDockLayout([...existing.map((s) => s.id), ...extraTabIds]);
         if (restored) {
           hiddenTabIdsRef.current = restored.hidden;
           setHiddenTabIds(restored.hidden);
@@ -976,8 +1173,8 @@ export default function App() {
           setFocusedLeafId(restored.focusedLeafId);
         } else {
           const initial = createLeaf(
-            existing.map((s) => s.id),
-            existing[0].id
+            [...existing.map((s) => s.id), ...extraTabIds],
+            existing[0]?.id ?? extraTabIds[0]
           );
           setDockTree(initial);
           setFocusedLeafId(initial.id);
@@ -993,7 +1190,7 @@ export default function App() {
       refreshHistory();
       refreshRemoteStatus();
     });
-  }, [refreshHistory, refreshRemoteStatus, restoreWorkspaceState]);
+  }, [refreshHistory, refreshRemoteStatus, restoreWorkspaceState, modulesApi]);
 
   // Debounced persistence of workspace & open sessions
   useEffect(() => {
@@ -1532,6 +1729,160 @@ export default function App() {
     [commitDock]
   );
 
+  // ---- Vice Modules ---------------------------------------------------------------------------
+
+  const refreshModules = useCallback(async () => {
+    if (!modulesApi) return;
+    try {
+      const list = await modulesApi.list();
+      modulesListOkRef.current = true;
+      installedModulesRef.current = list;
+      setInstalledModules(list);
+    } catch {
+      // main not ready / module runtime failed: keep the last list
+    } finally {
+      setModulesLoaded(true);
+    }
+  }, [modulesApi]);
+
+  // A single module changed (enable / update...) before main's onChanged event arrived.
+  const handleModuleUpdated = useCallback((mod: InstalledModule) => {
+    setInstalledModules((prev) => {
+      const next = prev.some((m) => m.id === mod.id)
+        ? prev.map((m) => (m.id === mod.id ? mod : m))
+        : [...prev, mod];
+      installedModulesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  /**
+   * Opens a module's tab. Single-instance modules (default) focus their existing tab; a
+   * `ui.multiInstance` module gets a new tab each time. Placement follows the other launchers
+   * (focused group, `inNewPane` split, or an explicit group).
+   */
+  const openModuleTab = useCallback(
+    (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+      const mod = installedModulesRef.current.find((m) => m.id === moduleId);
+      const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId);
+      if (existing && !mod?.manifest.ui?.multiInstance) {
+        showSessionInDock(existing.id, opts);
+        return;
+      }
+      moduleSeqRef.current += 1;
+      const tab: ModuleTabState = {
+        id: `module:${moduleId}:${moduleSeqRef.current}`,
+        moduleId,
+        title: mod ? moduleTitle(mod) : undefined,
+        iconUrl: mod?.iconUrl,
+      };
+      const next = [...moduleTabsRef.current, tab];
+      moduleTabsRef.current = next;
+      setModuleTabs(next);
+      showSessionInDock(tab.id, opts);
+    },
+    [showSessionInDock]
+  );
+
+  const handleCloseModuleTab = useCallback(
+    (tabId: string) => {
+      const next = moduleTabsRef.current.filter((t) => t.id !== tabId);
+      moduleTabsRef.current = next;
+      setModuleTabs(next);
+      commitDock(removeTab(dockTreeRef.current, tabId), null);
+    },
+    [commitDock]
+  );
+
+  const handleModuleViewInfo = useCallback((tabId: string, info: ModuleViewInfo | null) => {
+    if (!info) return;
+    setModuleTabs((prev) => {
+      const next = prev.map((t) =>
+        t.id === tabId && (t.title !== info.title || t.iconUrl !== info.iconUrl)
+          ? { ...t, title: info.title || t.title, iconUrl: info.iconUrl || t.iconUrl }
+          : t
+      );
+      moduleTabsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const openModuleLibrary = useCallback(
+    (focusModuleId?: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+      if (!libraryOpenRef.current) {
+        libraryOpenRef.current = true;
+        setLibraryOpen(true);
+      }
+      if (focusModuleId) setLibraryFocus((prev) => ({ id: focusModuleId, nonce: prev.nonce + 1 }));
+      showSessionInDock(LIBRARY_TAB_ID, opts);
+    },
+    [showSessionInDock]
+  );
+
+  const handleCloseLibrary = useCallback(() => {
+    libraryOpenRef.current = false;
+    setLibraryOpen(false);
+    commitDock(removeTab(dockTreeRef.current, LIBRARY_TAB_ID), null);
+  }, [commitDock]);
+
+  // Installed list + live updates from main; a module asking to show itself opens its tab
+  const openModuleTabRef = useRef(openModuleTab);
+  openModuleTabRef.current = openModuleTab;
+  useEffect(() => {
+    if (!modulesApi) return;
+    refreshModules().catch(() => {});
+    let unsubChanged: (() => void) | undefined;
+    let unsubOpen: (() => void) | undefined;
+    try {
+      unsubChanged = modulesApi.onChanged((list) => {
+        modulesListOkRef.current = true;
+        installedModulesRef.current = list;
+        setInstalledModules(list);
+        setModulesLoaded(true);
+      });
+      unsubOpen = modulesApi.onOpenRequest(({ id }) => {
+        if (!id) return;
+        // A request can race the onChanged that installed the module
+        const run = () => openModuleTabRef.current(id);
+        if (installedModulesRef.current.some((m) => m.id === id)) run();
+        else refreshModules().then(run).catch(run);
+      });
+    } catch {
+      // partial API (stub): list() only
+    }
+    return () => {
+      unsubChanged?.();
+      unsubOpen?.();
+    };
+  }, [modulesApi, refreshModules]);
+
+  // Uninstalled modules close their tabs (only once main has answered at least once)
+  useEffect(() => {
+    if (!modulesLoaded || !modulesListOkRef.current) return;
+    const ids = new Set(installedModules.map((m) => m.id));
+    const stale = moduleTabsRef.current.filter((t) => !ids.has(t.moduleId));
+    if (stale.length === 0) return;
+    let tree = dockTreeRef.current;
+    for (const t of stale) tree = removeTab(tree, t.id);
+    const next = moduleTabsRef.current.filter((t) => ids.has(t.moduleId));
+    moduleTabsRef.current = next;
+    setModuleTabs(next);
+    commitDock(tree, null);
+  }, [installedModules, modulesLoaded, commitDock]);
+
+  useEffect(() => {
+    if (!bootstrappedRef.current) return;
+    writeSessionModuleTabs(moduleTabs, libraryOpen, moduleSeqRef.current);
+  }, [moduleTabs, libraryOpen]);
+
+  const launchableModules = useMemo(
+    () =>
+      installedModules
+        .filter((m) => m.enabled && moduleHasUi(m))
+        .sort((a, b) => a.manifest.name.localeCompare(b.manifest.name)),
+    [installedModules]
+  );
+
   const handlePastePathToTerminal = useCallback((filePath: string) => {
     const quoted = /\s/.test(filePath) ? `"${filePath.replace(/"/g, '\\"')}"` : filePath;
     const targetId = focusedSessionIdRef.current;
@@ -1571,6 +1922,30 @@ export default function App() {
     );
   }, [settings]);
 
+  // Latest handleLaunchNew (Explorer launch requests, toast "Switch & start" actions)
+  const launchNewRef = useRef<(opts: LaunchNewOpts) => Promise<void>>(
+    async () => {}
+  );
+
+  // A missing (moved) folder -> its same-named replacement: select it and, when the old one was
+  // pinned, move the pin (pin the new folder first, then unpin the old one; sequential IPC).
+  const handleRelocateFolder = useCallback(
+    async (fromPath: string, to: WorkspaceFolder) => {
+      setSelectedFolder(to.path);
+      const from = foldersRef.current.find((f) => sameFolder(f.path, fromPath));
+      if (!from?.pinned) return;
+      try {
+        if (!to.pinned) await window.termdesk.pinFolder(to.path);
+        const updated = await window.termdesk.unpinFolder(from.path);
+        setSettings(updated);
+      } catch (err) {
+        pushToast('Could not move the pin', err instanceof Error ? err.message : String(err || ''));
+      }
+      await refreshHistory();
+    },
+    [pushToast, refreshHistory]
+  );
+
   const handleLaunchNew = useCallback(
     async (opts: {
       tool: ToolKind;
@@ -1602,21 +1977,39 @@ export default function App() {
         );
       } catch (err) {
         const msg = String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-        pushToast(
-          /Folder not found/i.test(msg) ? 'Folder not found' : 'Could not start session',
-          /Folder not found/i.test(msg)
-            ? `${cwd} — it was moved or deleted. Unpin it or pick another folder.`
-            : msg,
-          7000
-        );
+        if (/Folder not found/i.test(msg)) {
+          // Moved project: a same-named folder elsewhere is offered as a one-click switch
+          const candidate = cwd ? findRelocationCandidate({ path: cwd }, foldersRef.current) : null;
+          if (candidate) {
+            pushToast(
+              'Folder not found',
+              `${cwd} no longer exists. It looks like it moved to ${candidate.path}.`,
+              12000,
+              {
+                label: 'Switch & start',
+                run: () => {
+                  void handleRelocateFolder(cwd, candidate);
+                  void launchNewRef.current({ ...opts, cwd: candidate.path });
+                },
+              }
+            );
+          } else {
+            pushToast(
+              'Folder not found',
+              `${cwd} — it was moved or deleted. Unpin it or pick another folder.`,
+              7000
+            );
+          }
+          return;
+        }
+        pushToast('Could not start session', msg, 7000);
       }
     },
-    [activeProfile.id, createAndShowSession, pushToast]
+    [activeProfile.id, createAndShowSession, pushToast, handleRelocateFolder]
   );
 
   // Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell": main queues the request; we pull it
   // once bootstrapped (fresh launch) and whenever main notifies (running / tray instance).
-  const launchNewRef = useRef(handleLaunchNew);
   launchNewRef.current = handleLaunchNew;
   useEffect(() => {
     let disposed = false;
@@ -2109,6 +2502,15 @@ export default function App() {
           handleCloseGitDiffTab(curDiff.id);
           return;
         }
+        if (focusedSessionIdRef.current === LIBRARY_TAB_ID) {
+          handleCloseLibrary();
+          return;
+        }
+        const curModule = moduleTabsRef.current.find((t) => t.id === focusedSessionIdRef.current);
+        if (curModule) {
+          handleCloseModuleTab(curModule.id);
+          return;
+        }
         const cur = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
         if (cur) {
           if (cur.status === 'running' || cur.status === 'waiting') {
@@ -2162,6 +2564,8 @@ export default function App() {
     handleActivateTab,
     handleAdjustFontSize,
     handleCloseGitDiffTab,
+    handleCloseLibrary,
+    handleCloseModuleTab,
     handleClosePreviewTab,
     handleHideSessionFromDock,
     handlePickAndOpenFile,
@@ -2255,6 +2659,35 @@ export default function App() {
     [activeTheme]
   );
 
+  const moduleThemeCss = useMemo(
+    () =>
+      buildModuleThemeCss(
+        {
+          ...(shellThemeVars as Record<string, string>),
+          '--accent-codex': '#2ec49c',
+          '--font-ui':
+            "'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Inter, sans-serif",
+          '--font-mono': "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+          '--radius-sm': '6px',
+          '--radius-md': '8px',
+          '--radius-lg': '10px',
+        },
+        activeTheme.ui.isLight
+      ),
+    [shellThemeVars, activeTheme.ui.isLight]
+  );
+  const moduleThemeMode: 'light' | 'dark' = activeTheme.ui.isLight ? 'light' : 'dark';
+  const moduleMap = useMemo(() => {
+    const m = new Map<string, InstalledModule>();
+    for (const mod of installedModules) m.set(mod.id, mod);
+    return m;
+  }, [installedModules]);
+  const moduleTabMap = useMemo(() => {
+    const m = new Map<string, ModuleTabState>();
+    for (const t of moduleTabs) m.set(t.id, t);
+    return m;
+  }, [moduleTabs]);
+
   // Smart tab/pane close:
   // - If session is actively running or waiting for approval -> keep alive in background (Sidebar → Active)
   // - If session is idle / exited -> terminate process immediately to free RAM (chat stays in History!)
@@ -2313,6 +2746,8 @@ export default function App() {
       ...openTabSessions.map((s) => s.id),
       ...previewTabs.map((t) => t.id),
       ...gitDiffTabs.map((t) => t.id),
+      ...moduleTabs.map((t) => t.id),
+      ...(libraryOpen ? [LIBRARY_TAB_ID] : []),
     ]);
     let changed = false;
     for (const id of Array.from(closing)) {
@@ -2322,7 +2757,7 @@ export default function App() {
       }
     }
     if (changed) setClosingTabIds(new Set(closing));
-  }, [openTabSessions, previewTabs, gitDiffTabs]);
+  }, [openTabSessions, previewTabs, gitDiffTabs, moduleTabs, libraryOpen]);
 
   // Keep every group's active tab scrolled into view in its tab strip.
   const activeTabsKey = visibleSessionIds.join('|');
@@ -2356,12 +2791,20 @@ export default function App() {
       known.add(t.id);
       order.push(t.id);
     }
+    for (const t of moduleTabs) {
+      known.add(t.id);
+      order.push(t.id);
+    }
+    if (libraryOpen) {
+      known.add(LIBRARY_TAB_ID);
+      order.push(LIBRARY_TAB_ID);
+    }
     const next = reconcileDockTabs(dockTree, known, order, focusedLeafIdRef.current);
     if (next !== dockTree) {
       dockTreeRef.current = next;
       setDockTree(next);
     }
-  }, [sessions, hiddenTabIds, previewTabs, gitDiffTabs, dockTree]);
+  }, [sessions, hiddenTabIds, previewTabs, gitDiffTabs, moduleTabs, libraryOpen, dockTree]);
 
   // Remember this window's pane groups for a renderer reload (never before bootstrap read them).
   const activeLeafIdForStorage = activeLeaf?.id || '';
@@ -2517,7 +2960,68 @@ export default function App() {
     return session ? renderTerminalPane(session, '', true) : null;
   };
 
+  // Module / Library tabs: their panes live in DockLayout's persistent layer (a <webview> must
+  // never move in the DOM); the group slot under them only holds this backdrop.
+  const persistentTabIds = useMemo(
+    () => [...(libraryOpen ? [LIBRARY_TAB_ID] : []), ...moduleTabs.map((t) => t.id)],
+    [libraryOpen, moduleTabs]
+  );
+
+  const renderPersistentPane = (id: string, placement: PersistentPlacement | null) => {
+    const leafId = placement?.leafId || '';
+    const hidden = !placement;
+    const focused = !hidden && leafId === activeLeaf?.id;
+    if (id === LIBRARY_TAB_ID) {
+      return (
+        <ModuleLibrary
+          modules={installedModules}
+          modulesLoaded={modulesLoaded}
+          tabId={LIBRARY_TAB_ID}
+          leafId={leafId}
+          hidden={hidden}
+          focused={focused}
+          tabbarSlotId={leafId ? groupSlotId(leafId) : undefined}
+          focusModuleId={libraryFocus.id}
+          focusNonce={libraryFocus.nonce}
+          onFocus={handlePaneFocus}
+          onClose={handleCloseLibrary}
+          onDockDrop={handleDockDrop}
+          onOpenModule={openModuleTab}
+          onRefresh={refreshModules}
+          onModuleUpdated={handleModuleUpdated}
+        />
+      );
+    }
+    const tab = moduleTabMap.get(id);
+    if (!tab) return null;
+    return (
+      <ModulePane
+        tabId={tab.id}
+        moduleId={tab.moduleId}
+        module={moduleMap.get(tab.moduleId)}
+        modulesLoaded={modulesLoaded}
+        leafId={leafId}
+        hidden={hidden}
+        focused={focused}
+        canZoom={leaves.length > 1}
+        isZoomed={leafId !== '' && zoomedLeafId === leafId}
+        tabbarSlotId={leafId ? groupSlotId(leafId) : undefined}
+        themeCss={moduleThemeCss}
+        themeMode={moduleThemeMode}
+        onFocus={handlePaneFocus}
+        onClose={handleCloseModuleTab}
+        onToggleZoom={handlePaneToggleZoom}
+        onDockDrop={handleDockDrop}
+        onOpenLibrary={openModuleLibrary}
+        onViewInfo={handleModuleViewInfo}
+      />
+    );
+  };
+
   const renderDockLeaf = (leaf: DockLeaf, hidden: boolean) => {
+    if (leaf.sessionId && (leaf.sessionId === LIBRARY_TAB_ID || moduleTabMap.has(leaf.sessionId))) {
+      return <div key={leaf.sessionId} className="terminal-pane module-slot-backdrop" aria-hidden />;
+    }
     const session = leaf.sessionId ? sessionMap.get(leaf.sessionId) : undefined;
     const previewTab =
       !session && leaf.sessionId ? previewTabMap.get(leaf.sessionId) : undefined;
@@ -2626,6 +3130,14 @@ export default function App() {
               onOpenPalette={() => {
                 setPaletteMode('all');
                 setPaletteOpen(true);
+              }}
+              modules={launchableModules}
+              onOpenModule={
+                modulesApi ? (id, targetLeafId) => openModuleTab(id, { targetLeafId }) : undefined
+              }
+              onOpenLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+              onRelocateFolder={(from, to) => {
+                void handleRelocateFolder(from, to);
               }}
             />
           ) : (
@@ -2877,6 +3389,90 @@ export default function App() {
         </div>
       );
     }
+
+    const mtab = moduleTabMap.get(tabId);
+    if (mtab) {
+      const mod = moduleMap.get(mtab.moduleId);
+      const title = mtab.title || (mod ? moduleTitle(mod) : mtab.moduleId);
+      const stateKey = mod ? moduleStateKey(mod) : 'stopped';
+      const stateText = mod ? moduleStateLabel(mod) : 'Not installed';
+      return (
+        <div
+          key={mtab.id}
+          {...tabDragProps(leaf, mtab.id, idx, !isClosing)}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              animateTabClose(mtab.id, () => handleCloseModuleTab(mtab.id));
+            }
+          }}
+          onContextMenu={(e) => openTabMenu(e, mtab.id)}
+          className={`session-tab module-tab ${stateClass} ${mark} ${isClosing ? 'is-closing' : ''}`}
+          title={[
+            title,
+            `Module · ${stateText}${mod ? ` · v${mod.manifest.version}` : ''}`,
+            ...(mod?.state === 'crashed' && mod.error ? [mod.error.split('\n')[0]] : []),
+            '',
+            `${kbdHint ? `${kbdHint} · ` : ''}Middle-click / ×: close · Drag onto a pane edge to split`,
+          ].join('\n')}
+        >
+          <ModuleIcon
+            id={mtab.moduleId}
+            iconUrl={mtab.iconUrl || mod?.iconUrl}
+            size={18}
+            className={`tab-tool-badge module-badge mod-st-${stateKey}`}
+          >
+            <span className="tab-status-dot" />
+          </ModuleIcon>
+          <span className="session-tab-title">{title}</span>
+          <button
+            className="tab-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              animateTabClose(mtab.id, () => handleCloseModuleTab(mtab.id));
+            }}
+            title="Close module tab"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      );
+    }
+
+    if (tabId === LIBRARY_TAB_ID && libraryOpen) {
+      return (
+        <div
+          key={LIBRARY_TAB_ID}
+          {...tabDragProps(leaf, LIBRARY_TAB_ID, idx, !isClosing)}
+          onAuxClick={(e) => {
+            if (e.button === 1) {
+              e.preventDefault();
+              e.stopPropagation();
+              animateTabClose(LIBRARY_TAB_ID, handleCloseLibrary);
+            }
+          }}
+          onContextMenu={(e) => openTabMenu(e, LIBRARY_TAB_ID)}
+          className={`session-tab preview-tab ${stateClass} ${mark} ${isClosing ? 'is-closing' : ''}`}
+          title={`Module Library${kbdHint ? ` · ${kbdHint}` : ''} · Middle-click / ×: close`}
+        >
+          <span className="tab-tool-badge library-badge">
+            <Blocks size={14} />
+          </span>
+          <span className="session-tab-title">Modules</span>
+          <button
+            className="tab-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              animateTabClose(LIBRARY_TAB_ID, handleCloseLibrary);
+            }}
+            title="Close Module Library"
+          >
+            <X size={12} />
+          </button>
+        </div>
+      );
+    }
     return null;
   };
 
@@ -2986,6 +3582,8 @@ export default function App() {
 
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
   const tabMenuPreview = tabMenu ? previewTabMap.get(tabMenu.sessionId) : undefined;
+  const tabMenuModule = tabMenu ? moduleTabMap.get(tabMenu.sessionId) : undefined;
+  const tabMenuIsLibrary = Boolean(tabMenu && tabMenu.sessionId === LIBRARY_TAB_ID && libraryOpen);
   const tabMenuGroup = tabMenu ? findLeafByTab(dockTree, tabMenu.sessionId) : null;
   // Split Right / Down act on the tab's own group (falls back to the focused group)
   const tabMenuSplitTarget = tabMenuGroup?.id || activeLeaf?.id;
@@ -3095,6 +3693,19 @@ export default function App() {
                   </span>
                   <span className="ctx-kbd">Ctrl+Shift+O</span>
                 </button>
+                {!isRemoteBrowser && (
+                  <button
+                    className="dropdown-item"
+                    onClick={() => {
+                      setBrandMenuOpen(false);
+                      openModuleLibrary();
+                    }}
+                  >
+                    <span className="ctx-item-left">
+                      <Blocks size={13} /> Modules...
+                    </span>
+                  </button>
+                )}
                 <button
                   className="dropdown-item"
                   onClick={() => {
@@ -3402,6 +4013,20 @@ export default function App() {
             </div>
           )}
 
+          {/* Module Library */}
+          {!isRemoteBrowser && (
+            <button
+              className={`icon-btn ${
+                libraryOpen && focusedSessionId === LIBRARY_TAB_ID ? 'active' : ''
+              }`}
+              title="Modules"
+              aria-label="Modules"
+              onClick={() => openModuleLibrary()}
+            >
+              <Blocks size={14} />
+            </button>
+          )}
+
           {/* Live Theme Switcher */}
           <div className="theme-menu-wrap" ref={themeMenuRef}>
             <button
@@ -3519,6 +4144,12 @@ export default function App() {
               onFocusSession={(id) => showSessionInDock(id)}
               onTerminateSession={handleTerminateSession}
               onTerminateIdleSessions={handleTerminateIdleSessions}
+              modules={launchableModules}
+              onOpenModule={modulesApi ? (id, opts) => openModuleTab(id, opts) : undefined}
+              onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+              onRelocateFolder={(from, to) => {
+                void handleRelocateFolder(from, to);
+              }}
             />
             <div
               className="sidebar-resizer"
@@ -3569,6 +4200,8 @@ export default function App() {
               focusedLeafId={activeLeaf?.id || null}
               backgroundIds={backgroundSessionIds}
               renderBackground={renderBackgroundSession}
+              persistentIds={persistentTabIds}
+              renderPersistent={renderPersistentPane}
               onResizeSplit={(splitId, nextSizes) =>
                 setDockTree((prev) => {
                   const next = updateSplitSizes(prev, splitId, nextSizes);
@@ -4130,6 +4763,100 @@ export default function App() {
         </div>
       )}
 
+      {/* Module / Library Tab Right-Click Context Menu */}
+      {tabMenu && (tabMenuModule || tabMenuIsLibrary) && (
+        <div
+          ref={tabMenuRef}
+          className="term-context-menu"
+          style={{ left: tabMenu.x, top: tabMenu.y, width: 224 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = tabMenuSplitTarget;
+              if (target) handleDockDrop(tabMenu.sessionId, target, 'right');
+              else showSessionInDock(tabMenu.sessionId, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Columns2 size={13} /> Split Right
+            </span>
+          </button>
+          <button
+            className="ctx-item"
+            onClick={() => {
+              const target = tabMenuSplitTarget;
+              if (target) handleDockDrop(tabMenu.sessionId, target, 'bottom');
+              else showSessionInDock(tabMenu.sessionId, { inNewPane: true });
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <Rows2 size={13} /> Split Down
+            </span>
+          </button>
+          {tabMenuModule && (
+            <>
+              <div className="dropdown-sep" />
+              <button
+                className="ctx-item"
+                onClick={() => {
+                  const id = tabMenuModule.moduleId;
+                  setTabMenu(null);
+                  modulesApi?.reload(id).catch((err) =>
+                    pushToast('Could not reload module', moduleErrorText(err))
+                  );
+                }}
+              >
+                <span className="ctx-item-left">
+                  <RefreshCw size={13} /> Reload Module
+                </span>
+              </button>
+              <button
+                className="ctx-item"
+                onClick={() => {
+                  const id = tabMenuModule.moduleId;
+                  setTabMenu(null);
+                  modulesApi?.openFolder(id).catch(() => {});
+                }}
+              >
+                <span className="ctx-item-left">
+                  <FolderOpen size={13} /> Open Module Folder
+                </span>
+              </button>
+              <button
+                className="ctx-item"
+                onClick={() => {
+                  const id = tabMenuModule.moduleId;
+                  setTabMenu(null);
+                  openModuleLibrary(id);
+                }}
+              >
+                <span className="ctx-item-left">
+                  <Blocks size={13} /> Show in Library
+                </span>
+              </button>
+            </>
+          )}
+          <div className="dropdown-sep" />
+          <button
+            className="ctx-item danger"
+            onClick={() => {
+              const id = tabMenu.sessionId;
+              setTabMenu(null);
+              if (id === LIBRARY_TAB_ID) handleCloseLibrary();
+              else handleCloseModuleTab(id);
+            }}
+          >
+            <span className="ctx-item-left">
+              <X size={13} /> Close Tab
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Modals */}
       {accountsModalOpen && settings && (
         <AccountsModal
@@ -4246,6 +4973,9 @@ export default function App() {
             setAccountsModalOpen(true);
           }}
           onOpenSettings={() => setSettingsModalOpen(true)}
+          modules={launchableModules}
+          onOpenModule={modulesApi ? (id) => openModuleTab(id) : undefined}
+          onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
           onRefreshHistory={refreshHistory}
           onSelectTheme={handleApplyTheme}
           onInjectSnippet={(snip) => {
@@ -4274,9 +5004,21 @@ export default function App() {
                 className={`status-dot ${t.kind === 'waiting' ? 'waiting' : 'running'}`}
                 style={{ marginTop: 4 }}
               />
-              <div style={{ flex: 1 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <div className="toast-title">{t.title}</div>
                 <div className="toast-body">{t.body}</div>
+                {t.action && (
+                  <button
+                    className="btn sm primary toast-action"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setToasts((prev) => prev.filter((x) => x.id !== t.id));
+                      t.action?.run();
+                    }}
+                  >
+                    {t.action.label}
+                  </button>
+                )}
               </div>
               <button
                 className="icon-btn"

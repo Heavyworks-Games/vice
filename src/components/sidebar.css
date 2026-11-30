@@ -894,3 +894,77 @@
   color: var(--accent-danger);
   background: color-mix(in srgb, var(--accent-danger) 12%, transparent);
 }
+
+/* ---------------------------------------------------------------- missing selected folder */
+
+.sb-picker-warn {
+  color: var(--accent-claude);
+}
+.sb-missing-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent-claude) 32%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-claude) 8%, var(--bg-sidebar));
+  animation: vice-fade-up 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sb-missing-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.sb-missing-head svg {
+  flex-shrink: 0;
+  color: var(--accent-claude);
+}
+.sb-missing-path {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.btn.sb-missing-switch {
+  width: 100%;
+  height: auto;
+  min-height: 28px;
+  padding: 4px 9px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  text-align: left;
+}
+.sb-missing-switch-label,
+.sb-missing-switch-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-missing-switch-sub {
+  font-size: 10.5px;
+  font-weight: 450;
+  opacity: 0.82;
+}
+.sb-missing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.sb-missing-actions .btn {
+  flex: 1;
+  min-width: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-missing-notice {
+    animation: none;
+  }
+}

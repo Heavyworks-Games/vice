@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Blocks,
   Check,
   ChevronDown,
   Columns2,
@@ -32,6 +34,7 @@ import type {
   FullTextSearchHit,
   GitFolderStatus,
   HistoryItem,
+  InstalledModule,
   SessionStatus,
   TerminalSession,
   ToolKind,
@@ -41,6 +44,7 @@ import type {
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
 import './sidebar.css';
 import { resolveChatTitle as resolveTitle } from '../shared/chatTitle';
+import { ModuleIcon } from './ModulePane';
 
 interface SidebarProps {
   width: number;
@@ -87,6 +91,12 @@ interface SidebarProps {
   onFocusSession: (sessionId: string) => void;
   onTerminateSession: (sessionId: string) => void;
   onTerminateIdleSessions: () => void;
+  /** Enabled modules that have a tab UI (New -> Modules). */
+  modules?: InstalledModule[];
+  onOpenModule?: (moduleId: string, opts?: { inNewPane?: boolean }) => void;
+  onOpenModuleLibrary?: () => void;
+  /** Selected folder no longer exists: switch to `to` (moving the pin when the old one was pinned). */
+  onRelocateFolder?: (fromPath: string, to: WorkspaceFolder) => void;
 }
 
 type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
@@ -207,6 +217,33 @@ function baseName(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+function parentPath(p: string): string {
+  const trimmed = p.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
+  return idx > 0 ? trimmed.slice(0, idx) : trimmed;
+}
+
+/**
+ * A missing (moved / deleted) folder's likely new home: an existing folder with the same name
+ * (case-insensitive), preferring the most recently active one. null when there is none.
+ */
+export function findRelocationCandidate(
+  missing: Pick<WorkspaceFolder, 'path'>,
+  folders: WorkspaceFolder[]
+): WorkspaceFolder | null {
+  const name = baseName(missing.path).toLowerCase();
+  if (!name) return null;
+  const self = missing.path.replace(/[\\/]+$/, '').toLowerCase();
+  let best: WorkspaceFolder | null = null;
+  for (const f of folders) {
+    if (f.missing) continue;
+    if (f.path.replace(/[\\/]+$/, '').toLowerCase() === self) continue;
+    if (baseName(f.path).toLowerCase() !== name) continue;
+    if (!best || (f.lastActivityAt || 0) > (best.lastActivityAt || 0)) best = f;
+  }
+  return best;
+}
+
 function recencyBucket(ts: number, now: number): RecencyBucket {
   const d = new Date(now);
   const startToday = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -267,6 +304,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onFocusSession,
   onTerminateSession,
   onTerminateIdleSessions,
+  modules,
+  onOpenModule,
+  onOpenModuleLibrary,
+  onRelocateFolder,
 }) => {
   const [activeView, setActiveView] = useState<SidebarView>('history');
   const [folderQuery, setFolderQuery] = useState('');
@@ -417,6 +458,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const selectedFolderObj = useMemo(
     () => folders.find((f) => f.path.toLowerCase() === selectedFolder?.toLowerCase()) || null,
     [folders, selectedFolder]
+  );
+
+  const selectedMissing = Boolean(selectedFolder && selectedFolderObj?.missing);
+  const relocation = useMemo(
+    () => (selectedMissing && selectedFolder ? findRelocationCandidate({ path: selectedFolder }, folders) : null),
+    [selectedMissing, selectedFolder, folders]
   );
 
   const getAlias = (item: { tool: string; id: string }) => chatAliases[`${item.tool}:${item.id}`] || '';
@@ -906,12 +953,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
             title={
               selectedFolder
-                ? `${selectedFolder}\nClick to switch folder`
+                ? `${selectedFolder}${selectedMissing ? '\nThis folder no longer exists' : ''}\nClick to switch folder`
                 : 'All folders · Click to select a folder'
             }
             aria-expanded={activeView === 'folders'}
           >
-            {selectedFolder ? (
+            {selectedMissing ? (
+              <AlertTriangle size={14} className="sb-picker-warn" style={{ flexShrink: 0 }} />
+            ) : selectedFolder ? (
               <FolderOpen size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
             ) : (
               <Globe size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
@@ -1050,6 +1099,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   );
                 })}
 
+                {onOpenModuleLibrary && (
+                  <>
+                    <div className="sb-menu-sep" />
+                    <div className="dropdown-header sb-menu-header">
+                      <span>Modules</span>
+                    </div>
+                    {(modules || []).map((m) => (
+                      <div key={m.id} className="sb-new-item-row">
+                        <button
+                          className="dropdown-item sb-new-item sb-module-item"
+                          role="menuitem"
+                          title={m.manifest.description || m.manifest.name}
+                          onClick={() => {
+                            setNewMenuOpen(false);
+                            onOpenModule?.(m.id);
+                          }}
+                        >
+                          <span className="sb-new-item-left">
+                            <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={26} />
+                            <span className="sb-new-item-label">{m.manifest.ui?.title || m.manifest.name}</span>
+                          </span>
+                          {m.state === 'crashed' && <span className="sb-new-item-hint">crashed</span>}
+                        </button>
+                        <button
+                          className="mini-action-btn"
+                          title={`Open ${m.manifest.name} in split pane`}
+                          onClick={() => {
+                            setNewMenuOpen(false);
+                            onOpenModule?.(m.id, { inNewPane: true });
+                          }}
+                        >
+                          <Columns2 size={11} />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      className="dropdown-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setNewMenuOpen(false);
+                        onOpenModuleLibrary();
+                      }}
+                    >
+                      <span className="sb-new-item-left">
+                        <Blocks size={12} className="sb-menu-glyph" />
+                        <span>Browse modules…</span>
+                      </span>
+                    </button>
+                  </>
+                )}
+
                 <div className="sb-menu-sep" />
                 <button
                   className="dropdown-item"
@@ -1152,6 +1252,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         </div>
+
+        {selectedMissing && selectedFolder && (
+          <div className="sb-missing-notice" role="alert">
+            <div className="sb-missing-head">
+              <AlertTriangle size={13} />
+              <span>This folder no longer exists.</span>
+            </div>
+            <div className="sb-missing-path" title={selectedFolder}>
+              <bdi>{selectedFolder}</bdi>
+            </div>
+            {relocation && (
+              <button
+                className="btn sm primary sb-missing-switch"
+                title={`Switch to ${relocation.path}${selectedFolderObj?.pinned ? '\n(moves the pin there)' : ''}`}
+                onClick={() => {
+                  if (onRelocateFolder) onRelocateFolder(selectedFolder, relocation);
+                  else onSelectFolder(relocation.path);
+                }}
+              >
+                <span className="sb-missing-switch-label">
+                  Switch to {relocation.name || baseName(relocation.path)}
+                </span>
+                <span className="sb-missing-switch-sub">({parentPath(relocation.path)})</span>
+              </button>
+            )}
+            <div className="sb-missing-actions">
+              {selectedFolderObj?.pinned && (
+                <button className="btn sm" onClick={() => onTogglePin(selectedFolder, true)}>
+                  <PinOff size={12} /> Unpin
+                </button>
+              )}
+              <button className="btn sm" onClick={onAddFolder}>
+                <FolderPlus size={12} /> Pick folder…
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Segmented view switcher: Chats | Active | Trash */}
         <div className="sb-seg" role="tablist" aria-label="Sidebar view">

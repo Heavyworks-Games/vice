@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellRing,
+  Blocks,
   Eye,
   FileDiff,
   Folder,
@@ -21,6 +22,7 @@ import {
 import type {
   ClaudeProfile,
   HistoryItem,
+  InstalledModule,
   ProjectFileEntry,
   PromptSnippet,
   TerminalSession,
@@ -31,6 +33,7 @@ import type {
 import { TERMINAL_THEMES } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
 import { PreviewFileIcon } from './PreviewPane';
+import { ModuleIcon } from './ModulePane';
 
 interface PaletteAction {
   id: string;
@@ -71,6 +74,10 @@ interface CommandPaletteProps {
   onRefreshHistory: () => void;
   onSelectTheme?: (themeId: TerminalThemeId) => void;
   onInjectSnippet?: (snippet: PromptSnippet) => void;
+  /** Enabled modules with a tab UI ("Open module: <name>"). */
+  modules?: InstalledModule[];
+  onOpenModule?: (moduleId: string) => void;
+  onOpenModuleLibrary?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -103,6 +110,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onRefreshHistory,
   onSelectTheme,
   onInjectSnippet,
+  modules = [],
+  onOpenModule,
+  onOpenModuleLibrary,
 }) => {
   const [mode, setMode] = useState<'all' | 'files'>(initialMode);
   const [query, setQuery] = useState('');
@@ -302,6 +312,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     );
 
+    if (onOpenModule) {
+      for (const m of modules) {
+        list.push({
+          id: `module-${m.id}`,
+          group: 'Modules',
+          label: `Open module: ${m.manifest.ui?.title || m.manifest.name}`,
+          sublabel: m.manifest.description || `${m.id} · v${m.manifest.version}`,
+          icon: <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={16} />,
+          run: () => onOpenModule(m.id),
+        });
+      }
+    }
+    if (onOpenModuleLibrary) {
+      list.push({
+        id: 'modules-library',
+        group: 'Modules',
+        label: 'Modules: Open Library',
+        sublabel: 'Browse, install, update and manage modules',
+        icon: <Blocks size={14} color="var(--accent-primary)" />,
+        run: onOpenModuleLibrary,
+      });
+    }
+
     for (const s of sessions) {
       list.push({
         id: `sess-${s.id}`,
@@ -455,6 +488,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onLaunchPreset,
     onSaveCurrentAsPreset,
     onInjectSnippet,
+    modules,
+    onOpenModule,
+    onOpenModuleLibrary,
   ]);
 
   const filtered = useMemo(() => {

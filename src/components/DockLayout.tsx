@@ -26,6 +26,20 @@ interface DockLayoutProps {
    */
   backgroundIds?: string[];
   renderBackground?: (id: string) => React.ReactNode;
+  /**
+   * Tabs whose pane must NEVER move in the DOM (module <webview>s reload when re-parented or
+   * re-ordered). They render in a separate layer, keyed and ordered by this list (keep it stable:
+   * append new ids), positioned over the group they are the active tab of. `placement` is null
+   * while the tab is not on screen (inactive tab / covered by a maximized group).
+   */
+  persistentIds?: string[];
+  renderPersistent?: (id: string, placement: PersistentPlacement | null) => React.ReactNode;
+}
+
+export interface PersistentPlacement {
+  leafId: string;
+  /** Group is maximized */
+  zoomed: boolean;
 }
 
 const STRIP_H = 'var(--group-strip-h)';
@@ -39,6 +53,8 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
   onResizeSplit,
   backgroundIds,
   renderBackground,
+  persistentIds,
+  renderPersistent,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   // Splitter currently being dragged: keeps its highlight on and stops panes (xterm selection,
@@ -188,6 +204,54 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
             ))
           : []),
       ]}
+
+      {/* Persistent panes (module webviews, Library): own stable layer, never reordered */}
+      {renderPersistent && (persistentIds || []).length > 0 && (
+        <div className="dock-persist-layer">
+          {(persistentIds || []).map((id) => {
+            const hit = leaves.find(({ leaf }) => leaf.sessionId === id);
+            const isZoomedLeaf = Boolean(hit && zoomActive && hit.leaf.id === zoomedLeafId);
+            const visible = Boolean(hit) && (!zoomActive || isZoomedLeaf);
+            const rect = !hit || !visible
+              ? null
+              : isZoomedLeaf
+                ? { left: 0, top: 0, width: 100, height: 100 }
+                : { left: hit.left, top: hit.top, width: hit.width, height: hit.height };
+            return (
+              <div
+                key={`persist-${id}`}
+                className={`dock-leaf-slot dock-persist-slot ${rect ? '' : 'is-hidden is-background'} ${
+                  isZoomedLeaf ? 'is-zoomed' : ''
+                }`}
+                inert={!rect}
+                aria-hidden={!rect || undefined}
+                style={
+                  rect
+                    ? renderLeafHeader
+                      ? {
+                          left: `${rect.left}%`,
+                          top: `calc(${rect.top}% + ${STRIP_H})`,
+                          width: `${rect.width}%`,
+                          height: `calc(${rect.height}% - ${STRIP_H})`,
+                        }
+                      : {
+                          left: `${rect.left}%`,
+                          top: `${rect.top}%`,
+                          width: `${rect.width}%`,
+                          height: `${rect.height}%`,
+                        }
+                    : undefined
+                }
+              >
+                {renderPersistent(
+                  id,
+                  hit && visible ? { leafId: hit.leaf.id, zoomed: isZoomedLeaf } : null
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Positioned interactive resize splitters */}
       {!zoomActive &&
