@@ -164,6 +164,7 @@ const api: TermDeskAPI = {
     create: () => ipcRenderer.invoke('modules:create'),
     uninstall: (id) => ipcRenderer.invoke('modules:uninstall', id),
     setEnabled: (id, enabled) => ipcRenderer.invoke('modules:setEnabled', id, Boolean(enabled)),
+    setTitlebarHidden: (id, hidden) => ipcRenderer.invoke('modules:setTitlebarHidden', id, Boolean(hidden)),
     checkUpdates: () => ipcRenderer.invoke('modules:checkUpdates'),
     update: (id) => ipcRenderer.invoke('modules:update', id),
     reload: (id) => ipcRenderer.invoke('modules:reload', id),

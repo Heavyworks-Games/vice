@@ -53,6 +53,7 @@ and loads it as a local module.
     "multiInstance": false
   },
   "permissions": ["notifications", "network", "filesystem"],
+  "titlebar": { "icon": "titlebar.svg", "title": "Open Steam Pipe" },
   "engines": { "vice": ">=0.1.0" }
 }
 ```
@@ -69,6 +70,7 @@ and loads it as a local module.
 | `ui.title` | no | Tab title (defaults to `name`). |
 | `ui.multiInstance` | no | Allow several tabs of the module (default: focus the existing tab). |
 | `permissions` | no | `terminal`, `notifications`, `network`, `filesystem`, `shell` (see below). |
+| `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can hide it (right-click the button, or Module Library → the module → "Show in title bar"). |
 
 All paths are relative and must stay inside the module folder (no absolute, `..`, drive or UNC
 paths). Invalid manifests are rejected with a list of problems.

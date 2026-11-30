@@ -246,9 +246,10 @@ export class ModuleManager {
     }
   }
 
-  private iconUrlFor(dir: string, manifest?: ViceModuleManifest): string | undefined {
-    if (!manifest?.icon) return undefined;
-    const file = resolveInsideModule(dir, manifest.icon);
+  private iconUrlFor(dir: string, manifest?: ViceModuleManifest, rel?: string): string | undefined {
+    const iconRel = rel || manifest?.icon;
+    if (!iconRel) return undefined;
+    const file = resolveInsideModule(dir, iconRel);
     if (!file) return undefined;
     try {
       const st = fs.statSync(file);
@@ -286,6 +287,13 @@ export class ModuleManager {
       out.updateAvailable = upd.updateAvailable;
       out.latestCommit = upd.latestCommit;
       if (upd.latestVersion) out.latestVersion = upd.latestVersion;
+    }
+    if (manifest?.titlebar && manifest.ui) {
+      out.titlebar = {
+        iconUrl: this.iconUrlFor(dir, manifest, manifest.titlebar.icon) || out.iconUrl,
+        title: manifest.titlebar.title || manifest.ui.title || manifest.name,
+        hidden: entry.titlebarHidden === true,
+      };
     }
     return out;
   }
@@ -975,6 +983,9 @@ export class ModuleManager {
     h('modules:create', () => this.create());
     h('modules:uninstall', (id: unknown) => this.uninstall(String(id)));
     h('modules:setEnabled', (id: unknown, enabled: unknown) => this.setEnabled(String(id), Boolean(enabled)));
+    h('modules:setTitlebarHidden', (id: unknown, hidden: unknown) =>
+      this.setTitlebarHidden(String(id), Boolean(hidden))
+    );
     h('modules:checkUpdates', () => this.checkUpdates());
     h('modules:update', (id: unknown) => this.update(String(id)));
     h('modules:reload', (id: unknown) => this.reload(String(id)));
@@ -1239,6 +1250,13 @@ export class ModuleManager {
         throw err;
       }
     }
+  }
+
+  setTitlebarHidden(id: string, hidden: boolean): InstalledModule {
+    if (!this.store.get(id)) throw new Error(`Module "${id}" is not installed.`);
+    this.store.patch(id, { titlebarHidden: hidden ? true : undefined });
+    this.emitChanged();
+    return this.get(id);
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<InstalledModule> {

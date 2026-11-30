@@ -500,6 +500,9 @@ export interface ViceModuleManifest {
     multiInstance?: boolean;
   };
   permissions?: ViceModulePermission[];
+  /** Opt-in button in Vice's title bar (left of Vice's own icons) that opens the module's tab.
+   *  Needs a "ui". icon defaults to the module icon; title is the tooltip. */
+  titlebar?: { icon?: string; title?: string };
 }
 
 export type ViceModuleRuntimeState = 'stopped' | 'starting' | 'running' | 'crashed';
@@ -523,6 +526,8 @@ export interface InstalledModule {
   /** Set by checkUpdates(): remote has a newer commit. */
   updateAvailable?: boolean;
   latestCommit?: string;
+  /** Present when the manifest asks for a title-bar button (and the module has a UI). */
+  titlebar?: { iconUrl?: string; title: string; hidden: boolean };
   /** Set by checkUpdates() for GitHub modules with an update: manifest version at latestCommit. */
   latestVersion?: string;
 }
@@ -599,6 +604,8 @@ export interface ModulesAPI {
   create: () => Promise<InstalledModule | null>;
   uninstall: (id: string) => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<InstalledModule>;
+  /** Show / hide the module's title-bar button (user preference). */
+  setTitlebarHidden: (id: string, hidden: boolean) => Promise<InstalledModule>;
   checkUpdates: () => Promise<InstalledModule[]>;
   update: (id: string) => Promise<InstalledModule>;
   /** Restart the backend and reload open module tabs. */

@@ -930,6 +930,24 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               <dd>{m.installedAt ? new Date(m.installedAt).toLocaleString() : '—'}</dd>
             </dl>
           </div>
+          {m.titlebar && (
+            <div className="modlib-detail-section">
+              <div className="modlib-detail-label">Title bar</div>
+              <div className="modlib-titlebar-row">
+                {m.titlebar.iconUrl && <img src={m.titlebar.iconUrl} alt="" className="modlib-titlebar-icon" />}
+                <span>Show in title bar</span>
+                <Switch
+                  checked={!m.titlebar.hidden}
+                  label="Show in title bar"
+                  onChange={(next) =>
+                    runRow(m.id, next ? 'show the title-bar button' : 'hide the title-bar button', () =>
+                      api!.setTitlebarHidden(m.id, !next)
+                    )
+                  }
+                />
+              </div>
+            </div>
+          )}
           <div className="modlib-detail-section">
             <div className="modlib-detail-label">Permissions</div>
             <PermissionList permissions={man.permissions} />

@@ -40,6 +40,12 @@ declare namespace ViceModule {
       multiInstance?: boolean;
     };
     permissions?: Permission[];
+    /**
+     * Optional button in Vice's title bar (left of Vice's own icons) that opens/focuses the
+     * module's tab. Needs "ui". `icon` (relative png/svg/ico, ~16-20px) defaults to `icon`;
+     * `title` is the tooltip. Users can hide it (right-click, or Module Library).
+     */
+    titlebar?: { icon?: string; title?: string };
   }
 
   interface Theme {

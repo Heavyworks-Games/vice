@@ -3868,6 +3868,48 @@ export default function App() {
         </div>
 
         <div className="titlebar-right">
+          {/* Module title-bar buttons (opt-in via vice-module.json "titlebar"), then a divider */}
+          {!isRemoteBrowser &&
+            (() => {
+              const tbMods = installedModules.filter((m) => m.enabled && m.titlebar && !m.titlebar.hidden);
+              if (tbMods.length === 0) return null;
+              return (
+                <>
+                  {tbMods.map((m) => (
+                    <button
+                      key={`tb-mod-${m.id}`}
+                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
+                      title={`${m.titlebar!.title}\nRight-click to hide from the title bar`}
+                      aria-label={m.titlebar!.title}
+                      onClick={() => openModuleTab(m.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        window.termdesk.modules
+                          ?.setTitlebarHidden(m.id, true)
+                          .then(() =>
+                            pushToast(
+                              `${m.manifest.name} hidden from the title bar`,
+                              'Show it again from Modules → the module → “Show in title bar”.',
+                              5000
+                            )
+                          )
+                          .catch(() => {});
+                      }}
+                    >
+                      {m.titlebar!.iconUrl ? (
+                        <img src={m.titlebar!.iconUrl} alt="" className="titlebar-module-icon" draggable={false} />
+                      ) : (
+                        <Blocks size={14} />
+                      )}
+                      {(m.state === 'running' || m.state === 'crashed') && (
+                        <span className={`titlebar-module-dot ${m.state}`} />
+                      )}
+                    </button>
+                  ))}
+                  <span className="titlebar-divider" aria-hidden="true" />
+                </>
+              );
+            })()}
           {/* Quiet Remote Access Control */}
           {!isRemoteBrowser && (
             <button

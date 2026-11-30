@@ -18,6 +18,8 @@ export interface ModuleStateEntry {
   updatedAt?: number;
   /** Permissions the user accepted at install / last update. */
   grantedPermissions?: ViceModulePermission[];
+  /** User hid the module's title-bar button. */
+  titlebarHidden?: boolean;
 }
 
 interface StateFile {
@@ -53,6 +55,7 @@ export class ModuleStateStore {
           grantedPermissions: Array.isArray(e.grantedPermissions)
             ? (e.grantedPermissions.filter((p) => typeof p === 'string') as ViceModulePermission[])
             : undefined,
+          titlebarHidden: e.titlebarHidden === true ? true : undefined,
         };
       }
       this.data = { version: 1, modules };

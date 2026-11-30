@@ -173,6 +173,24 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
     }
   }
 
+  if (m.titlebar !== undefined) {
+    if (!m.titlebar || typeof m.titlebar !== 'object' || Array.isArray(m.titlebar)) {
+      problems.push('"titlebar" must be an object ({ "icon": "titlebar.svg", "title": "Open My Module" }).');
+    } else {
+      const tb = m.titlebar as Record<string, unknown>;
+      const tbOut: NonNullable<ViceModuleManifest['titlebar']> = {};
+      if (tb.icon !== undefined) {
+        const icon = resolveInsideModule(dir, tb.icon);
+        if (!icon) problems.push('"titlebar.icon" must be a relative path inside the module folder.');
+        else if (!/\.(png|svg|ico|jpe?g|webp|gif)$/i.test(icon)) problems.push('"titlebar.icon" must be a png/svg/ico/jpg/webp/gif file.');
+        else tbOut.icon = String(tb.icon).trim();
+      }
+      const title = str(tb.title, 80);
+      if (title) tbOut.title = title;
+      out.titlebar = tbOut;
+    }
+  }
+
   if (problems.length > 0) {
     throw new ManifestError(`Invalid ${MANIFEST_FILE}:\n- ${problems.join('\n- ')}`);
   }

@@ -1357,3 +1357,35 @@
   overflow-wrap: anywhere;
   line-height: 1.45;
 }
+
+/* Module title-bar buttons (left of Vice's own title-bar icons) */
+.titlebar-module-btn {
+  position: relative;
+}
+.titlebar-module-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 4px;
+  pointer-events: none;
+}
+.titlebar-module-dot {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--bg-titlebar);
+  background: var(--accent-shell);
+}
+.titlebar-module-dot.crashed {
+  background: var(--accent-danger);
+}
+.titlebar-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border-default);
+  flex-shrink: 0;
+}
