@@ -3,6 +3,9 @@
   "modules": [
     {
       "repo": "https://github.com/TaskStudios/buhar"
+    },
+    {
+      "repo": "https://github.com/OxygenButBeta/vice-agent-tools"
     }
   ]
 }
