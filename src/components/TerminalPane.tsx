@@ -639,6 +639,10 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  // Activity cards share this corner; let them move above the "Jump to Bottom" button.
+  useEffect(() => {
+    window.dispatchEvent(new Event('vice:jump-bottom-visibility'));
+  }, [scrolledUp]);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [dropZone, setDropZone] = useState<DockDropZone | null>(null);
   const [fileDragOver, setFileDragOver] = useState(false);

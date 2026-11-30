@@ -395,6 +395,30 @@
 .act-pill.is-waiting {
   border-color: color-mix(in srgb, var(--accent-claude) 55%, var(--border-default));
 }
+/* An open question shows on the pill itself, so a minimized card is still noticed */
+.act-pill.has-question {
+  border-color: var(--accent-claude);
+  animation:
+    act-in 140ms ease-out,
+    act-pill-ask 1.6s ease-in-out 140ms infinite;
+}
+.act-pill-question {
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--accent-claude) 22%, transparent);
+  color: var(--accent-claude);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+@keyframes act-pill-ask {
+  0%,
+  100% {
+    box-shadow: var(--shadow-popover), 0 0 0 0 color-mix(in srgb, var(--accent-claude) 45%, transparent);
+  }
+  50% {
+    box-shadow: var(--shadow-popover), 0 0 0 4px color-mix(in srgb, var(--accent-claude) 0%, transparent);
+  }
+}
 .act-pill-title {
   font-weight: 560;
   min-width: 0;
@@ -414,7 +438,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .act-card,
-  .act-pill {
+  .act-pill,
+  .act-pill.has-question {
     animation: none;
   }
   .act-pulse {

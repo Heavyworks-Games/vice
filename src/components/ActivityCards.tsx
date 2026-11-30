@@ -27,6 +27,10 @@ const INSET_BOTTOM = 12;
 const INSET_RIGHT = 18;
 const CARD_W = 340;
 const MAX_EXPANDED = 3;
+/** TerminalPane fires this when its "Jump to Bottom" button appears or disappears. */
+const JUMP_BUTTON_EVENT = 'vice:jump-bottom-visibility';
+/** Height of that button (28px) + its 14px inset - our inset, plus a small gap. */
+const JUMP_BUTTON_CLEARANCE = 42;
 /** Items shown per card (newest last); older ones become "+N earlier". */
 const VISIBLE_ITEMS = 8;
 
@@ -332,14 +336,18 @@ const ActivityPill: React.FC<{ card: ActivityCardView; onExpand: () => void }> =
   <button
     type="button"
     tabIndex={-1}
-    className={`act-pill is-${card.status}`}
+    className={`act-pill is-${card.status}${card.question ? ' has-question' : ''}`}
     onMouseDown={keepFocus}
     onClick={onExpand}
-    title={`${card.title}${card.subtitle ? ` · ${card.subtitle}` : ''} — ${STATUS_TEXT[card.status]}`}
+    title={
+      card.question
+        ? `${card.title} asks: ${card.question.text} — click to answer`
+        : `${card.title}${card.subtitle ? ` · ${card.subtitle}` : ''} — ${STATUS_TEXT[card.status]}`
+    }
   >
     <ModuleIcon id={card.moduleId} iconUrl={card.iconUrl} size={14} className="act-icon" />
     <span className="act-pill-title">{card.title}</span>
-    <StatusPill status={card.status} />
+    {card.question ? <span className="act-pill-question">Question</span> : <StatusPill status={card.status} />}
     {card.items.length > 0 && <span className="act-pill-count">{card.items.length + card.droppedItems}</span>}
     <ChevronUp size={12} className="act-pill-chevron" />
   </button>
@@ -356,13 +364,16 @@ export interface ActivityCardsProps {
 export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKey, onFocusSession }) => {
   const api = useMemo(() => getModulesApi(), []);
   const [cards, setCards] = useState<Map<string, ActivityCardView>>(() => new Map());
-  /** Collapsed cards: 'user' (chevron) or 'auto' (autoCollapseMs after a final status). */
-  const [collapsed, setCollapsed] = useState<Map<string, 'user' | 'auto'>>(() => new Map());
-  /** Expanding a pill gives it priority among the MAX_EXPANDED cards. */
-  const [expandedAt, setExpandedAt] = useState<Map<string, number>>(() => new Map());
+  /**
+   * Cards start minimized (a pill); only cards the user expanded are open, keyed to the time they
+   * were expanded (the most recently expanded win among the MAX_EXPANDED open cards).
+   */
+  const [openAt, setOpenAt] = useState<Map<string, number>>(() => new Map());
   const autoDoneRef = useRef(new Map<string, number>());
   const [now, setNow] = useState(() => Date.now());
   const [anchors, setAnchors] = useState<Map<string, Rect>>(() => new Map());
+  /** Sessions whose pane shows the terminal's "Jump to Bottom" button (the stack moves above it). */
+  const [lifted, setLifted] = useState<Set<string>>(() => new Set());
   const [workspace, setWorkspace] = useState<Rect | undefined>(undefined);
 
   // ---- data: main keeps the cards; list() on mount (renderer reload), then live events ----
@@ -422,30 +433,9 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       }
       return changed ? next : m;
     };
-    setCollapsed(prune);
-    setExpandedAt(prune);
+    setOpenAt(prune);
     for (const k of Array.from(autoDoneRef.current.keys())) if (!cards.has(k)) autoDoneRef.current.delete(k);
   }, [cards]);
-
-  // Auto-collapsed cards come back when they become active again or ask something new.
-  const lastQuestionRef = useRef(new Map<string, string | undefined>());
-  useEffect(() => {
-    const reopen: string[] = [];
-    for (const c of list) {
-      const prevQ = lastQuestionRef.current.get(c.key);
-      const newQuestion = c.question && c.question.id !== prevQ;
-      lastQuestionRef.current.set(c.key, c.question?.id);
-      if (collapsed.get(c.key) === 'auto' && (!TERMINAL_STATUSES.has(c.status) || newQuestion)) reopen.push(c.key);
-    }
-    for (const k of Array.from(lastQuestionRef.current.keys())) if (!cards.has(k)) lastQuestionRef.current.delete(k);
-    if (reopen.length) {
-      setCollapsed((prev) => {
-        const next = new Map(prev);
-        for (const k of reopen) next.delete(k);
-        return next;
-      });
-    }
-  }, [list, cards, collapsed]);
 
   // autoCollapseMs: collapse once per final status (a later manual expand sticks)
   useEffect(() => {
@@ -455,10 +445,10 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       if (autoDoneRef.current.get(c.key) === c.endedAt) continue;
       const fire = () => {
         autoDoneRef.current.set(c.key, c.endedAt!);
-        setCollapsed((prev) => {
-          if (prev.has(c.key)) return prev;
+        setOpenAt((prev) => {
+          if (!prev.has(c.key)) return prev;
           const next = new Map(prev);
-          next.set(c.key, 'auto');
+          next.delete(c.key);
           return next;
         });
       };
@@ -493,12 +483,17 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
     const wsRect = ws ? toRect(ws.getBoundingClientRect()) : undefined;
     setWorkspace((prev) => (sameRect(prev, wsRect) ? prev : wsRect));
     const next = new Map<string, Rect>();
+    const nextLifted = new Set<string>();
     for (const sid of sessionKey ? sessionKey.split('\n') : []) {
       const el = slotFor(sid);
       if (!el) continue;
       const r = toRect(el.getBoundingClientRect());
       if (r.width >= MIN_PANE_W && r.height >= MIN_PANE_H) next.set(sid, r);
+      if (el.querySelector('.jump-bottom-btn')) nextLifted.add(sid);
     }
+    setLifted((prev) =>
+      prev.size === nextLifted.size && Array.from(nextLifted).every((k) => prev.has(k)) ? prev : nextLifted
+    );
     setAnchors((prev) => {
       if (prev.size === next.size && Array.from(next).every(([k, r]) => sameRect(prev.get(k), r))) return prev;
       return next;
@@ -523,6 +518,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
   useEffect(() => {
     if (list.length === 0) return;
     window.addEventListener('resize', scheduleMeasure);
+    window.addEventListener(JUMP_BUTTON_EVENT, scheduleMeasure);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(scheduleMeasure);
@@ -535,6 +531,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
     }
     return () => {
       window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener(JUMP_BUTTON_EVENT, scheduleMeasure);
       ro?.disconnect();
     };
   }, [list.length, sessionKey, scheduleMeasure, layoutKey]);
@@ -569,6 +566,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
     };
     for (const c of list) {
       const r = c.sessionId ? anchors.get(c.sessionId) : undefined;
+      const lift = c.sessionId && lifted.has(c.sessionId) ? JUMP_BUTTON_CLEARANCE : 0;
       if (!r) {
         corner.cards.push(c);
         continue;
@@ -579,7 +577,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
         g = {
           key: gk,
           right: vw - r.right + INSET_RIGHT,
-          bottom: vh - r.bottom + INSET_BOTTOM,
+          bottom: vh - r.bottom + INSET_BOTTOM + lift,
           maxHeight: Math.round(r.height * 0.45),
           width: Math.min(CARD_W, r.width - INSET_RIGHT - 12),
           corner: false,
@@ -609,7 +607,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       }
     }
     return out;
-  }, [list, anchors, workspace]);
+  }, [list, anchors, workspace, lifted]);
 
   // ---- actions ----
   const removeLocal = (key: string) =>
@@ -625,13 +623,12 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
   };
 
   const setCollapse = (key: string, value: boolean) => {
-    setCollapsed((prev) => {
+    setOpenAt((prev) => {
       const next = new Map(prev);
-      if (value) next.set(key, 'user');
-      else next.delete(key);
+      if (value) next.delete(key);
+      else next.set(key, Date.now());
       return next;
     });
-    if (!value) setExpandedAt((prev) => new Map(prev).set(key, Date.now()));
   };
 
   if (placements.length === 0) return null;
@@ -639,17 +636,12 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
   return (
     <>
       {placements.map((g) => {
-        // Newest on top; at most MAX_EXPANDED expanded (recently expanded pills win), the rest are pills.
+        // Newest on top. Cards are pills until the user expands them; at most MAX_EXPANDED open
+        // (the most recently expanded win).
         const newestFirst = [...g.cards].sort((a, b) => b.createdAt - a.createdAt);
         const open = newestFirst
-          .filter((c) => !collapsed.has(c.key))
-          .sort(
-            (a, b) =>
-              // a pill the user just expanded, then active cards (running / waiting), then newest
-              (expandedAt.get(b.key) ?? 0) - (expandedAt.get(a.key) ?? 0) ||
-              Number(!TERMINAL_STATUSES.has(b.status)) - Number(!TERMINAL_STATUSES.has(a.status)) ||
-              b.createdAt - a.createdAt
-          )
+          .filter((c) => openAt.has(c.key))
+          .sort((a, b) => (openAt.get(b.key) ?? 0) - (openAt.get(a.key) ?? 0))
           .slice(0, MAX_EXPANDED);
         const openSet = new Set(open.map((c) => c.key));
         const expanded = newestFirst.filter((c) => openSet.has(c.key));
