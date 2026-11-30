@@ -92,6 +92,44 @@ declare namespace ViceModule {
   }
 
   /** `require('vice')` inside a module backend. */
+  type ActivityStatus = 'running' | 'waiting' | 'done' | 'error' | 'stopped' | 'idle';
+
+  interface ActivityItem {
+    id: string;
+    /** e.g. a tool name */
+    label: string;
+    /** short one-line detail (args summary, result summary, error) */
+    detail?: string;
+    status: 'running' | 'done' | 'error' | 'waiting' | 'stopped';
+    /** set when finished */
+    durationMs?: number;
+    /** epoch ms; Vice shows a live timer while running */
+    startedAt?: number;
+  }
+
+  interface ActivityCard {
+    /** stable id chosen by the module (unique per module) */
+    id: string;
+    /** VICE_SESSION_ID of the terminal session this card belongs to (anchors it to that pane) */
+    sessionId?: string;
+    /** header title, e.g. "SteamPipe Uploader" */
+    title: string;
+    /** small text after the title, e.g. "Claude Code · Food Cart" */
+    subtitle?: string;
+    /** header icon: another module's id (Vice uses its icon) or a data: URL */
+    iconModuleId?: string;
+    iconDataUrl?: string;
+    status: ActivityStatus;
+    /** newest last; Vice shows the last ~8 and a "+N earlier" line */
+    items?: ActivityItem[];
+    /** inline question (answer comes back as 'activity-action' with questionId + answer) */
+    question?: { id: string; text: string; options?: string[]; allowText?: boolean; placeholder?: string };
+    /** buttons in the card footer (max 4) */
+    actions?: Array<{ id: string; label: string; kind?: 'primary' | 'danger' | 'default' }>;
+    /** collapse to a small pill automatically this many ms after status becomes done/error/stopped */
+    autoCollapseMs?: number;
+  }
+
   interface BackendApi {
     readonly moduleId: string;
     /** Module folder (where vice-module.json lives). */
@@ -185,10 +223,29 @@ declare namespace ViceModule {
     };
 
     // ---------------------------------------------------------------- Vice UI
+    // ---------------------------------------------------------------- activity cards
+    /**
+     * Compact, non-modal "activity" cards that Vice renders itself (theme-native, no webview),
+     * anchored to the bottom-right corner of the pane that shows a given terminal session
+     * (`sessionId` = a VICE_SESSION_ID), or to the window corner when the session isn't visible /
+     * unknown. They never take focus or switch tabs. Typical use: show what an AI agent is doing
+     * with a module's tools, ask the user a question inline, offer Stop.
+     */
+    activity: {
+      /** Create or replace a card (same `id` = update in place). Returns the card id. */
+      show(card: ActivityCard): Promise<string>;
+      /** Shallow-merge fields into an existing card (items/actions/question replace as a whole;
+       *  `null` clears an optional field). Ignored when the card no longer exists (e.g. the user
+       *  closed it: you then get 'activity-action' with actionId 'vice:dismiss'). */
+      update(id: string, patch: Partial<Omit<ActivityCard, 'id'>>): Promise<void>;
+      /** Remove a card. */
+      close(id: string): Promise<void>;
+    };
     workspace: {
       /** Open a file in a Vice preview tab (image/video/pdf/markdown/code; `line` highlights). */
       openPreview(path: string, line?: number): Promise<void>;
-      /** Open Vice's git diff/review tab for a repository folder. */
+      /** Open Vice's git diff/review tab for a repository folder (or any folder inside one).
+       *  Rejects with "Not a git repository: <folder>" otherwise. */
       openDiff(folder: string): Promise<void>;
     };
 
@@ -209,6 +266,13 @@ declare namespace ViceModule {
     /** Fired before Vice removes the module (uninstall): undo anything written outside dataDir.
      *  Vice waits up to 5 s for the returned promise. */
     on(event: 'uninstall', cb: () => void | Promise<void>): () => void;
+    /** A button on one of this module's activity cards was clicked, or its question answered
+     *  (the question is then removed from the card). `actionId: 'vice:dismiss'` = the user closed
+     *  the card with its × button (the card is gone). */
+    on(
+      event: 'activity-action',
+      cb: (e: { cardId: string; actionId?: string; questionId?: string; answer?: string }) => void
+    ): () => void;
     /** Fired when the set of installed/enabled modules changes. */
     on(event: 'modules-change', cb: () => void): () => void;
     off(event: string, cb: (...args: any[]) => void): void;

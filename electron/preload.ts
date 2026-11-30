@@ -192,6 +192,13 @@ const api: TermDeskAPI = {
       ipcRenderer.on('modules:workspaceRequest', handler);
       return () => ipcRenderer.removeListener('modules:workspaceRequest', handler);
     },
+    activityList: () => ipcRenderer.invoke('modules:activityList'),
+    onActivity: (cb) => {
+      const handler = (_e: Electron.IpcRendererEvent, ev: Parameters<typeof cb>[0]) => cb(ev);
+      ipcRenderer.on('modules:activity', handler);
+      return () => ipcRenderer.removeListener('modules:activity', handler);
+    },
+    activityAction: (cardKey, payload) => ipcRenderer.invoke('modules:activityAction', cardKey, payload),
   },
 };
 

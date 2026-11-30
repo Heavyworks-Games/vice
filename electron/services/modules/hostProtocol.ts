@@ -94,6 +94,9 @@ export type MainToHost =
   | { t: 'modules'; list: HostModuleInfo[] }
   /** The module is about to be uninstalled: run vice.on('uninstall') handlers, then reply. */
   | { t: 'uninstall'; id: number }
+  /** The user clicked a button on one of this module's activity cards / answered its question.
+   *  `cardId` is the module's own id (not namespaced). */
+  | { t: 'activity-action'; cardId: string; actionId?: string; questionId?: string; answer?: string }
   | { t: 'shutdown' };
 
 /** host -> main */
@@ -131,4 +134,7 @@ export type HostRequestMethod =
   | 'sessions.focus'
   | 'workspace.openPreview'
   | 'workspace.openDiff'
-  | 'agents.claudeConfigDirs';
+  | 'agents.claudeConfigDirs'
+  | 'activity.show'
+  | 'activity.update'
+  | 'activity.close';

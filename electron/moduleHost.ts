@@ -1094,6 +1094,31 @@ function buildViceApi(): any {
       openDiff: (folder: string) =>
         request<void>('workspace.openDiff', { folder: String(folder ?? '') }).then(() => undefined),
     },
+    activity: {
+      show: (card: unknown) => {
+        let plain: unknown;
+        try {
+          if (!card || typeof card !== 'object' || Array.isArray(card)) throw new TypeError('vice.activity.show(card): card must be an object.');
+          plain = plainValue(card);
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+        return request<string>('activity.show', { card: plain });
+      },
+      update: (id: string, patch: unknown) => {
+        let plain: unknown;
+        try {
+          if (patch !== undefined && (!patch || typeof patch !== 'object' || Array.isArray(patch))) {
+            throw new TypeError('vice.activity.update(id, patch): patch must be an object.');
+          }
+          plain = plainValue(patch ?? {});
+        } catch (err) {
+          return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+        return request<void>('activity.update', { id: String(id ?? ''), patch: plain }).then(() => undefined);
+      },
+      close: (id: string) => request<void>('activity.close', { id: String(id ?? '') }).then(() => undefined),
+    },
     sessions: {
       get: (id: string) => request<unknown>('sessions.get', { id: String(id ?? '') }),
       focus: (id: string) => request<void>('sessions.focus', { id: String(id ?? '') }).then(() => undefined),
@@ -1105,7 +1130,7 @@ function buildViceApi(): any {
       },
     },
     on: (
-      event: 'theme' | 'ui-open' | 'ui-close' | 'uninstall' | 'modules-change',
+      event: 'theme' | 'ui-open' | 'ui-close' | 'uninstall' | 'modules-change' | 'activity-action',
       cb: (...args: any[]) => void
     ) => {
       viceEvents.on(event, cb);
@@ -1458,6 +1483,23 @@ parentPort.on('message', (e: { data: MainToHost }) => {
     case 'modules':
       setModulesList(msg.list, true);
       break;
+    case 'activity-action': {
+      const ev: { cardId: string; actionId?: string; questionId?: string; answer?: string } = { cardId: String(msg.cardId || '') };
+      if (typeof msg.actionId === 'string') ev.actionId = msg.actionId;
+      if (typeof msg.questionId === 'string') ev.questionId = msg.questionId;
+      if (typeof msg.answer === 'string') ev.answer = msg.answer;
+      for (const cb of viceEvents.listeners('activity-action') as Array<(e: typeof ev) => unknown>) {
+        try {
+          const r = cb({ ...ev });
+          if (r && typeof (r as Promise<unknown>).catch === 'function') {
+            (r as Promise<unknown>).catch((err) => console.error("[vice] vice.on('activity-action') handler failed:", err));
+          }
+        } catch (err) {
+          console.error("[vice] vice.on('activity-action') listener threw:", err);
+        }
+      }
+      break;
+    }
     case 'uninstall':
       handleUninstall(msg.id).catch(() => post({ t: 'uninstall-done', id: msg.id, handled: false }));
       break;

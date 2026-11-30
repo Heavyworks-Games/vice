@@ -159,6 +159,7 @@ vice.on('uninstall', async () => {});   // clean up outside dataDir (max 5 s)
 vice.on('modules-change', () => {});    // a module was installed / removed / enabled / disabled
 
 // Vice UI
+await vice.activity.show({ id: 'job', sessionId, title: 'Steam Pipe', status: 'running' }); // see "Activity cards"
 await vice.workspace.openPreview('C:\\code\\game\\README.md', 12); // preview tab (line highlighted)
 await vice.workspace.openDiff('C:\\code\\game');                     // git diff / review tab
 
@@ -172,6 +173,8 @@ await vice.agents.claudeConfigDirs();   // ['', 'C:\\Users\\me\\.vice\\claude-pr
   none is configured; webhook errors are only logged (the promise still resolves).
 - `vice.workspace.*` paths must be absolute, local (no network paths), and exist. Vice brings its
   window to the front and opens / focuses the tab.
+  `openDiff(folder)` rejects with `Not a git repository: <folder>` when the folder is not inside a
+  git work tree (any subfolder of a repository works).
 - `vice.agents.claudeConfigDirs()` lists the Claude Code config folders Vice manages: `''` is the
   default account (`~/.claude`, `CLAUDE_CONFIG_DIR` unset), followed by the config folder of every
   extra Claude account profile (existing folders, no duplicates).
@@ -284,6 +287,88 @@ Claude Code launches. Such a program can pass the id to your module, which can t
 const s = await vice.sessions.get(sessionId); // { id, title, tool, cwd, status } | null (no permission needed)
 await vice.sessions.focus(sessionId);         // bring that tab to the front ("jump to the agent")
 ```
+
+### Activity cards
+
+`vice.activity` shows a small, **non-modal card that Vice draws itself** (theme-native, no webview):
+the module's icon and name, a live list of what is happening, an optional inline question and a few
+buttons. It is meant for "an AI agent is using my tools right now" moments.
+
+- **Placement.** With `sessionId` (a `VICE_SESSION_ID`) the card sits in the bottom-right corner of
+  the pane that shows that terminal tab, above the terminal. When that tab is not the visible tab of
+  a pane (or the pane is very small, or `sessionId` is missing / unknown) the card goes to a stack in
+  the window's bottom-right corner, labelled "Claude Code · <tab title>" (clicking the label shows
+  that tab). Several cards stack (newest on top, at most 3 expanded; the others become pills).
+- **Never in the way.** Cards never take keyboard focus (the agent's terminal keeps it — only the
+  answer text box focuses when the user clicks it), never switch tabs and never open anything.
+- **Prefer an activity card over opening your tab.** Opening your tab covers the user's chat and
+  lands in whatever pane was focused last. Show a card while an agent uses your tools; open your tab
+  only when the user asks for it.
+
+```js
+const vice = require('vice');
+const cards = new Map(); // sessionId -> { id, items }
+
+// An agent called one of our tools (sessionId came from the MCP server's VICE_SESSION_ID).
+async function onToolCall(sessionId, tool, argsSummary) {
+  let card = cards.get(sessionId);
+  if (!card) {
+    const s = await vice.sessions.get(sessionId);
+    card = { id: `agent-${sessionId}`, items: [] };
+    cards.set(sessionId, card);
+    await vice.activity.show({
+      id: card.id,
+      sessionId,
+      title: 'Steam Pipe',
+      subtitle: s ? `Claude Code · ${s.title}` : undefined,
+      iconModuleId: vice.moduleId,            // or iconDataUrl: 'data:image/png;base64,...'
+      status: 'running',
+      actions: [{ id: 'stop', label: 'Stop', kind: 'danger' }],
+      autoCollapseMs: 8000,                    // collapse to a pill 8 s after done / error / stopped
+    });
+  }
+  const item = { id: String(Date.now()), label: tool, detail: argsSummary, status: 'running', startedAt: Date.now() };
+  card.items.push(item);
+  await vice.activity.update(card.id, { status: 'running', items: card.items });
+  return { card, item };
+}
+
+async function onToolDone({ card, item }, ok, summary) {
+  Object.assign(item, { status: ok ? 'done' : 'error', detail: summary, durationMs: Date.now() - item.startedAt });
+  await vice.activity.update(card.id, { status: ok ? 'done' : 'error', items: card.items });
+}
+
+// Ask the user inline (answer by button or text box)
+await vice.activity.update(card.id, {
+  status: 'waiting',
+  question: { id: 'branch', text: 'Upload to which branch?', options: ['beta', 'default'], allowText: true, placeholder: 'other branch…' },
+});
+
+vice.on('activity-action', ({ cardId, actionId, questionId, answer }) => {
+  if (questionId === 'branch') startUpload(cardId, answer);   // the question is removed from the card
+  else if (actionId === 'stop') cancelRunningJob(cardId);
+  else if (actionId === 'vice:dismiss') forgetCard(cardId);   // the user closed the card (×)
+});
+
+await vice.activity.close(card.id); // remove it
+```
+
+- `show(card)` creates the card or replaces it (same `id`); `update(id, patch)` shallow-merges
+  (`items`, `actions`, `question` replace as a whole; `null` clears an optional field). `update()` on
+  a card that no longer exists (closed by the user) is ignored — call `show()` to bring it back.
+- Statuses: `running` (pulsing), `waiting` (attention colour, e.g. a question), `done`, `error`,
+  `stopped`, `idle`. Items: `running` (spinner + live timer from `startedAt`), `done`, `error`,
+  `waiting`, `stopped`; `durationMs` is shown when set.
+- Limits: titles / labels / details are length-capped (details show on one line, the full text in a
+  tooltip), Vice keeps the last 50 items and shows the last ~8 ("+N earlier"), at most 4 actions and
+  8 question options, `iconDataUrl` must be a `data:image/...` URL of at most 64 KB, at most 16 cards
+  per module. Updates are coalesced (at most 10 renders per second per card), so updating on every
+  event is fine.
+- Answering a question removes it from the card and sends `{ cardId, questionId, answer }`; a button
+  sends `{ cardId, actionId }`; closing the card with × removes it and sends
+  `{ cardId, actionId: 'vice:dismiss' }` (`vice:dismiss` is reserved).
+- Cards belong to the running backend: they disappear when it stops, crashes, or the module is
+  disabled / uninstalled. They survive a reload of the Vice window.
 
 Types for all of this: [`sdk/vice-module.d.ts`](../sdk/vice-module.d.ts).
 

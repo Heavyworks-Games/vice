@@ -94,6 +94,7 @@ import { TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
 import { DockLayout, type PersistentPlacement } from './components/DockLayout';
+import { ActivityCards } from './components/ActivityCards';
 import {
   getModulesApi,
   ModuleIcon,
@@ -1857,6 +1858,18 @@ export default function App() {
       unsubOpen?.();
     };
   }, [modulesApi, refreshModules]);
+
+  // Activity cards: re-measure their anchor panes whenever the dock layout changes
+  const activityLayoutKey = useMemo(
+    () => ({ dockTree, zoomedLeafId, sidebarWidth }),
+    [dockTree, zoomedLeafId, sidebarWidth]
+  );
+  const focusSessionFromActivity = useCallback(
+    (id: string) => {
+      if (sessionsRef.current.some((s) => s.id === id)) showSessionInDock(id);
+    },
+    [showSessionInDock]
+  );
 
   // vice.workspace.openPreview / openDiff from a module backend (main validated the path)
   useEffect(() => {
@@ -5053,6 +5066,13 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Module activity cards (vice.activity.*): pane corner / window corner, never take focus */}
+      <ActivityCards
+        sessions={sessions}
+        layoutKey={activityLayoutKey}
+        onFocusSession={focusSessionFromActivity}
+      />
 
       {/* In-app Toast Notifications */}
       {toasts.length > 0 && (

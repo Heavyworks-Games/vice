@@ -740,6 +740,59 @@ export type ModuleWorkspaceRequest =
   /** vice.sessions.focus(): bring that terminal session's tab to front. */
   | { kind: 'session'; id: string };
 
+/** vice.activity.*: card / item states (sdk/vice-module.d.ts ActivityStatus). */
+export type ActivityStatus = 'running' | 'waiting' | 'done' | 'error' | 'stopped' | 'idle';
+export type ActivityItemStatus = 'running' | 'done' | 'error' | 'waiting' | 'stopped';
+
+export interface ActivityItemView {
+  id: string;
+  label: string;
+  detail?: string;
+  status: ActivityItemStatus;
+  durationMs?: number;
+  startedAt?: number;
+}
+
+/** An activity card as main validated / sanitized it (what the renderer draws). */
+export interface ActivityCardView {
+  /** `<moduleId>:<id>`: unique across modules. */
+  key: string;
+  moduleId: string;
+  /** The module's own card id. */
+  id: string;
+  sessionId?: string;
+  title: string;
+  subtitle?: string;
+  /** Resolved icon (the iconModuleId module's icon or the module's iconDataUrl), a data:image URL. */
+  iconUrl?: string;
+  status: ActivityStatus;
+  /** Newest last, at most 50. */
+  items: ActivityItemView[];
+  /** Items the module sent beyond the 50 kept. */
+  droppedItems: number;
+  question?: { id: string; text: string; options: string[]; allowText: boolean; placeholder?: string };
+  actions: Array<{ id: string; label: string; kind: 'primary' | 'danger' | 'default' }>;
+  autoCollapseMs?: number;
+  /** Epoch ms: first shown. */
+  createdAt: number;
+  /** Epoch ms: when the status last became done / error / stopped (undefined while active). */
+  endedAt?: number;
+  /** Increases with every change (lets the renderer detect replaced questions etc.). */
+  rev: number;
+}
+
+export type ActivityEvent =
+  | { type: 'upsert'; card: ActivityCardView }
+  | { type: 'remove'; keys: string[] };
+
+/** Renderer -> main: what the user did on a card. `dismiss` = the card's close (×) button. */
+export interface ActivityActionPayload {
+  actionId?: string;
+  questionId?: string;
+  answer?: string;
+  dismiss?: boolean;
+}
+
 export interface ModulesAPI {
   list: () => Promise<InstalledModule[]>;
   registry: (force?: boolean) => Promise<ModuleRegistryResult>;
@@ -779,6 +832,12 @@ export interface ModulesAPI {
   /** Optional (additive): a module backend asked to open a preview / git diff tab (main validated the
    *  path) or to focus a terminal session tab. */
   onWorkspaceRequest?: (cb: (req: ModuleWorkspaceRequest) => void) => () => void;
+  /** Optional (additive): activity cards (vice.activity.*) currently shown, oldest first. */
+  activityList?: () => Promise<ActivityCardView[]>;
+  /** Optional (additive): activity cards were created / changed / removed. */
+  onActivity?: (cb: (ev: ActivityEvent) => void) => () => void;
+  /** Optional (additive): the user clicked a card button / answered its question / closed it. */
+  activityAction?: (cardKey: string, payload: ActivityActionPayload) => Promise<void>;
 }
 
 export interface TermDeskAPI {

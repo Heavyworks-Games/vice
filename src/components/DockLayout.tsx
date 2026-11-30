@@ -170,6 +170,7 @@ export const DockLayout: React.FC<DockLayoutProps> = ({
             } ${renderLeafHeader ? 'has-strip' : ''}`}
             inert={hidden}
             aria-hidden={hidden || undefined}
+            data-session-id={leaf.sessionId || undefined}
             style={
               renderLeafHeader
                 ? {

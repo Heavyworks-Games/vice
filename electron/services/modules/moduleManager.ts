@@ -17,6 +17,7 @@ import {
 import { getTerminalTheme } from '../../../src/shared/themes';
 import { isStrictChildOf, isUncOrDevicePath, pathPolicy } from '../pathPolicy';
 import { sendWebhookNotification } from '../notifier';
+import { getGitStatus, resolveGitExecutable } from '../gitService';
 import { getDefaultClaudeDir, normalizeWinPath } from '../settingsStore';
 import {
   ManifestError,
@@ -37,6 +38,7 @@ import {
   slugToModuleId,
 } from './installer';
 import { ModuleCallError, ModuleRuntime, type RuntimeLaunch } from './runtime';
+import { ActivityStore } from './activity';
 import { ensureModuleSession, forgetModuleSession, modulePartition, moduleIdForSession, MODULE_SCHEME } from './protocol';
 import type { HostInitPayload, HostModuleInfo, HostRequestMethod, HostSessionInfo, ViceThemeInfo } from './hostProtocol';
 import { satisfies } from '../../../src/shared/semver';
@@ -271,8 +273,18 @@ export class ModuleManager {
   private quitting = false;
   private readonly plans = new Map<string, PlanState>();
   private readonly devRegistryFile: string | undefined;
+  /** vice.activity.* cards of all modules (kept here so a renderer reload restores them). */
+  private readonly activity: ActivityStore;
 
   constructor(private readonly deps: ModuleManagerDeps) {
+    this.activity = new ActivityStore({
+      push: (ev) => this.sendToRenderer('modules:activity', ev),
+      moduleIcon: (moduleId) => {
+        const entry = isValidModuleId(moduleId) ? this.store.get(moduleId) : undefined;
+        return entry ? this.iconDataUrlFor(entry, this.tryManifest(entry).manifest) : undefined;
+      },
+      deliver: (moduleId, ev) => this.runtimes.get(moduleId)?.notify({ t: 'activity-action', ...ev }),
+    });
     const userData = app.getPath('userData');
     this.modulesRoot = path.join(userData, 'modules');
     this.dataRoot = path.join(userData, 'module-data');
@@ -339,6 +351,7 @@ export class ModuleManager {
 
   shutdown(): void {
     this.quitting = true;
+    this.activity.dispose();
     for (const id of Array.from(this.shortcuts.keys())) this.releaseShortcuts(id);
     for (const rt of this.runtimes.values()) rt.killNow();
   }
@@ -469,6 +482,7 @@ export class ModuleManager {
       this.changedTimer = null;
       this.sendToRenderer('modules:changed', this.list());
       this.pushModulesToHosts();
+      this.activity.refreshIcons();
     }, 40);
   }
 
@@ -598,6 +612,8 @@ export class ModuleManager {
       onStateChange: () => {
         // A stopped/crashed backend can't handle its shortcuts any more
         if (!rt?.running) this.releaseShortcuts(id);
+        // ...and its activity cards can't react to clicks any more.
+        if (rt && (rt.state === 'stopped' || rt.state === 'crashed')) this.activity.clearModule(id);
         this.emitChanged();
       },
     });
@@ -1007,6 +1023,12 @@ export class ModuleManager {
       }
       case 'workspace.openDiff': {
         const folder = this.resolveWorkspacePath(str(params.folder, 4000), 'folder');
+        // Must be inside a git work tree (subfolders of a repo are fine): no empty diff tabs.
+        const git = await getGitStatus(folder, true);
+        if (!git.isRepo) {
+          if (!resolveGitExecutable()) throw new Error('Git executable not found. Install Git for Windows (https://git-scm.com).');
+          throw new Error(`Not a git repository: ${folder}`);
+        }
         pathPolicy.addRoot(folder);
         this.sendWorkspaceRequest({ kind: 'diff', folder });
         return null;
@@ -1017,6 +1039,14 @@ export class ModuleManager {
         }
         return this.claudeConfigDirs();
       }
+      case 'activity.show':
+        return this.activity.show(id, params.card);
+      case 'activity.update':
+        this.activity.update(id, params.id, params.patch);
+        return null;
+      case 'activity.close':
+        this.activity.close(id, params.id);
+        return null;
       case 'app.quit':
         setTimeout(() => this.runtimes.get(id)?.stop().catch(() => {}), 0);
         return null;
@@ -1379,6 +1409,10 @@ export class ModuleManager {
     h('modules:reload', (id: unknown) => this.reload(String(id)));
     h('modules:getViewInfo', (id: unknown) => this.getViewInfo(String(id)));
     h('modules:openFolder', (id: unknown) => this.openFolder(String(id)));
+    h('modules:activityList', () => this.activity.list());
+    h('modules:activityAction', (cardKey: unknown, payload: unknown) => {
+      this.activity.action(cardKey, payload);
+    });
   }
 
   getRegistry(force: boolean): Promise<ModuleRegistryResult> {
@@ -2194,6 +2228,7 @@ export class ModuleManager {
     this.busy.add(id);
     try {
       await this.runUninstallHook(id, entry);
+      this.activity.clearModule(id);
       await this.runtimes.get(id)?.stop();
       this.runtimes.delete(id);
       this.store.remove(id);
@@ -2305,6 +2340,7 @@ export class ModuleManager {
   private async disableOne(id: string): Promise<void> {
     if (!this.store.get(id)) return;
     this.store.patch(id, { enabled: false });
+    this.activity.clearModule(id);
     await this.runtimes.get(id)?.stop();
     for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
     this.emitChanged();
