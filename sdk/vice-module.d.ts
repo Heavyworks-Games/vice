@@ -92,6 +92,12 @@ declare namespace ViceModule {
     terminal: {
       /** Open a Vice terminal tab running `tool` in `cwd`. Needs the "terminal" permission. */
       open(options: { tool: TerminalTool; cwd: string }): Promise<void>;
+      /**
+       * Open a Vice shell tab and run a program in it (typed into the shell once it is ready, so
+       * the user can interact with it — e.g. a login prompt). `command` is an absolute path or a
+       * bare program name; `cwd` defaults to the program's folder. Needs the "terminal" permission.
+       */
+      run(options: { command: string; args?: string[]; cwd?: string; title?: string }): Promise<void>;
     };
     theme: {
       get(): Theme;

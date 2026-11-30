@@ -346,6 +346,8 @@ type LaunchNewOpts = {
   profileId?: string;
   inNewPane?: boolean;
   targetLeafId?: string;
+  run?: { command: string; args: string[] };
+  title?: string;
 };
 
 type StatusDensity = 'full' | 'compact' | 'tight' | 'min';
@@ -1955,6 +1957,9 @@ export default function App() {
       profileId?: string;
       inNewPane?: boolean;
       targetLeafId?: string;
+      /** Module vice.terminal.run: program typed into the new shell. */
+      run?: { command: string; args: string[] };
+      title?: string;
     }) => {
       // No sidebar folder ("Any"): start where the user is working (focused tab's folder) instead
       // of silently falling back to the home directory.
@@ -1972,6 +1977,8 @@ export default function App() {
             profileId: opts.tool === 'claude' ? opts.profileId || activeProfile.id : undefined,
             extraArgs: opts.extraArgs,
             continueLatest: opts.continueLatest,
+            ...(opts.run ? { run: opts.run } : {}),
+            ...(opts.title ? { title: opts.title } : {}),
           },
           { inNewPane: opts.inNewPane, targetLeafId: opts.targetLeafId }
         );
@@ -2021,8 +2028,11 @@ export default function App() {
         const requests = await window.termdesk.consumeLaunchRequests().catch(() => []);
         for (const req of requests) {
           if (disposed) break;
-          setSelectedFolder(req.folder);
-          await launchNewRef.current({ tool: req.tool, cwd: req.folder }).catch(() => {});
+          // Module terminal.run requests don't change the sidebar folder
+          if (!req.run) setSelectedFolder(req.folder);
+          await launchNewRef
+            .current({ tool: req.tool, cwd: req.folder, run: req.run, title: req.title })
+            .catch(() => {});
         }
       } finally {
         busy = false;

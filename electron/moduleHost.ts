@@ -925,6 +925,13 @@ function buildViceApi(): any {
     terminal: {
       open: (opts: { tool?: string; cwd?: string } = {}) =>
         request<void>('terminal.open', { tool: String(opts?.tool ?? 'shell'), cwd: String(opts?.cwd ?? '') }).then(() => undefined),
+      run: (opts: { command?: string; args?: unknown[]; cwd?: string; title?: string } = {}) =>
+        request<void>('terminal.run', {
+          command: String(opts?.command ?? ''),
+          args: Array.isArray(opts?.args) ? opts.args.map((a) => String(a)) : [],
+          cwd: opts?.cwd ? String(opts.cwd) : '',
+          title: opts?.title ? String(opts.title) : '',
+        }).then(() => undefined),
     },
     theme: {
       get: () => JSON.parse(JSON.stringify(theme)),

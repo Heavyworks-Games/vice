@@ -122,6 +122,9 @@ export interface CreateSessionRequest {
   extraArgs?: string[];
   cols?: number;
   rows?: number;
+  /** Shell sessions only: a program to run in the new shell once it is ready (typed into it,
+   *  so the user can interact with it, e.g. a login prompt). Set by modules via vice.terminal.run. */
+  run?: { command: string; args: string[] };
 }
 
 export interface SavedSessionSnapshot {
@@ -735,7 +738,9 @@ export interface TermDeskAPI {
   ) => () => void;
   onOpenFolder: (cb: (folderPath: string) => void) => () => void;
   /** Explorer "Vice ▸ <tool>" requests queued in main (pull after bootstrap / on notify). */
-  consumeLaunchRequests: () => Promise<Array<{ folder: string; tool: ToolKind }>>;
+  consumeLaunchRequests: () => Promise<
+    Array<{ folder: string; tool: ToolKind; run?: { command: string; args: string[] }; title?: string }>
+  >;
   onLaunchRequest: (cb: () => void) => () => void;
   /** Vice Modules (extensions). */
   modules: ModulesAPI;

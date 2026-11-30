@@ -264,6 +264,20 @@ function psQuoteArg(arg: string): string {
   return `'${arg.replace(/'/g, "''")}'`;
 }
 
+/** Command line that runs `command args...` in the given shell (PowerShell, cmd or POSIX sh). */
+function buildShellRunLine(shellFile: string, command: string, args: string[]): string | null {
+  const parts = [command, ...args];
+  if (parts.some((p) => typeof p !== 'string' || /[\r\n\0]/.test(p))) return null;
+  const shell = path.basename(shellFile).toLowerCase();
+  if (shell.includes('powershell') || shell.includes('pwsh')) {
+    return `& ${parts.map(psQuoteArg).join(' ')}`;
+  }
+  if (shell === 'cmd.exe' || shell === 'cmd') {
+    return parts.map((p) => (p === '' || /[\s"&|<>^%]/.test(p) ? `"${p.replace(/"/g, '""')}"` : p)).join(' ');
+  }
+  return parts.map((p) => `'${p.replace(/'/g, `'\\''`)}'`).join(' ');
+}
+
 function probeViaPowerShell(commandName: string): { found: boolean; path?: string } {
   const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || WINDOWS_POWERSHELL;
   try {
@@ -662,6 +676,28 @@ export class PtyManager extends EventEmitter {
       env,
       useConpty: true,
     });
+
+    // vice.terminal.run: type the program into the shell once it has printed its prompt
+    if (req.tool === 'shell' && req.run && typeof req.run.command === 'string') {
+      const line = buildShellRunLine(spawn.file, req.run.command, Array.isArray(req.run.args) ? req.run.args : []);
+      if (line) {
+        let sent = false;
+        const send = () => {
+          if (sent) return;
+          sent = true;
+          try {
+            proc.write(line + '\r');
+          } catch {
+            /* session already gone */
+          }
+        };
+        const first = proc.onData(() => {
+          first.dispose();
+          setTimeout(send, 250);
+        });
+        setTimeout(send, 3000);
+      }
+    }
 
     const now = Date.now();
     const meta: TerminalSession = {

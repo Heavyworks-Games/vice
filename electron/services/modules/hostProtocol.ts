@@ -81,6 +81,7 @@ export type HostRequestMethod =
   | 'dialog.error'
   | 'clipboard.writeText'
   | 'terminal.open'
+  | 'terminal.run'
   | 'app.quit'
   | 'app.relaunch'
   | 'shortcut.register'

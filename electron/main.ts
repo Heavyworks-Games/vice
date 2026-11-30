@@ -161,11 +161,20 @@ const initialLaunchTool = extractOpenTool(process.argv);
  * "Open <tool> here" requests from the Explorer context menu. Queued in main and pulled by the
  * renderer once it has bootstrapped (first launch) or when notified (running / tray instance).
  */
-type LaunchRequest = { folder: string; tool: Exclude<ExplorerLaunchTool, 'here'> };
+type LaunchRequest = {
+  folder: string;
+  tool: Exclude<ExplorerLaunchTool, 'here'>;
+  run?: { command: string; args: string[] };
+  title?: string;
+};
 const pendingLaunchRequests: LaunchRequest[] = [];
-function queueLaunchRequest(folder: string | null, tool: ExplorerLaunchTool | null): boolean {
+function queueLaunchRequest(
+  folder: string | null,
+  tool: ExplorerLaunchTool | null,
+  extra?: { run?: LaunchRequest['run']; title?: string }
+): boolean {
   if (!folder || !tool || tool === 'here') return false;
-  pendingLaunchRequests.push({ folder, tool });
+  pendingLaunchRequests.push({ folder, tool, ...(extra?.run ? { run: extra.run } : {}), ...(extra?.title ? { title: extra.title } : {}) });
   return true;
 }
 try {
@@ -1243,9 +1252,9 @@ if (!gotSingleInstanceLock) {
   moduleManager = new ModuleManager({
     getMainWindow: () => mainWindow,
     getSettings: () => settingsStore.peek(),
-    openTerminal: (folder, tool) => {
+    openTerminal: (folder, tool, extra) => {
       pathPolicy.addRoot(folder);
-      if (!queueLaunchRequest(folder, tool)) return;
+      if (!queueLaunchRequest(folder, tool, extra)) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();

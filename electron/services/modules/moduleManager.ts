@@ -52,7 +52,11 @@ export interface ModuleManagerDeps {
   getMainWindow: () => BrowserWindow | null;
   getSettings: () => Readonly<AppSettings>;
   /** Open a terminal tab (same path as the Explorer "Vice ▸ tool" launch requests). */
-  openTerminal: (folder: string, tool: ModuleTerminalTool) => void;
+  openTerminal: (
+    folder: string,
+    tool: ModuleTerminalTool,
+    extra?: { run?: { command: string; args: string[] }; title?: string }
+  ) => void;
   /** Absolute dist-electron/moduleHost.js */
   hostScriptPath: string;
   /** Absolute dist-electron/modulePreload.js */
@@ -667,6 +671,45 @@ export class ModuleManager {
         }
         if (!isDir) throw new Error(`Folder not found: ${cwd}`);
         this.deps.openTerminal(cwd, tool);
+        return null;
+      }
+      case 'terminal.run': {
+        if (!this.hasPermission(id, 'terminal')) {
+          throw new Error('vice.terminal.run needs the "terminal" permission in vice-module.json.');
+        }
+        const command = str(params.command, 2000).trim();
+        const isAbs = path.isAbsolute(command);
+        if (!command || /[\r\n\0]/.test(command)) throw new Error('command is required.');
+        if (isAbs) {
+          if (isUncOrDevicePath(command)) throw new Error('command must be a local path.');
+          let isFile = false;
+          try {
+            isFile = fs.statSync(command).isFile();
+          } catch {
+            /* missing */
+          }
+          if (!isFile) throw new Error(`Program not found: ${command}`);
+        } else if (!/^[\w.-]+$/.test(command)) {
+          throw new Error('command must be an absolute path or a bare program name (e.g. "git").');
+        }
+        const rawArgs = Array.isArray(params.args) ? params.args : [];
+        if (rawArgs.length > 64) throw new Error('Too many arguments.');
+        const args = rawArgs.map((a) => String(a ?? ''));
+        if (args.some((a) => a.length > 2000 || /[\r\n\0]/.test(a))) {
+          throw new Error('Arguments must be single-line strings.');
+        }
+        const cwdRaw = str(params.cwd, 2000);
+        let cwd = cwdRaw && path.isAbsolute(cwdRaw) && !isUncOrDevicePath(cwdRaw) ? path.resolve(cwdRaw) : '';
+        if (!cwd) cwd = isAbs ? path.dirname(command) : app.getPath('home');
+        let isDir = false;
+        try {
+          isDir = fs.statSync(cwd).isDirectory();
+        } catch {
+          /* missing */
+        }
+        if (!isDir) throw new Error(`Folder not found: ${cwd}`);
+        const title = str(params.title, 80).trim() || `${this.moduleName(id)}: ${path.basename(command)}`;
+        this.deps.openTerminal(cwd, 'shell', { run: { command, args }, title });
         return null;
       }
       case 'shortcut.register': {
