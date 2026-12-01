@@ -381,6 +381,11 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
     if (view === 'browse' && !registry && !registryLoading && !registryError) void loadRegistry(false);
   }, [view, registry, registryLoading, registryError, loadRegistry]);
 
+  /** The visible Refresh: installed modules, the community list and updates, in one go. */
+  const refreshAll = useCallback(async () => {
+    await Promise.all([onRefresh(), loadRegistry(true), checkUpdates()]);
+  }, [onRefresh, loadRegistry, checkUpdates]);
+
   // Updates: once per Library session for git modules (feeds the Updates count)
   const autoCheckedRef = useRef(false);
   useEffect(() => {
@@ -786,14 +791,14 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
         </button>
         <button
           type="button"
-          className={`mini-action-btn ${armed ? 'danger confirm-armed' : ''}`}
+          className={`mini-action-btn modlib-uninstall ${armed ? 'danger confirm-armed' : ''}`}
           title={armed ? 'Click again to uninstall' : m.source === 'local' ? 'Remove from Vice (your folder is kept)' : 'Uninstall (asks for confirmation)'}
           aria-label={armed ? 'Confirm uninstall' : 'Uninstall'}
           disabled={Boolean(rowBusy) && rowBusy !== 'uninstall'}
           onClick={() => uninstall(m)}
         >
           {rowBusy === 'uninstall' ? <Loader2 size={11} className="spin" /> : <Trash2 size={11} />}
-          {armed && <span>Sure?</span>}
+          {armed ? <span>Sure?</span> : inDetail && <span>{m.source === 'local' ? 'Remove from Vice' : 'Uninstall'}</span>}
         </button>
       </div>
     );
@@ -1479,10 +1484,7 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
             title="Refresh module list"
             aria-label="Refresh module list"
             disabled={!api}
-            onClick={() => {
-              void onRefresh();
-              if (view === 'browse') void loadRegistry(true);
-            }}
+            onClick={() => void refreshAll()}
           >
             <RefreshCw size={13} />
           </button>
@@ -1655,6 +1657,16 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            className="btn sm modlib-refresh"
+            title="Reload installed modules, the module list and check for updates"
+            disabled={!api || checkingUpdates || registryLoading}
+            onClick={() => void refreshAll()}
+          >
+            <RefreshCw size={12} className={checkingUpdates || registryLoading ? 'spin' : ''} />
+            {checkingUpdates || registryLoading ? 'Checking…' : 'Refresh'}
+          </button>
         </div>
       </header>
 

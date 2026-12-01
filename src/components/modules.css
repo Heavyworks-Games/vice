@@ -1897,3 +1897,23 @@
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* Uninstall is always visible (it used to fade with the other row icons) and labeled in the detail panel */
+.modlib-actions .mini-action-btn.modlib-uninstall {
+  opacity: 1;
+}
+.modlib-actions .mini-action-btn.modlib-uninstall:hover {
+  color: var(--accent-danger);
+  background: color-mix(in srgb, var(--accent-danger) 12%, transparent);
+}
+.modlib-actions.in-detail .modlib-uninstall {
+  gap: 5px;
+  padding: 0 8px;
+  color: var(--accent-danger);
+  border: 1px solid color-mix(in srgb, var(--accent-danger) 35%, transparent);
+}
+/* the Library's own Refresh (installed, list and updates) */
+.modlib-refresh {
+  flex-shrink: 0;
+  gap: 5px;
+}
