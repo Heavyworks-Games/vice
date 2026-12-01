@@ -17,7 +17,7 @@ import type { ModuleRegistryResult, RegistryEntry, RegistryModule } from '../../
  * (no API rate limit) and validated with the same validator used for installs (lexical mode).
  */
 
-export const REGISTRY_URL = 'https://raw.githubusercontent.com/OxygenButBeta/vice/main/modules/registry.json';
+export const REGISTRY_URL = 'https://raw.githubusercontent.com/Heavyworks-Games/vice/main/modules/registry.json';
 /** Community discovery: public, non-fork repos tagged with the `vice-module` topic. */
 export const COMMUNITY_SEARCH_URL =
   'https://api.github.com/search/repositories?q=topic:vice-module+fork:false&sort=updated&per_page=50';
@@ -57,13 +57,26 @@ export function parseGithubRepo(url: string): { owner: string; name: string } | 
   return { owner: m[1], name: m[2] };
 }
 
+/**
+ * Repos that moved from the OxygenButBeta account to the Heavyworks-Games organization. GitHub
+ * redirects the old URLs, so modules installed from them keep updating; mapping them here keeps
+ * those installs matched to their (new) registry entries and their Trusted badge.
+ */
+const MOVED_REPOS: Record<string, string> = {
+  'https://github.com/oxygenbutbeta/vice': 'https://github.com/heavyworks-games/vice',
+  'https://github.com/oxygenbutbeta/vice-agent-tools': 'https://github.com/heavyworks-games/vice-agent-tools',
+  'https://github.com/oxygenbutbeta/vice-unity': 'https://github.com/heavyworks-games/vice-unity',
+  'https://github.com/oxygenbutbeta/vice-board': 'https://github.com/heavyworks-games/vice-board',
+};
+
 /** Canonical form used to match an install request against registry entries. */
 export function normalizeRepoUrl(url: string): string {
-  return String(url || '')
+  const n = String(url || '')
     .trim()
     .replace(/\/+$/, '')
     .replace(/\.git$/i, '')
     .toLowerCase();
+  return MOVED_REPOS[n] || n;
 }
 
 function rawUrl(owner: string, name: string, ref: string | undefined, file: string): string {

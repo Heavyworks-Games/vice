@@ -59,7 +59,7 @@ app.whenReady().then(() => {
     return true;
   });
 
-  ipcMain.handle('hello:openDocs', () => shell.openExternal('https://github.com/OxygenButBeta/vice/blob/main/docs/modules.md'));
+  ipcMain.handle('hello:openDocs', () => shell.openExternal('https://github.com/Heavyworks-Games/vice/blob/main/docs/modules.md'));
 
   // Fire-and-forget: ipcRenderer.send('hello:ping', n) -> event.reply('hello:pong', n + 1)
   ipcMain.on('hello:ping', (event, n) => {

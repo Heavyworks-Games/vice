@@ -14,7 +14,7 @@ interface BuildInfo {
   builtAt?: string;
 }
 
-const DEFAULT_REPO = 'OxygenButBeta/vice';
+const DEFAULT_REPO = 'Heavyworks-Games/vice';
 const DEFAULT_BRANCH = 'main';
 const FULL_SHA_RE = /^[a-f0-9]{40}$/i;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;

@@ -20,7 +20,7 @@ fs.writeFileSync(
     {
       sha,
       shortSha,
-      repo: 'OxygenButBeta/vice',
+      repo: 'Heavyworks-Games/vice',
       branch: 'main',
       builtAt: new Date().toISOString(),
     },

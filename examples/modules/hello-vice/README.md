@@ -19,5 +19,5 @@ A Vice module. It runs inside Vice Terminal as a tab.
 ## Publish
 
 Push the folder to a public GitHub repository and open a pull request adding it to
-[`modules/registry.json`](https://github.com/OxygenButBeta/vice/blob/main/modules/registry.json).
-Full guide: [docs/modules.md](https://github.com/OxygenButBeta/vice/blob/main/docs/modules.md).
+[`modules/registry.json`](https://github.com/Heavyworks-Games/vice/blob/main/modules/registry.json).
+Full guide: [docs/modules.md](https://github.com/Heavyworks-Games/vice/blob/main/docs/modules.md).

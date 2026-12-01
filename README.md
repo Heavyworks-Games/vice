@@ -48,7 +48,7 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
   - **Community** modules are found automatically through the GitHub topic `vice-module`.
 - Examples: [SteamPipe Uploader](https://github.com/TaskStudios/vice-steampipe-uploader) (upload builds
   to Steam), which requires [Steam Core](https://github.com/TaskStudios/vice-steam-core), and
-  [Agent Tools](https://github.com/OxygenButBeta/vice-agent-tools), which gives Claude Code, Codex and
+  [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools), which gives Claude Code, Codex and
   AGY tools from Vice and its modules.
 - See the [module guide](docs/modules.md) to build or publish one.
 
@@ -95,7 +95,7 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
 Requirements: **Node.js 20+** and **Git**.
 
 ```powershell
-irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex
 ```
 
 The installer:

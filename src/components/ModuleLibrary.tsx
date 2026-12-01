@@ -59,7 +59,7 @@ type Selection = { kind: 'installed'; id: string } | { kind: 'registry'; id: str
 
 export { PERMISSION_INFO };
 
-const PUBLISH_DOCS_URL = 'https://github.com/OxygenButBeta/vice/blob/main/docs/modules.md';
+const PUBLISH_DOCS_URL = 'https://github.com/Heavyworks-Games/vice/blob/main/docs/modules.md';
 
 /** Optional field main may add to InstalledModule (newer manifest version on the remote). */
 function latestVersionOf(m: InstalledModule): string | undefined {

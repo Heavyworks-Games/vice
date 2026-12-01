@@ -1,11 +1,11 @@
 # Vice Terminal - Single-Command Windows Installer
 # Local:  .\install.ps1
-# Remote: irm https://raw.githubusercontent.com/OxygenButBeta/vice/main/install.ps1 | iex
+# Remote: irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex
 # Pinned: .\install.ps1 -Sha <40-hex commit>   (used by the in-app updater)
 
 [CmdletBinding()]
 param(
-  [string]$RepoUrl = $(if ($env:VICE_REPO_URL) { $env:VICE_REPO_URL } else { 'https://github.com/OxygenButBeta/vice.git' }),
+  [string]$RepoUrl = $(if ($env:VICE_REPO_URL) { $env:VICE_REPO_URL } else { 'https://github.com/Heavyworks-Games/vice.git' }),
   [string]$Branch = $(if ($env:VICE_BRANCH) { $env:VICE_BRANCH } else { 'main' }),
   # Exact commit to install. When set, the source is fetched and checked out at this commit
   # (detached) instead of the moving branch tip.
