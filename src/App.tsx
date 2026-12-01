@@ -90,7 +90,7 @@ import {
   type DockNode,
 } from './shared/dockTree';
 import { findRelocationCandidate, Sidebar } from './components/Sidebar';
-import { TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
+import { STATUSBAR_PANE_SLOT_ID, TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
 import { DockLayout, type PersistentPlacement } from './components/DockLayout';
@@ -3009,6 +3009,7 @@ export default function App() {
       fontFamily={paneFontFamily}
       themeId={paneThemeId}
       smoothCursor={paneSmoothCursor}
+      infoInStatusBar={settings?.paneInfoInStatusBar !== false}
       snippets={paneSnippets}
       profiles={paneProfiles}
       onFocus={handlePaneFocus}
@@ -4422,6 +4423,9 @@ export default function App() {
               ) : (
                 <span className="status-chip muted">No folder selected</span>
               )}
+
+              {/* The focused terminal portals its account / branch / context chips and Prompts / Find here */}
+              <div id={STATUSBAR_PANE_SLOT_ID} className="status-pane-slot" />
 
               {statusFolderGit?.isRepo && statusFolderGit.branch && (
                 <button

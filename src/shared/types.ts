@@ -364,6 +364,8 @@ export interface AppSettings {
   uiScale?: number;
   /** Windows Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell" (default on). */
   explorerContextMenu?: boolean;
+  /** The focused pane's chips (account, branch, context) and Prompts / Find live in the status bar instead of the tab bar (default true). */
+  paneInfoInStatusBar?: boolean;
 }
 
 export interface HistoryScanResult {

@@ -325,6 +325,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     fontSize: settings.fontSize,
     fontFamily: settings.fontFamily,
     smoothCursor: settings.smoothCursor !== false,
+    paneInfoInStatusBar: settings.paneInfoInStatusBar !== false,
     claudeCommand: settings.claudeCommand,
     agyCommand: settings.agyCommand,
     codexCommand: settings.codexCommand || 'codex',
@@ -349,6 +350,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [fontFamily, setFontFamily] = useState(initial.fontFamily);
   const [theme, setTheme] = useState<TerminalThemeId>(settings.theme || 'obsidian');
   const [smoothCursor, setSmoothCursor] = useState(initial.smoothCursor);
+  const [paneInfoInStatusBar, setPaneInfoInStatusBar] = useState(initial.paneInfoInStatusBar);
 
   const [claudeCommand, setClaudeCommand] = useState(initial.claudeCommand);
   const [agyCommand, setAgyCommand] = useState(initial.agyCommand);
@@ -388,6 +390,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     fontSize,
     fontFamily,
     smoothCursor,
+    paneInfoInStatusBar,
     claudeCommand,
     agyCommand,
     codexCommand,
@@ -444,6 +447,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         fontFamily,
         theme,
         smoothCursor,
+        paneInfoInStatusBar,
         claudeCommand: claudeCommand.trim() || 'claude',
         agyCommand: agyCommand.trim() || 'agy',
         codexCommand: codexCommand.trim() || 'codex',
@@ -892,6 +896,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             smoothCursor,
             setSmoothCursor
           ),
+        },
+        {
+          id: 'pane-info-statusbar',
+          label: 'Pane details in the status bar',
+          help: "The focused tab's account, git branch, context meter, Prompts and Find sit in the bottom status bar, so the tab bar keeps its room for tabs. Off: they sit next to the tabs.",
+          keywords: 'tab bar tabs status bar context meter prompts branch chips space crowded',
+          control: toggle('pane-info-statusbar', 'Pane details in the status bar', paneInfoInStatusBar, setPaneInfoInStatusBar),
         },
       ],
     },

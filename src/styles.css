@@ -4822,3 +4822,50 @@ select:focus-visible {
     transition-duration: 1ms !important;
   }
 }
+
+/* Pane details in the status bar (paneInfoInStatusBar): the focused pane's chips + Prompts / Find */
+.status-pane-slot {
+  display: contents;
+}
+.status-bar .pane-tabbar-cluster.in-statusbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+  margin-left: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+}
+.status-bar .pane-tabbar-cluster.in-statusbar .pane-tabbar-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.status-bar .pane-tabbar-cluster.in-statusbar .pane-chip {
+  height: 18px;
+  font-size: 11px;
+}
+.status-bar .pane-tabbar-cluster.in-statusbar .icon-btn.sm {
+  height: 20px;
+}
+.status-bar .pane-tabbar-cluster.in-statusbar .pane-tabbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+/* the pane's own branch chip replaces the folder's while a terminal is focused */
+.status-bar-left:has(.pane-tabbar-cluster.in-statusbar .git-pill) .sb-branch {
+  display: none;
+}
+/* the tab bar keeps only the ⋯ menu */
+.pane-tabbar-cluster.compact .pane-tabbar-actions {
+  gap: 0;
+}
+/* Prompts opened from the status bar: show the list above it, at the bottom of the pane */
+.snippet-popover.from-statusbar {
+  position: fixed;
+  top: auto;
+  right: auto;
+}

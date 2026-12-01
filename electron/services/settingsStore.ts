@@ -86,6 +86,7 @@ const RENDERER_SETTABLE_KEYS = new Set<keyof AppSettings>([
   'idleReapMinutes',
   'uiScale',
   'explorerContextMenu',
+  'paneInfoInStatusBar',
 ]);
 
 /** 0 = auto (picked from the display), otherwise a zoom factor clamped to 0.8-1.6. */
@@ -107,6 +108,7 @@ const BOOLEAN_KEYS = new Set<keyof AppSettings>([
   'webhookOnDone',
   'autoReapIdleSessions',
   'explorerContextMenu',
+  'paneInfoInStatusBar',
 ]);
 
 const ARRAY_KEYS = new Set<keyof AppSettings>([
@@ -320,6 +322,7 @@ function createDefaultSettings(): AppSettings {
     idleReapMinutes: 5,
     uiScale: 0,
     explorerContextMenu: true,
+    paneInfoInStatusBar: true,
   };
 }
 
@@ -545,6 +548,7 @@ export class SettingsStore {
       idleReapMinutes: clampIdleReapMinutes(parsed.idleReapMinutes ?? 5),
       uiScale: normalizeUiScale(parsed.uiScale),
       explorerContextMenu: parsed.explorerContextMenu !== false,
+      paneInfoInStatusBar: parsed.paneInfoInStatusBar !== false,
       remoteAccess: {
         ...createDefaultRemoteSettings(),
         // keeps deviceSessions / lanBindAddress and any other remote fields as stored

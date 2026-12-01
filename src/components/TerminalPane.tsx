@@ -60,6 +60,8 @@ import './pane-chrome.css';
 export type PaneHeaderMode = 'full' | 'tabbar';
 
 export const TABBAR_ACTIONS_ID = 'vice-tabbar-actions';
+/** Slot in the bottom status bar for the focused pane's details (paneInfoInStatusBar). */
+export const STATUSBAR_PANE_SLOT_ID = 'vice-statusbar-pane';
 
 /**
  * Resolves the tab bar action slot (default #vice-tabbar-actions; each pane group renders its own
@@ -378,10 +380,11 @@ export const PaneTabbarCluster: React.FC<{
   slot: HTMLElement;
   info?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ slot, info, children }) =>
+  className?: string;
+}> = ({ slot, info, children, className = '' }) =>
   createPortal(
     <div
-      className="pane-tabbar-cluster"
+      className={`pane-tabbar-cluster ${className}`}
       onMouseDown={(e) => e.stopPropagation()}
       onDragStart={(e) => e.stopPropagation()}
     >
@@ -402,6 +405,8 @@ interface TerminalPaneProps {
   fontFamily: string;
   themeId: TerminalThemeId;
   smoothCursor: boolean;
+  /** The pane's chips and Prompts / Find go to the status bar while it is the focused pane. */
+  infoInStatusBar?: boolean;
   snippets: PromptSnippet[];
   profiles?: ClaudeProfile[];
   /**
@@ -585,6 +590,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   fontFamily,
   themeId,
   smoothCursor,
+  infoInStatusBar = true,
   snippets,
   profiles = [],
   onFocus,
@@ -636,6 +642,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [snippetsOpen, setSnippetsOpen] = useState(false);
+  /** Where the Prompts list opens when its button is in the status bar (fixed, above the button). */
+  const [promptsAnchor, setPromptsAnchor] = useState<{ left: number; bottom: number } | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
@@ -1358,6 +1366,10 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   // If the slot is missing the pane falls back to its normal header.
   const tabbarSlot = useTabbarActionsSlot(headerMode === 'tabbar' && !hidden, tabbarSlotId);
   const headless = headerMode === 'tabbar' && (hidden || tabbarSlot !== null);
+  // Status bar placement: only the focused, visible pane shows its details there; the tab bar then
+  // keeps just the ⋯ menu (Find and Prompts are in it too).
+  const statusSlot = useTabbarActionsSlot(!!infoInStatusBar && headless && !hidden && focused, STATUSBAR_PANE_SLOT_ID);
+  const detailsInStatus = !!infoInStatusBar && headless;
 
   const isLive = session.status === 'running' || session.status === 'waiting';
   const closeTitle = isLive
@@ -1549,7 +1561,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       : item
   );
 
-  const renderActions = (inTabbar: boolean) => (
+  const renderFindPrompts = () => (
     <>
       <button
         type="button"
@@ -1572,6 +1584,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         onClick={(e) => {
           e.stopPropagation();
           setHandoffOpen(false);
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          setPromptsAnchor((e.currentTarget as HTMLElement).closest('.status-bar') ? { left: Math.max(8, Math.min(r.left, window.innerWidth - 290)), bottom: window.innerHeight - r.top + 6 } : null);
           setSnippetsOpen((v) => !v);
         }}
       >
@@ -1581,6 +1595,12 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
           <span className="pane-prompts-count">{compatibleSnippets.length}</span>
         )}
       </button>
+    </>
+  );
+
+  const renderActions = (inTabbar: boolean) => (
+    <>
+      {!(inTabbar && detailsInStatus) && renderFindPrompts()}
 
       <PaneMenuButton
         items={menuItems}
@@ -1666,11 +1686,18 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         </div>
       )}
 
+      {statusSlot && (
+        <PaneTabbarCluster slot={statusSlot} className="in-statusbar" info={profileTag || metaChips ? <>{profileTag}{metaChips}</> : null}>
+          {renderFindPrompts()}
+        </PaneTabbarCluster>
+      )}
+
       {tabbarSlot && (
         <PaneTabbarCluster
           slot={tabbarSlot}
+          className={detailsInStatus ? 'compact' : ''}
           info={
-            profileTag || metaChips ? (
+            !detailsInStatus && (profileTag || metaChips) ? (
               <>
                 {profileTag}
                 {metaChips}
@@ -1778,45 +1805,51 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         </div>
       )}
 
-      {snippetsOpen && (
-        <div
-          ref={snippetPopoverRef}
-          className="snippet-popover"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <div className="dropdown-header">Quick Prompt / Command Snippets</div>
-          {compatibleSnippets.length === 0 ? (
-            <div style={{ padding: '10px', color: 'var(--text-muted)', fontSize: 12.5 }}>
-              No snippets saved. You can add snippets in Settings.
-            </div>
-          ) : (
-            compatibleSnippets.map((snip) => (
-              <button
-                key={snip.id}
-                className="dropdown-item"
-                onClick={() => handleInjectSnippet(snip)}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600 }}>{snip.title}</div>
-                  <div
-                    style={{
-                      fontSize: 11.5,
-                      color: 'var(--text-muted)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      maxWidth: 230,
-                    }}
-                  >
-                    {snip.content}
-                  </div>
+      {snippetsOpen &&
+        (() => {
+          // opened from the status bar: rendered at the page root, right above the button
+          const popover = (
+            <div
+              ref={snippetPopoverRef}
+              className={`snippet-popover ${statusSlot && promptsAnchor ? 'from-statusbar' : ''}`}
+              style={statusSlot && promptsAnchor ? { left: promptsAnchor.left, bottom: promptsAnchor.bottom } : undefined}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="dropdown-header">Quick Prompt / Command Snippets</div>
+              {compatibleSnippets.length === 0 ? (
+                <div style={{ padding: '10px', color: 'var(--text-muted)', fontSize: 12.5 }}>
+                  No snippets saved. You can add snippets in Settings.
                 </div>
-                <TerminalIcon size={13} color="var(--text-muted)" />
-              </button>
-            ))
-          )}
-        </div>
-      )}
+              ) : (
+                compatibleSnippets.map((snip) => (
+                  <button
+                    key={snip.id}
+                    className="dropdown-item"
+                    onClick={() => handleInjectSnippet(snip)}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600 }}>{snip.title}</div>
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          color: 'var(--text-muted)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          maxWidth: 230,
+                        }}
+                      >
+                        {snip.content}
+                      </div>
+                    </div>
+                    <TerminalIcon size={13} color="var(--text-muted)" />
+                  </button>
+                ))
+              )}
+            </div>
+          );
+          return statusSlot && promptsAnchor ? createPortal(popover, document.body) : popover;
+        })()}
 
       <div className="pane-xterm-frame">
         <div className="pane-xterm-host" ref={hostRef}>
