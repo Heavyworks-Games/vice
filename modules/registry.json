@@ -12,6 +12,9 @@
     },
     {
       "repo": "https://github.com/OxygenButBeta/vice-unity"
+    },
+    {
+      "repo": "https://github.com/OxygenButBeta/vice-board"
     }
   ]
 }
