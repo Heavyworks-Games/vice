@@ -1,4 +1,4 @@
-# Vice Terminal
+# Vice
 
 **A Windows desktop terminal for AI coding agents.** Run Claude Code (`claude`), OpenAI Codex
 (`codex`), Antigravity (`agy`) and PowerShell side by side, with per-pane tabs, your full chat
@@ -134,6 +134,17 @@ one. See [docs/modules.md](docs/modules.md) and [`sdk/vice-module.d.ts`](sdk/vic
 - The UI runs sandboxed with a strict Content Security Policy.
 - Modules run with your Windows user's permissions. Install only modules from people you trust;
   community modules are marked "not reviewed".
+
+## License
+
+Vice is **source-available, not open source**. Copyright (c) 2026 HeavyWorks Games. You may read
+the code and build, install and use Vice for yourself or inside your organization, but you may not
+redistribute it, publish forks or copies, sell it, or reuse its code in other products. See
+[LICENSE](LICENSE) for the full terms.
+
+The module SDK ([`sdk/`](sdk)), the example modules ([`examples/modules/`](examples/modules)) and
+the module guide ([docs/modules.md](docs/modules.md)) are MIT-licensed, so anyone can build, share
+and sell Vice modules under any license they like.
 
 ## Uninstall
 

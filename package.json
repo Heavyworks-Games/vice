@@ -2,7 +2,8 @@
   "name": "vice",
   "version": "0.1.0",
   "description": "Windows desktop terminal for Claude Code, Codex and Antigravity: per-pane tabs, chat history, git review, phone remote access and installable modules.",
-  "author": "Vice Terminal",
+  "author": "HeavyWorks Games",
+  "license": "SEE LICENSE IN LICENSE",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",

@@ -1,6 +1,9 @@
 # Vice Modules
 
-Vice modules are small apps that run **inside Vice Terminal as a tab**. A module is a folder (usually
+> This guide, the SDK in `sdk/` and the examples in `examples/modules/` are MIT-licensed (see
+> `sdk/LICENSE`). Your modules are yours: publish them under any license you like.
+
+Vice modules are small apps that run **inside Vice as a tab**. A module is a folder (usually
 a GitHub repository) with a `vice-module.json` manifest, an optional Node.js **backend** and an
 optional HTML **UI**.
 

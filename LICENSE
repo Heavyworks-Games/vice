@@ -1,0 +1,98 @@
+Vice Source-Available License
+Version 1.0
+
+Copyright (c) 2026 HeavyWorks Games. All rights reserved.
+
+Vice is source-available software, not open-source software. You may read its source code and
+use Vice under the terms below. Everything not expressly granted here is reserved by
+HeavyWorks Games ("Licensor").
+
+1. Definitions
+
+   "Software" means Vice: the source code in this repository and anything built from it,
+   including installers, binaries and updates, except the parts listed in Section 6.
+
+   "You" means the person or organization using the Software.
+
+2. What you may do
+
+   a. Use. You may download, build, install and run the Software for your own personal use or
+      for internal use within your organization, including commercial work you do with it
+      (for example, developing games or software while running Vice).
+
+   b. Read. You may read and study the source code.
+
+   c. Build and update. You may build the Software from this repository, including through the
+      installer and the built-in updater, which download and build the source on your computer.
+
+   d. Private changes. You may modify your own copy for your own use, provided you do not
+      distribute the modified version (Section 3).
+
+   e. Modules. You may write, use, publish and sell modules for Vice (Section 6). Modules are
+      yours; this license does not cover them.
+
+3. What you may not do
+
+   Unless Licensor gives you written permission, you may not:
+
+   a. redistribute the Software or any part of it, in source or binary form, modified or not,
+      including by publishing copies, forks, mirrors or installers outside the official
+      repository;
+   b. sell, rent, lease, sublicense or otherwise commercialize the Software itself;
+   c. offer the Software, or substantially similar functionality built from its source code,
+      as a hosted or managed service to third parties;
+   d. copy source code from the Software into another product, or use it to create a
+      competing product;
+   e. remove, obscure or alter copyright notices, this license, or the Vice name and branding
+      in a copy you distribute (which Section 3a does not allow in the first place) or use;
+   f. use the Vice name or logo to endorse or promote other products.
+
+   Viewing and forking this repository on GitHub, as allowed by GitHub's Terms of Service, does
+   not grant any right to use, modify or distribute the Software beyond this license.
+
+4. Contributions
+
+   If you submit a contribution (for example a pull request, patch or issue containing code),
+   you grant Licensor a perpetual, worldwide, irrevocable, royalty-free license to use, modify,
+   sublicense and distribute your contribution as part of the Software or otherwise, and you
+   confirm that you have the right to grant it.
+
+5. Third-party components
+
+   The Software includes third-party components (for example Electron, React, xterm.js and
+   node-pty) that remain under their own licenses. Nothing in this license restricts your
+   rights under those licenses.
+
+6. Parts under the MIT License
+
+   To let anyone build modules for Vice, the following are licensed under the MIT License
+   (see the LICENSE file in each folder) instead of this license:
+
+   - sdk/                (the module API type definitions)
+   - examples/modules/   (example modules)
+   - docs/modules.md     (the module developer guide)
+
+   A module that uses Vice only through the documented module API is not a derivative work of
+   the Software and may use any license its author chooses.
+
+7. Termination
+
+   Your rights under this license end automatically if you break any of its terms. If you fix
+   the breach within 30 days after Licensor notifies you, your rights are restored, once. When
+   your rights end, you must stop using the Software and delete your copies.
+
+8. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT.
+
+9. Limitation of liability
+
+   IN NO EVENT SHALL LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
+   OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+10. Questions and permissions
+
+   For permission to do anything this license does not allow, contact HeavyWorks Games.
