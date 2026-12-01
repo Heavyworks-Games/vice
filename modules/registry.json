@@ -9,6 +9,9 @@
     },
     {
       "repo": "https://github.com/TaskStudios/vice-steampipe-uploader"
+    },
+    {
+      "repo": "https://github.com/OxygenButBeta/vice-unity"
     }
   ]
 }
