@@ -18,6 +18,9 @@
     },
     {
       "repo": "https://github.com/Heavyworks-Games/vice-sync-module"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-git"
     }
   ]
 }
