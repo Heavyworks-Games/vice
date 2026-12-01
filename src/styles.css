@@ -946,15 +946,16 @@ button {
 .hist-row {
   position: relative;
   margin: 1px 6px;
-  padding: 7px 9px;
+  padding: 8px 10px 8px 10px;
   border-radius: var(--radius-md);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   transition: background 120ms ease;
 }
-.hist-row:hover {
+.hist-row:hover,
+.hist-row.menu-open {
   background: var(--bg-hover);
 }
 
@@ -991,17 +992,20 @@ button {
 }
 
 .hist-row-top {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
+  min-height: 20px;
 }
 
 .hist-row-title {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
-  font-weight: 450;
+  font-size: 13px;
+  font-weight: 480;
+  line-height: 1.35;
   color: color-mix(in srgb, var(--text-primary) 88%, var(--text-secondary));
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1028,10 +1032,23 @@ button {
 }
 
 .hist-row-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  transition: opacity 120ms ease;
+}
+.hist-pin-mark {
+  color: var(--accent-primary);
+}
+/* Hover: the two row actions take the time's place on the title row (the meta line stays readable) */
+.hist-row.has-actions:hover .hist-row-time,
+.hist-row.has-actions:focus-within .hist-row-time,
+.hist-row.menu-open .hist-row-time {
+  opacity: 0;
 }
 
 .hist-row-snippet {
@@ -1048,16 +1065,18 @@ button {
 .hist-row-bottom {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  padding-left: 19px;
-  min-height: 18px;
+  padding-left: 20px;
+  min-height: 16px;
+}
+.hist-row.has-actions .hist-row-bottom:has(.hist-row-meta:empty) {
+  display: none;
 }
 
 .hist-row-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   flex: 1;
   min-width: 0;
   font-size: 11px;
@@ -1067,6 +1086,14 @@ button {
 }
 .hist-row-meta > * {
   flex-shrink: 0;
+}
+/* Quiet "Ultra · Crisp GI · feature-x" line instead of boxed chips */
+.hist-row-meta > * + *::before {
+  content: '·';
+  display: inline-block;
+  margin: 0 6px;
+  color: var(--text-muted);
+  opacity: 0.7;
 }
 
 /* Folder/branch chips shrink with an ellipsis instead of being clipped mid-glyph */
@@ -1079,6 +1106,14 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* The folder name matters more than the branch: the branch gives way first */
+.hist-row-meta > .meta-folder {
+  flex-shrink: 0;
+}
+.hist-row-meta > .meta-branch {
+  flex-shrink: 4;
+  min-width: 40px;
 }
 .meta-branch svg {
   vertical-align: -1px;
@@ -1102,24 +1137,51 @@ button {
   border-color: var(--border-default);
   color: var(--text-primary);
 }
+.hist-row-meta > .inline-acct-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  gap: 5px;
+}
+.hist-row-meta > .inline-acct-btn .color-dot {
+  width: 6px;
+  height: 6px;
+}
+.hist-row-meta > .inline-acct-btn:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .hist-row-actions {
   position: absolute;
-  right: 6px;
-  bottom: 5px;
+  right: -4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding-left: 18px;
-  background: linear-gradient(90deg, transparent, var(--bg-hover) 16px);
+  gap: 1px;
+  padding-left: 14px;
+  background: linear-gradient(90deg, transparent, var(--bg-hover) 12px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
+.hist-row-actions .mini-action-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+}
 .hist-row:hover .hist-row-actions,
-.hist-row:focus-within .hist-row-actions {
+.hist-row:focus-within .hist-row-actions,
+.hist-row.menu-open .hist-row-actions {
   opacity: 1;
   pointer-events: auto;
+}
+.hist-row.pinned .hist-row-actions {
+  background: linear-gradient(90deg, transparent, var(--bg-hover) 12px);
 }
 
 /* Flat Folder & Active Session Rows */

@@ -4,9 +4,9 @@ import {
   Blocks,
   Check,
   ChevronDown,
+  ChevronsUpDown,
   Columns2,
   FileSearch,
-  Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -18,6 +18,7 @@ import {
   ListFilter,
   Loader2,
   MessageSquarePlus,
+  MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
@@ -253,6 +254,36 @@ function recencyBucket(ts: number, now: number): RecencyBucket {
   return 'earlier';
 }
 
+/** "Food Cart Simulator" -> "FC", "zort" -> "Z" (letters/digits only). */
+function folderMonogram(name: string): string {
+  const words = name
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return '?';
+  const a = words[0][0];
+  const b = words.length > 1 ? words[1][0] : '';
+  return (a + b).toLocaleUpperCase();
+}
+
+/** Well-separated hues (red, orange, amber, lime, green, teal, cyan, blue, indigo, violet, pink, rose). */
+const MONO_HUES = [2, 24, 40, 88, 140, 168, 190, 212, 236, 268, 300, 330];
+
+/** Stable per-project hue, so a project keeps its color everywhere. */
+function folderHue(folderPath: string): number {
+  let h = 2166136261;
+  for (const ch of folderPath.toLowerCase()) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return MONO_HUES[h % MONO_HUES.length];
+}
+
+function monoStyle(folderPath: string): React.CSSProperties {
+  return { '--sb-hue': folderHue(folderPath) } as React.CSSProperties;
+}
+
 function toolColor(tool: ToolKind): string {
   return TOOL_META[tool]?.color || 'var(--text-muted)';
 }
@@ -338,6 +369,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
   } | null>(null);
   const historyAcctMenuRef = useRef<HTMLDivElement | null>(null);
+  /** Per-chat actions ("..." button or right-click on a history row). */
+  const [historyRowMenu, setHistoryRowMenu] = useState<{
+    item: HistoryItem;
+    shownTitle: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const historyRowMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [flagsOpen, setFlagsOpen] = useState(false);
   const [claudePermMode, setClaudePermMode] = useState('');
@@ -371,7 +410,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [bootPending, historyItems.length]);
 
   useEffect(() => {
-    if (!newMenuOpen && !filterMenuOpen && !historyAcctMenu) return;
+    if (!newMenuOpen && !filterMenuOpen && !historyAcctMenu && !historyRowMenu) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (newMenuRef.current && !newMenuRef.current.contains(target)) setNewMenuOpen(false);
@@ -379,12 +418,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (historyAcctMenuRef.current && !historyAcctMenuRef.current.contains(target)) {
         setHistoryAcctMenu(null);
       }
+      if (historyRowMenuRef.current && !historyRowMenuRef.current.contains(target)) {
+        setHistoryRowMenu(null);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setNewMenuOpen(false);
         setFilterMenuOpen(false);
         setHistoryAcctMenu(null);
+        setHistoryRowMenu(null);
       }
     };
     document.addEventListener('mousedown', onDown);
@@ -393,7 +436,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [newMenuOpen, filterMenuOpen, historyAcctMenu]);
+  }, [newMenuOpen, filterMenuOpen, historyAcctMenu, historyRowMenu]);
 
   const showingAllFolders = selectedFolder === null || showAllFoldersHistory;
 
@@ -432,6 +475,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const x = Math.max(8, Math.min(clientX, window.innerWidth - 250));
     const y = Math.max(46, Math.min(clientY, window.innerHeight - 260));
     setHistoryAcctMenu({ item, x, y });
+  };
+
+  const openHistoryRowMenu = (item: HistoryItem, shownTitle: string, clientX: number, clientY: number) => {
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - 230));
+    const y = Math.max(46, Math.min(clientY, window.innerHeight - 250));
+    setHistoryAcctMenu(null);
+    setHistoryRowMenu({ item, shownTitle, x, y });
   };
 
   const pinnedChatSet = useMemo(() => new Set(pinnedChats), [pinnedChats]);
@@ -644,12 +694,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const folderName = item.cwd ? baseName(item.cwd) : '';
     const tooltip = `${
       alias || shown.derived ? `${shown.text}\nOriginal: ${item.title}` : item.title
-    }${item.preview && item.preview !== shown.text ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}`;
+    }${item.preview && item.preview !== shown.text ? `\n\n${item.preview}` : ''}\n${item.cwd || ''}${
+      item.gitBranch ? `\nBranch: ${item.gitBranch}` : ''
+    }${item.messageCount ? `\n${item.messageCount} messages` : ''}`;
+    // main/master is the default for nearly every chat: only a feature branch is worth a chip.
+    const branch = item.gitBranch && !/^(main|master)$/i.test(item.gitBranch) ? item.gitBranch : '';
+    const isMenuOpen =
+      historyRowMenu?.item.id === item.id && historyRowMenu.item.tool === item.tool;
 
     return (
       <div
         key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
-        className={`hist-row ${isPinned ? 'pinned' : ''}`}
+        className={`hist-row has-actions ${isPinned ? 'pinned' : ''} ${isMenuOpen ? 'menu-open' : ''}`}
         role="button"
         tabIndex={0}
         onClick={() => {
@@ -662,17 +718,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }
         }}
         onContextMenu={(e) => {
-          if (item.tool === 'claude' && profiles.length > 1) {
-            e.preventDefault();
-            e.stopPropagation();
-            openHistoryAccountPicker(item, e.clientX, e.clientY);
-          }
+          if (isRenaming) return;
+          e.preventDefault();
+          e.stopPropagation();
+          openHistoryRowMenu(item, shown.text, e.clientX, e.clientY);
         }}
         title={tooltip}
       >
+        <span className="hist-tile" style={{ '--sb-tool': toolColor(item.tool) } as React.CSSProperties}>
+          <ToolLogo tool={item.tool} size={20} />
+        </span>
+        <div className="hist-row-body">
         <div className="hist-row-top">
-          <ToolLogo tool={item.tool} size={12} />
-          {isPinned && <Pin size={10} color="var(--accent-primary)" style={{ flexShrink: 0 }} />}
           {isRenaming ? (
             <input
               className="hist-rename-input"
@@ -696,7 +753,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
           )}
-          <span className="hist-row-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
+          {!isRenaming && (
+            <span className="hist-row-time">
+              {isPinned && <Pin size={10} className="hist-pin-mark" aria-label="Pinned" />}
+              {formatRelativeTime(item.updatedAt, nowTick)}
+            </span>
+          )}
+          {!isRenaming && (
+            <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                className={`mini-action-btn ${isPinned ? 'active' : ''}`}
+                title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+                aria-label={isPinned ? 'Unpin chat' : 'Pin chat to top'}
+                onClick={() => onTogglePinChat(item)}
+              >
+                {isPinned ? <PinOff size={12} /> : <Pin size={12} />}
+              </button>
+              <button
+                className={`mini-action-btn ${isMenuOpen ? 'active' : ''}`}
+                title="More actions"
+                aria-label="More actions"
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
+                onClick={(e) => {
+                  if (isMenuOpen) {
+                    setHistoryRowMenu(null);
+                    return;
+                  }
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openHistoryRowMenu(item, shown.text, r.right - 220, r.bottom + 4);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <MoreHorizontal size={13} />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="hist-row-bottom">
@@ -719,65 +811,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {showingAllFolders && folderName && folderName !== shown.text && (
               <span className="meta-folder">{folderName}</span>
             )}
-            {item.gitBranch && (
+            {branch && (
               <span className="meta-branch">
-                <GitBranch size={10} /> {item.gitBranch}
+                <GitBranch size={10} /> {branch}
               </span>
             )}
-            {item.messageCount ? <span>{item.messageCount}m</span> : null}
           </div>
-
-          <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
-            <button
-              className={`mini-action-btn ${isPinned ? 'active' : ''}`}
-              title={isPinned ? 'Unpin chat' : 'Pin chat to top'}
-              onClick={() => onTogglePinChat(item)}
-            >
-              {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
-            </button>
-            <button
-              className="mini-action-btn"
-              title={alias ? 'Edit / Clear custom alias' : 'Rename / Set alias'}
-              onClick={() => startRenameChat(item, shown.text)}
-            >
-              <Pencil size={11} />
-            </button>
-            <button
-              className="mini-action-btn"
-              title="Open in split pane"
-              onClick={() => onResumeHistory(item, { inNewPane: true })}
-            >
-              <Columns2 size={11} />
-            </button>
-            {item.tool === 'claude' && profiles.length > 1 && (
-              <button
-                className="mini-action-btn"
-                title="Resume with another Claude account"
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  openHistoryAccountPicker(item, r.left - 80, r.bottom + 4);
-                }}
-              >
-                <KeyRound size={11} />
-              </button>
-            )}
-            {item.tool === 'claude' && (
-              <button
-                className="mini-action-btn"
-                title="Fork session"
-                onClick={() => onResumeHistory(item, { fork: true })}
-              >
-                <GitFork size={11} />
-              </button>
-            )}
-            <button
-              className="mini-action-btn danger"
-              title="Move to Trash (auto-deletes after 14 days)"
-              onClick={() => onTrashChat(item)}
-            >
-              <Trash2 size={11} />
-            </button>
-          </div>
+        </div>
         </div>
       </div>
     );
@@ -827,8 +867,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             title={`${alias || shown.derived ? `${shown.text}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
           >
+            <span className="hist-tile" style={{ '--sb-tool': toolColor(item.tool) } as React.CSSProperties}>
+              <ToolLogo tool={item.tool} size={20} />
+            </span>
+            <div className="hist-row-body">
             <div className="hist-row-top">
-              <ToolLogo tool={item.tool} size={12} />
               <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
               <span className="hist-row-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
             </div>
@@ -841,6 +884,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {item.profileName}
                 </span>
               )}
+            </div>
             </div>
           </div>
         );
@@ -947,62 +991,81 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="sidebar-shell pure-terminal sb-v2" style={{ width }}>
       {/* Header: folder picker + New split button, then the view switcher */}
       <div className="workspace-bar sb-header">
-        <div className="sb-header-row">
-          <button
-            className="workspace-picker-btn sb-picker"
+        <div className="sb-header-row sb-proj-row">
+          <div
+            className={`sb-proj ${activeView === 'folders' ? 'open' : ''} ${selectedMissing ? 'missing' : ''}`}
+            role="button"
+            tabIndex={0}
             onClick={() => setActiveView((v) => (v === 'folders' ? 'history' : 'folders'))}
+            onKeyDown={(e) => {
+              if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                setActiveView((v) => (v === 'folders' ? 'history' : 'folders'));
+              }
+            }}
             title={
               selectedFolder
-                ? `${selectedFolder}${selectedMissing ? '\nThis folder no longer exists' : ''}\nClick to switch folder`
-                : 'All folders · Click to select a folder'
+                ? `${selectedFolder}${selectedMissing ? '\nThis folder no longer exists' : ''}\nClick to switch project`
+                : 'All projects · Click to pick one'
             }
             aria-expanded={activeView === 'folders'}
           >
-            {selectedMissing ? (
-              <AlertTriangle size={14} className="sb-picker-warn" style={{ flexShrink: 0 }} />
-            ) : selectedFolder ? (
-              <FolderOpen size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-            ) : (
-              <Globe size={14} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-            )}
-            <span className="workspace-picker-name">
-              {selectedFolder ? selectedFolderObj?.name || selectedFolder : 'Any'}
+            <span
+              className={`sb-mono lg ${selectedFolder ? '' : 'any'}`}
+              style={selectedFolder ? monoStyle(selectedFolder) : undefined}
+            >
+              {selectedMissing ? (
+                <AlertTriangle size={15} />
+              ) : selectedFolder ? (
+                folderMonogram(selectedFolderObj?.name || baseName(selectedFolder))
+              ) : (
+                <Globe size={16} />
+              )}
             </span>
-            <ChevronDown
-              size={12}
-              color="var(--text-muted)"
-              className="sb-picker-caret"
-              style={{ transform: activeView === 'folders' ? 'rotate(180deg)' : 'none' }}
-            />
-          </button>
+            <span className="sb-proj-text">
+              <span className="sb-proj-name">
+                {selectedFolder ? selectedFolderObj?.name || baseName(selectedFolder) : 'All projects'}
+              </span>
+              <span className="sb-proj-sub">
+                {selectedFolder && selectedFolderGit?.isRepo && (
+                  <button
+                    className={`sb-proj-branch ${selectedFolderGit.dirty ? 'dirty' : ''}`}
+                    title={`Branch: ${selectedFolderGit.branch}${
+                      gitDirtyCount > 0 ? ` · ${gitDirtyCount} changed` : ''
+                    } (Click for diff)`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenGitDiffTab(selectedFolder);
+                    }}
+                  >
+                    <GitBranch size={10} />
+                    <span>{selectedFolderGit.branch}</span>
+                    {gitDirtyCount > 0 && <span className="sb-proj-dirty">+{gitDirtyCount}</span>}
+                  </button>
+                )}
+                <span className="sb-proj-path">
+                  {selectedFolder
+                    ? formatParentPath(selectedFolder) || selectedFolder
+                    : `${folders.length} project${folders.length === 1 ? '' : 's'} · ${historyItems.length} chats`}
+                </span>
+              </span>
+            </span>
+            <span className="sb-proj-actions" onClick={(e) => e.stopPropagation()}>
+              {selectedFolder ? (
+                <button className="icon-btn sm" title="Open in Explorer" onClick={() => onOpenExplorer(selectedFolder)}>
+                  <FolderOpen size={13} />
+                </button>
+              ) : (
+                <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
+                  <FolderPlus size={13} />
+                </button>
+              )}
+            </span>
+            <ChevronsUpDown size={14} className="sb-proj-caret" />
+          </div>
+        </div>
 
-          {selectedFolder && selectedFolderGit?.isRepo && (
-            <button
-              className={`git-chip-mini sb-git-chip ${selectedFolderGit.dirty ? 'dirty' : ''}`}
-              title={`Branch: ${selectedFolderGit.branch}${
-                gitDirtyCount > 0 ? ` · ${gitDirtyCount} changed` : ''
-              } (Click for diff)`}
-              onClick={() => onOpenGitDiffTab(selectedFolder)}
-            >
-              <GitBranch size={10} />
-              <span>{selectedFolderGit.branch}</span>
-              {gitDirtyCount > 0 && <span className="git-dirty-count">{gitDirtyCount}</span>}
-            </button>
-          )}
-          {selectedFolder ? (
-            <button
-              className="icon-btn sm"
-              title="Open in Explorer"
-              onClick={() => onOpenExplorer(selectedFolder)}
-            >
-              <FolderOpen size={13} />
-            </button>
-          ) : (
-            <button className="icon-btn sm" title="Pin a Folder" onClick={onAddFolder}>
-              <FolderPlus size={13} />
-            </button>
-          )}
-
+        <div className="sb-header-row sb-new-row">
           <div
             className="sb-new-split"
             ref={newMenuRef}
@@ -1013,8 +1076,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={primaryTitle}
               onClick={() => launchTool(primaryTool)}
             >
-              <PrimaryIcon size={12} className={primaryMeta.cls} />
-              <span>New</span>
+              <span className="sb-new-glyph">
+                <PrimaryIcon size={13} className={primaryMeta.cls} />
+              </span>
+              <span className="sb-new-label">
+                {primaryTool === 'shell' ? 'New terminal' : `New ${primaryMeta.label} chat`}
+              </span>
             </button>
             <button
               className={`sb-new-caret ${newMenuOpen ? 'open' : ''}`}
@@ -1552,8 +1619,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }
                 }}
               >
-                <span className="sb-folder-tile">
-                  <Globe size={13} />
+                <span className="sb-mono any">
+                  <Globe size={14} />
                 </span>
                 <div className="folder-row-info">
                   <div className="folder-row-name">
@@ -1621,8 +1688,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   }}
                   title={folder.missing ? `${folder.path}\nFolder not found (moved or deleted)` : folder.path}
                 >
-                  <span className="sb-folder-tile">
-                    {isSelected ? <FolderOpen size={13} /> : <Folder size={13} />}
+                  <span className="sb-mono" style={monoStyle(folder.path)}>
+                    {folderMonogram(folder.name)}
                     {leadSess && (
                       <span
                         className={`sb-dot ${leadStatus}`}
@@ -1847,8 +1914,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       entry.cwd
                     }\nExpires: ${new Date(entry.expiresAt).toLocaleDateString()}`}
                   >
+                    <span className="hist-tile" style={{ '--sb-tool': toolColor(entry.tool) } as React.CSSProperties}>
+                      <ToolLogo tool={entry.tool} size={20} />
+                    </span>
+                    <div className="hist-row-body">
                     <div className="hist-row-top">
-                      <ToolLogo tool={entry.tool} size={12} />
                       <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
                       <span className="trash-expiry-pill">{formatDaysLeft(entry.expiresAt, nowTick)}</span>
                     </div>
@@ -1897,6 +1967,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         )}
                       </div>
                     </div>
+                    </div>
                   </div>
                 );
               })
@@ -1906,6 +1977,71 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       {/* Floating Cross-Account Claude History Resume Menu */}
+      {historyRowMenu && (
+        <div
+          ref={historyRowMenuRef}
+          className="term-context-menu hist-row-menu"
+          role="menu"
+          style={{ left: historyRowMenu.x, top: historyRowMenu.y, width: 220 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {(() => {
+            const it = historyRowMenu.item;
+            const pinned = pinnedChatSet.has(`${it.tool}:${it.id}`);
+            const close = () => setHistoryRowMenu(null);
+            return (
+              <>
+                <button className="ctx-item" role="menuitem" onClick={() => { close(); onResumeHistory(it); }}>
+                  <span className="ctx-item-left"><History size={13} /> Resume</span>
+                </button>
+                <button
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => { close(); onResumeHistory(it, { inNewPane: true }); }}
+                >
+                  <span className="ctx-item-left"><Columns2 size={13} /> Open in split pane</span>
+                </button>
+                {it.tool === 'claude' && (
+                  <button
+                    className="ctx-item"
+                    role="menuitem"
+                    onClick={() => { close(); onResumeHistory(it, { fork: true }); }}
+                  >
+                    <span className="ctx-item-left"><GitFork size={13} /> Fork session</span>
+                  </button>
+                )}
+                {it.tool === 'claude' && profiles.length > 1 && (
+                  <button
+                    className="ctx-item"
+                    role="menuitem"
+                    onClick={() => { close(); openHistoryAccountPicker(it, historyRowMenu.x, historyRowMenu.y); }}
+                  >
+                    <span className="ctx-item-left"><KeyRound size={13} /> Resume with account…</span>
+                  </button>
+                )}
+                <div className="dropdown-sep" />
+                <button className="ctx-item" role="menuitem" onClick={() => { close(); onTogglePinChat(it); }}>
+                  <span className="ctx-item-left">
+                    {pinned ? <PinOff size={13} /> : <Pin size={13} />} {pinned ? 'Unpin' : 'Pin to top'}
+                  </span>
+                </button>
+                <button
+                  className="ctx-item"
+                  role="menuitem"
+                  onClick={() => { close(); startRenameChat(it, historyRowMenu.shownTitle); }}
+                >
+                  <span className="ctx-item-left"><Pencil size={13} /> Rename</span>
+                </button>
+                <div className="dropdown-sep" />
+                <button className="ctx-item danger" role="menuitem" onClick={() => { close(); onTrashChat(it); }}>
+                  <span className="ctx-item-left"><Trash2 size={13} /> Move to Trash</span>
+                  <span className="ctx-kbd">14 days</span>
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
       {historyAcctMenu && (
         <div
           ref={historyAcctMenuRef}
