@@ -31,6 +31,8 @@ const MAX_EXPANDED = 3;
 const JUMP_BUTTON_EVENT = 'vice:jump-bottom-visibility';
 /** Height of that button (28px) + its 14px inset - our inset, plus a small gap. */
 const JUMP_BUTTON_CLEARANCE = 42;
+/** A card the module closed fades out for this long before it leaves the DOM. */
+const LEAVE_MS = 320;
 /** Items shown per card (newest last); older ones become "+N earlier". */
 const VISIBLE_ITEMS = 8;
 
@@ -155,6 +157,7 @@ interface CardProps {
   card: ActivityCardView;
   now: number;
   label?: { text: string; sessionId: string };
+  leaving?: boolean;
   onFocusSession: (id: string) => void;
   onCollapse: () => void;
   onClose: () => void;
@@ -162,7 +165,7 @@ interface CardProps {
   onAnswer: (questionId: string, answer: string) => void;
 }
 
-const ActivityCard: React.FC<CardProps> = ({ card, now, label, onFocusSession, onCollapse, onClose, onAction, onAnswer }) => {
+const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusSession, onCollapse, onClose, onAction, onAnswer }) => {
   const [draft, setDraft] = useState('');
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const q = card.question;
@@ -188,7 +191,7 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, onFocusSession, o
   const showElapsed = card.status !== 'idle' && !(card.endedAt !== undefined && elapsed < 1000);
 
   return (
-    <section className={`act-card is-${card.status}`} aria-label={card.title} onMouseDown={keepFocus}>
+    <section className={`act-card is-${card.status}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
       {label && (
         <button
           type="button"
@@ -332,11 +335,11 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, onFocusSession, o
   );
 };
 
-const ActivityPill: React.FC<{ card: ActivityCardView; onExpand: () => void }> = ({ card, onExpand }) => (
+const ActivityPill: React.FC<{ card: ActivityCardView; leaving?: boolean; onExpand: () => void }> = ({ card, leaving, onExpand }) => (
   <button
     type="button"
     tabIndex={-1}
-    className={`act-pill is-${card.status}${card.question ? ' has-question' : ''}`}
+    className={`act-pill is-${card.status}${card.question ? ' has-question' : ''}${leaving ? ' is-leaving' : ''}`}
     onMouseDown={keepFocus}
     onClick={onExpand}
     title={
@@ -364,6 +367,9 @@ export interface ActivityCardsProps {
 export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKey, onFocusSession }) => {
   const api = useMemo(() => getModulesApi(), []);
   const [cards, setCards] = useState<Map<string, ActivityCardView>>(() => new Map());
+  /** Cards the module closed: still rendered (fading out) until LEAVE_MS passes. */
+  const [leaving, setLeaving] = useState<Set<string>>(() => new Set());
+  const leaveTimers = useRef(new Map<string, number>());
   /**
    * Cards start minimized (a pill); only cards the user expanded are open, keyed to the time they
    * were expanded (the most recently expanded win among the MAX_EXPANDED open cards).
@@ -382,20 +388,55 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
     const removedEarly = new Set<string>();
     let loaded = false;
     const apply = (ev: ActivityEvent) => {
+      if (ev.type !== 'upsert' && loaded) {
+        for (const k of ev.keys) fadeOut(k);
+        return;
+      }
       setCards((prev) => {
         const next = new Map(prev);
         if (ev.type === 'upsert') {
+          if (leaveTimers.current.has(ev.card.key)) {
+            window.clearTimeout(leaveTimers.current.get(ev.card.key));
+            leaveTimers.current.delete(ev.card.key);
+            setLeaving((prev) => {
+              const n = new Set(prev);
+              n.delete(ev.card.key);
+              return n;
+            });
+          }
           const old = next.get(ev.card.key);
           if (!old || old.rev <= ev.card.rev) next.set(ev.card.key, ev.card);
           removedEarly.delete(ev.card.key);
         } else {
           for (const k of ev.keys) {
             next.delete(k);
-            if (!loaded) removedEarly.add(k);
+            removedEarly.add(k);
           }
         }
         return next;
       });
+    };
+    // Fade, then drop the card (a new upsert with the same key cancels the fade)
+    const fadeOut = (k: string) => {
+      setLeaving((prev) => new Set(prev).add(k));
+      window.clearTimeout(leaveTimers.current.get(k));
+      leaveTimers.current.set(
+        k,
+        window.setTimeout(() => {
+          leaveTimers.current.delete(k);
+          setLeaving((prev) => {
+            const n = new Set(prev);
+            n.delete(k);
+            return n;
+          });
+          setCards((prev) => {
+            if (!prev.has(k)) return prev;
+            const n = new Map(prev);
+            n.delete(k);
+            return n;
+          });
+        }, LEAVE_MS)
+      );
     };
     const off = api.onActivity(apply);
     api
@@ -415,7 +456,12 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       .catch(() => {
         loaded = true;
       });
-    return off;
+    const timers = leaveTimers.current;
+    return () => {
+      off();
+      for (const t of timers.values()) window.clearTimeout(t);
+      timers.clear();
+    };
   }, [api]);
 
   const list = useMemo(() => Array.from(cards.values()).sort((a, b) => a.createdAt - b.createdAt), [cards]);
@@ -660,6 +706,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
                   key={c.key}
                   card={c}
                   now={now}
+                  leaving={leaving.has(c.key)}
                   label={s ? { text: sessionLabel(s), sessionId: s.id } : undefined}
                   onFocusSession={onFocusSession}
                   onCollapse={() => setCollapse(c.key, true)}
@@ -687,7 +734,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
             {pills.length > 0 && (
               <div className="act-pills">
                 {pills.map((c) => (
-                  <ActivityPill key={c.key} card={c} onExpand={() => setCollapse(c.key, false)} />
+                  <ActivityPill key={c.key} card={c} leaving={leaving.has(c.key)} onExpand={() => setCollapse(c.key, false)} />
                 ))}
               </div>
             )}
