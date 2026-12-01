@@ -1007,8 +1007,10 @@ export default function App() {
     };
   }, [updatePopoverOpen]);
 
-  const refreshHistory = useCallback(async () => {
-    setIsScanning(true);
+  /** `silent`: background refresh (live chats) - no "Scanning…" spinner or disabled Rescan button. */
+  const refreshHistory = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    if (!silent) setIsScanning(true);
     try {
       const result = await window.termdesk.scanHistory();
       setHistoryItems(result.items);
@@ -1021,10 +1023,39 @@ export default function App() {
         }
         return result.folders[0]?.path || null;
       });
+    } catch (err) {
+      if (!silent) throw err;
     } finally {
-      setIsScanning(false);
+      if (!silent) setIsScanning(false);
     }
   }, []);
+
+  // New / ongoing chats: their transcript only exists (and gets a title) once the first prompt is
+  // sent, so rescan quietly when an AI turn ends, and every 20 s while an AI chat is open and the
+  // window is visible. The scan is incremental and runs in the history worker (cheap).
+  const liveHistoryTimerRef = useRef<number | null>(null);
+  const scheduleLiveHistoryRefresh = useCallback(
+    (delayMs = 1500) => {
+      if (liveHistoryTimerRef.current !== null) return;
+      liveHistoryTimerRef.current = window.setTimeout(() => {
+        liveHistoryTimerRef.current = null;
+        void refreshHistory({ silent: true });
+      }, delayMs);
+    },
+    [refreshHistory]
+  );
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const live = sessionsRef.current.some((s) => s.tool !== 'shell' && s.status !== 'exited');
+      if (live) scheduleLiveHistoryRefresh(0);
+    }, 20_000);
+    return () => {
+      window.clearInterval(id);
+      if (liveHistoryTimerRef.current !== null) window.clearTimeout(liveHistoryTimerRef.current);
+      liveHistoryTimerRef.current = null;
+    };
+  }, [scheduleLiveHistoryRefresh]);
 
   const refreshSelectedGit = useCallback(
     (force = false) => {
@@ -1248,6 +1279,15 @@ export default function App() {
     const unsubStatus = window.termdesk.onSessionStatus((updated) => {
       // Late events from a killed pty must not resurrect the session as an "exited" ghost.
       if (terminatedIdsRef.current.has(updated.id)) return;
+      // An AI turn just ended: its transcript changed (a new chat now has a title) -> rescan quietly.
+      const before = sessionsRef.current.find((s) => s.id === updated.id)?.status;
+      if (
+        updated.tool !== 'shell' &&
+        (updated.status === 'waiting' || updated.status === 'idle') &&
+        before !== updated.status
+      ) {
+        scheduleLiveHistoryRefresh();
+      }
       setSessions((prev) => {
         const exists = prev.some((s) => s.id === updated.id);
         if (exists) {
@@ -1308,7 +1348,7 @@ export default function App() {
       unsubNotif();
       unsubOpenFolder();
     };
-  }, [refreshHistory, refreshSettings]);
+  }, [refreshHistory, refreshSettings, scheduleLiveHistoryRefresh]);
 
   // Daily & 5-hour rolling Claude usage summary (0 extra LLM tokens)
   const [usageRefreshing, setUsageRefreshing] = useState(false);
