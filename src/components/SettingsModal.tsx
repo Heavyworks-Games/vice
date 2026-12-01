@@ -917,7 +917,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: 'hotkey',
       tab: 'system',
       title: 'Global hotkey',
-      description: 'Summon or hide Vice Terminal instantly from any app on Windows.',
+      description: 'Summon or hide Vice instantly from any app on Windows.',
       rows: [
         {
           id: 'quake-shortcut',
@@ -955,7 +955,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {
           id: 'start-with-windows',
           label: 'Start with Windows',
-          help: 'Launch Vice Terminal automatically when you sign in.',
+          help: 'Launch Vice automatically when you sign in.',
           keywords: 'boot login autostart launch startup',
           control: toggle(
             'start-with-windows',
@@ -1424,7 +1424,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               );
             })}
-            <div className="sx-nav-foot">Vice Terminal · Zero-Token Native Wrapper</div>
+            <div className="sx-nav-foot">Vice · Zero-Token Native Wrapper</div>
           </nav>
 
           <div className="settings-content" ref={contentRef}>

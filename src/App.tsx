@@ -3678,10 +3678,10 @@ export default function App() {
             <button
               className={`brand ${brandMenuOpen ? 'active' : ''}`}
               onClick={() => setBrandMenuOpen((v) => !v)}
-              title="Vice Terminal Menu (New Terminal / New Window / Quit)"
+              title="Vice menu (New Terminal / New Window / Quit)"
             >
               <ViceLogo size={20} />
-              <span>Vice Terminal</span>
+              <span>Vice</span>
               <ChevronDown size={11} color="var(--text-muted)" />
             </button>
 
@@ -3817,7 +3817,7 @@ export default function App() {
                       }}
                     >
                       <span className="ctx-item-left">
-                        <Power size={13} /> Quit Vice Terminal
+                        <Power size={13} /> Quit Vice
                       </span>
                     </button>
                   </>

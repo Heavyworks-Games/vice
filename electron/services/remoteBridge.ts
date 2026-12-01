@@ -1753,7 +1753,7 @@ export class RemoteBridge extends EventEmitter {
       res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
       res.end(
         JSON.stringify({
-          name: 'Vice Terminal',
+          name: 'Vice',
           short_name: 'Vice',
           start_url: '/',
           display: 'standalone',

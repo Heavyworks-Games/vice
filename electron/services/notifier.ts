@@ -13,7 +13,7 @@ export async function sendWebhookNotification(
   try {
     let bodyObj: Record<string, unknown>;
     if (/discord(app)?\.com\/api\/webhooks/i.test(url)) {
-      bodyObj = { username: 'Vice Terminal', content: text };
+      bodyObj = { username: 'Vice', content: text };
     } else if (/api\.telegram\.org\/bot/i.test(url)) {
       // Supports Telegram sendMessage webhook URL with ?chat_id=... already included
       bodyObj = { text: `${emoji} ${payload.title}\n${payload.body}` };
@@ -21,7 +21,7 @@ export async function sendWebhookNotification(
       bodyObj = { text };
     } else {
       bodyObj = {
-        app: 'Vice Terminal',
+        app: 'Vice',
         kind: payload.kind,
         title: payload.title,
         body: payload.body,

@@ -90,7 +90,9 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Ensure Windows taskbar, shortcuts, and notifications brand as Vice Terminal (never default Electron)
+// The app is shown as "Vice". app.setName stays 'Vice Terminal' on purpose: it names the
+// userData folder (%APPDATA%\Vice Terminal) that holds settings, modules and module data, and
+// the Explorer menu DLL reads its icons from there. Renaming it would orphan all of that.
 app.setName('Vice Terminal');
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.vice.terminal');
@@ -274,7 +276,7 @@ function createTray(): void {
   if (!icon) return;
 
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('Vice Terminal');
+  tray.setToolTip('Vice');
 
   const showWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -287,11 +289,11 @@ function createTray(): void {
   };
 
   const contextMenu = Menu.buildFromTemplate([
-    { label: 'Open Vice Terminal', click: showWindow },
+    { label: 'Open Vice', click: showWindow },
     { label: 'New Window', click: () => spawnNewViceInstance() },
     { type: 'separator' },
     {
-      label: 'Quit Vice Terminal',
+      label: 'Quit Vice',
       click: () => {
         isQuitting = true;
         app.quit();
@@ -968,7 +970,7 @@ function registerIpc(): void {
     const running = ptyManager.listSessions().filter((s) => s.status !== 'exited').length;
     const choice = await showDialog({
       type: 'warning',
-      title: 'Update Vice Terminal',
+      title: 'Update Vice',
       message: `Update Vice to ${target.sha.slice(0, 7)}?`,
       detail:
         'The updater downloads and builds this exact commit in a separate window, then CLOSES Vice ' +
@@ -1129,7 +1131,7 @@ function registerIpc(): void {
         : settingsStore.get().webhookUrl,
       {
       kind: 'test',
-      title: 'Vice Terminal — Test Notification',
+      title: 'Vice — Test Notification',
       body: 'Webhook notifications are connected and ready.',
       }
     )
