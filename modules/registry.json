@@ -15,6 +15,9 @@
     },
     {
       "repo": "https://github.com/Heavyworks-Games/vice-board"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-sync-module"
     }
   ]
 }
