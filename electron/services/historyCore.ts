@@ -443,15 +443,25 @@ function sqliteStatSig(dbPath: string): { mtimeMs: number; size: number } | null
   }
 }
 
-const agyRowsCache = new FileStatCache<{ rows: AgySummaryRow[]; error?: string }>(8);
+const sqliteRowsCache = new FileStatCache<{ rows: unknown[]; error?: string }>(8);
 
-async function queryAgySqliteRows(dbPath: string, errors: string[]): Promise<AgySummaryRow[]> {
+/**
+ * Read-only rows from a sqlite file, cached per (db, query) on the db's (mtime,size) incl. WAL.
+ * In-process node:sqlite when the runtime has it, else a short-lived system Node helper.
+ */
+async function querySqliteRowsCached<T>(
+  dbPath: string,
+  sql: string,
+  label: string,
+  errors: string[]
+): Promise<T[]> {
   const sig = sqliteStatSig(dbPath);
   if (!sig) return [];
-  const cached = agyRowsCache.get(dbPath, sig);
+  const cacheKey = `${dbPath}|${sql}`;
+  const cached = sqliteRowsCache.get(cacheKey, sig);
   if (cached) {
     if (cached.error) errors.push(cached.error);
-    return cached.rows;
+    return cached.rows as T[];
   }
 
   // 1) Try native in-process node:sqlite (Node 22.5+ / Electron 35+)
@@ -462,14 +472,14 @@ async function queryAgySqliteRows(dbPath: string, errors: string[]): Promise<Agy
         file: string,
         opts?: { readOnly?: boolean }
       ) => {
-        prepare: (sql: string) => { all: () => AgySummaryRow[] };
+        prepare: (sql: string) => { all: () => T[] };
         close: () => void;
       };
     };
     const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     try {
-      const rows = db.prepare(AGY_SUMMARY_SQL).all();
-      agyRowsCache.set(dbPath, sig, { rows });
+      const rows = db.prepare(sql).all();
+      sqliteRowsCache.set(cacheKey, sig, { rows });
       return rows;
     } finally {
       db.close();
@@ -478,11 +488,11 @@ async function queryAgySqliteRows(dbPath: string, errors: string[]): Promise<Agy
     // Fall through to system node helper when running under Electron 34 (Node 20)
   }
 
-  // 2) Fallback: async system Node.js (v22.5+/v24) read-only helper, cached per db (mtime,size)
+  // 2) Fallback: async system Node.js (v22.5+/v24) read-only helper
   const nodeExe = resolveExternalNode();
   if (!nodeExe) {
-    const error = 'AGY sqlite info: no system Node.js (22.5+) found for node:sqlite';
-    agyRowsCache.set(dbPath, sig, { rows: [], error });
+    const error = `${label} sqlite info: no system Node.js (22.5+) found for node:sqlite`;
+    sqliteRowsCache.set(cacheKey, sig, { rows: [], error });
     errors.push(error);
     return [];
   }
@@ -491,7 +501,7 @@ async function queryAgySqliteRows(dbPath: string, errors: string[]): Promise<Agy
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1], { readOnly: true });
       try {
-        const rows = db.prepare(${JSON.stringify(AGY_SUMMARY_SQL)}).all();
+        const rows = db.prepare(${JSON.stringify(sql)}).all();
         process.stdout.write(JSON.stringify(rows));
       } finally {
         db.close();
@@ -499,12 +509,12 @@ async function queryAgySqliteRows(dbPath: string, errors: string[]): Promise<Agy
     `;
     const out = await execFileAsync(nodeExe, ['-e', helper, dbPath], { timeout: 5000 });
     const parsed = JSON.parse(out);
-    const rows = Array.isArray(parsed) ? (parsed as AgySummaryRow[]) : [];
-    agyRowsCache.set(dbPath, sig, { rows });
+    const rows = Array.isArray(parsed) ? (parsed as T[]) : [];
+    sqliteRowsCache.set(cacheKey, sig, { rows });
     return rows;
   } catch (err) {
-    const error = `AGY sqlite info: ${(err as Error).message}`;
-    agyRowsCache.set(dbPath, sig, { rows: [], error });
+    const error = `${label} sqlite info: ${(err as Error).message}`;
+    sqliteRowsCache.set(cacheKey, sig, { rows: [], error });
     errors.push(error);
     return [];
   }
@@ -515,7 +525,7 @@ async function scanAgySqlite(agyRoot: string, errors: string[]): Promise<Map<str
   const dbPath = path.join(agyRoot, 'conversation_summaries.db');
   if (!fs.existsSync(dbPath)) return map;
 
-  const rows = await queryAgySqliteRows(dbPath, errors);
+  const rows = await querySqliteRowsCached<AgySummaryRow>(dbPath, AGY_SUMMARY_SQL, 'AGY', errors);
   for (const row of rows) {
     const id = String(row.conversation_id ?? '').trim();
     if (!id || id.length < 6) continue;
@@ -822,9 +832,73 @@ const codexReader = new IncrementalJsonlReader<CodexSummaryState>({
   maxEntries: 20_000,
 });
 
-function scanCodexHistory(errors: string[], seenFiles: Set<string>): HistoryItem[] {
+interface CodexThreadRow {
+  id?: string;
+  title?: string;
+  name?: string | null;
+}
+
+const CODEX_THREADS_SQL = `
+  SELECT id, title, name
+  FROM threads
+  ORDER BY updated_at DESC
+  LIMIT 5000
+`;
+
+/** Newest Codex state db (state_<n>.sqlite; the number moves with Codex schema versions). */
+function findCodexStateDb(codexHome: string): string | null {
+  let best: { n: number; file: string } | null = null;
+  for (const entry of safeReaddir(codexHome)) {
+    const m = entry.isFile() ? entry.name.match(/^state_(\d+)\.sqlite$/) : null;
+    if (m && (!best || Number(m[1]) > best.n)) best = { n: Number(m[1]), file: entry.name };
+  }
+  return best ? path.join(codexHome, best.file) : null;
+}
+
+/**
+ * Codex's own session titles, keyed by session id: the thread name (generated or /rename'd,
+ * also mirrored in session_index.jsonl) wins over the threads.title column (generated topic,
+ * or the first message until one is made).
+ */
+async function readCodexTitles(codexHome: string, errors: string[]): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  const dbPath = findCodexStateDb(codexHome);
+  if (dbPath) {
+    const rows = await querySqliteRowsCached<CodexThreadRow>(dbPath, CODEX_THREADS_SQL, 'Codex', errors);
+    for (const row of rows) {
+      const id = String(row.id ?? '').trim();
+      if (!id) continue;
+      const name = typeof row.name === 'string' ? cleanPromptText(row.name) : '';
+      const title = typeof row.title === 'string' ? cleanPromptText(row.title) : '';
+      if (name || title) titles.set(id, name || title);
+    }
+  }
+  const indexFile = path.join(codexHome, 'session_index.jsonl');
+  if (fs.existsSync(indexFile)) {
+    try {
+      // Appended per rename, so later lines win.
+      for (const line of readHeadAndTail(indexFile, 256 * 1024, 256 * 1024)) {
+        if (!line.startsWith('{')) continue;
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>;
+          const id = String(obj.id || '').trim();
+          const name = cleanPromptText(String(obj.thread_name || ''));
+          if (id && name) titles.set(id, name);
+        } catch {
+          // ignore malformed line
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return titles;
+}
+
+async function scanCodexHistory(errors: string[], seenFiles: Set<string>): Promise<HistoryItem[]> {
   const codexHome = getCodexHome();
   if (!fs.existsSync(codexHome)) return [];
+  const codexTitles = await readCodexTitles(codexHome, errors);
 
   const historyFallbackMap = new Map<string, { text: string; ts: number }>();
   const histFile = path.join(codexHome, 'history.jsonl');
@@ -868,7 +942,7 @@ function scanCodexHistory(errors: string[], seenFiles: Set<string>): HistoryItem
       // Fallback: extract trailing UUID from rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
       const sessionId = s.sessionId || codexIdFromFilename(filePath) || path.basename(filePath, '.jsonl');
       const fb = historyFallbackMap.get(sessionId);
-      const title = s.firstUserPrompt || fb?.text || '';
+      const title = codexTitles.get(sessionId) || s.firstUserPrompt || fb?.text || '';
       if (!title && s.messageCount === 0) continue;
 
       results.push({
@@ -968,7 +1042,7 @@ export async function collectHistoryItems(
   items.push(...agyItems);
 
   // 3) Scan OpenAI Codex CLI history (~/.codex/sessions)
-  const codexItems = scanCodexHistory(errors, seenFiles);
+  const codexItems = await scanCodexHistory(errors, seenFiles);
   items.push(...codexItems);
 
   claudeReader.prune(seenFiles);
