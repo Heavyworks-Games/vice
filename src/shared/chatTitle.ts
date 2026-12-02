@@ -63,3 +63,18 @@ export function resolveChatTitle(
   }
   return { text: title, derived: false };
 }
+
+const TOOL_TITLE_PREFIX: Record<string, string> = { claude: 'Claude', agy: 'AGY', codex: 'Codex', shell: 'Shell' };
+
+/**
+ * A terminal tab's title without the "Claude · " / "Codex · " / "AGY · " / "Shell · " prefix that
+ * older Vice versions put in front of every default title: the tab's tool icon already says it.
+ * Only the session's own tool name is stripped, so a title the user typed stays as it is.
+ */
+export function sessionDisplayTitle(session: { tool: string; title: string }): string {
+  const title = session.title || '';
+  const prefix = TOOL_TITLE_PREFIX[session.tool];
+  if (!prefix) return title;
+  const head = `${prefix} · `;
+  return title.startsWith(head) && title.length > head.length ? title.slice(head.length) : title;
+}

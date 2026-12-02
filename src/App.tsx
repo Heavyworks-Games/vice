@@ -125,7 +125,7 @@ import type { TerminalThemePreset } from './shared/themes';
 import type { CustomThemeDef } from './shared/customThemes';
 import { ThemeEditor } from './components/ThemeEditor';
 import { isRemoteBrowserMode } from './remote/webTransport';
-import { resolveChatTitle } from './shared/chatTitle';
+import { resolveChatTitle, sessionDisplayTitle } from './shared/chatTitle';
 
 function playSoftChime(kind: 'waiting' | 'done'): void {
   try {
@@ -3458,7 +3458,7 @@ export default function App() {
               }}
             />
           ) : (
-            <span className="session-tab-title">{sess.title}</span>
+            <span className="session-tab-title">{sessionDisplayTitle(sess)}</span>
           )}
           {sess.status === 'waiting' && !isRenaming && (
             <span className="tab-waiting-pill">Input</span>

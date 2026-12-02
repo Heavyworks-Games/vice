@@ -11,7 +11,6 @@ import type {
   SessionStatus,
   TerminalSession,
   ToolAvailability,
-  ToolKind,
 } from '../../src/shared/types';
 import { normalizeWinPath, SettingsStore } from './settingsStore';
 import { CLAUDE_SESSION_ID_RE, encodeClaudeProjectDir, systemExe } from './fsUtil';
@@ -646,12 +645,9 @@ export class PtyManager extends EventEmitter {
     }
   }
 
-  private defaultTitle(tool: ToolKind, cwd: string, resumeId?: string): string {
-    const folder = path.basename(cwd) || cwd;
-    if (tool === 'claude') return resumeId ? `Claude · ${folder}` : `Claude · ${folder}`;
-    if (tool === 'agy') return resumeId ? `AGY · ${folder}` : `AGY · ${folder}`;
-    if (tool === 'codex') return `Codex · ${folder}`;
-    return `Shell · ${folder}`;
+  /** Just the folder: the tab's tool icon already names the tool. */
+  private defaultTitle(cwd: string): string {
+    return path.basename(cwd) || cwd;
   }
 
   createSession(req: CreateSessionRequest, existingId?: string): TerminalSession {
@@ -707,7 +703,7 @@ export class PtyManager extends EventEmitter {
       id,
       tool: req.tool,
       cwd,
-      title: req.title?.trim() || this.defaultTitle(req.tool, cwd, req.resumeId),
+      title: req.title?.trim() || this.defaultTitle(cwd),
       profileId: profileMeta?.id,
       profileName: profileMeta?.name,
       profileColor: profileMeta?.color,

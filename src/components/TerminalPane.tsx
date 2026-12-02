@@ -44,6 +44,7 @@ import type {
 import type { DockDropZone } from '../shared/dockTree';
 import { isPathPreviewableByName } from '../shared/filePreview';
 import { getTerminalTheme } from '../shared/themes';
+import { sessionDisplayTitle } from '../shared/chatTitle';
 import { AgyIcon, ClaudeIcon, CodexIcon, ToolLogo } from './ToolIcons';
 import './pane-chrome.css';
 
@@ -1666,7 +1667,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
             <ToolLogo tool={session.tool} size={13} />
             <span className="pane-title" title={session.title}>
-              {session.title}
+              {sessionDisplayTitle(session)}
             </span>
             {profileTag}
             {session.cwd && (

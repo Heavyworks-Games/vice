@@ -44,7 +44,7 @@ import type {
 } from '../shared/types';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
 import './sidebar.css';
-import { resolveChatTitle as resolveTitle } from '../shared/chatTitle';
+import { resolveChatTitle as resolveTitle, sessionDisplayTitle } from '../shared/chatTitle';
 import { ModuleIcon } from './ModulePane';
 
 interface SidebarProps {
@@ -1854,7 +1854,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               title={sess.profileName}
                             />
                           )}
-                          <span>{sess.title}</span>
+                          <span>{sessionDisplayTitle(sess)}</span>
                         </div>
                         <div className="folder-row-meta">
                           <span className={`sb-status-label ${sess.status}`}>{statusLabel}</span>
