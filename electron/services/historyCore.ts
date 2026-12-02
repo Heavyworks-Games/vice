@@ -160,6 +160,8 @@ function parseTimestamp(val: unknown, fallback = 0): number {
 interface ClaudeSummaryState {
   cwd: string;
   customTitle: string;
+  /** Topic title Claude Code generates itself (`ai-title` lines) — what `--resume` shows. */
+  aiTitle: string;
   summaryTitle: string;
   firstUserPrompt: string;
   lastUserPrompt: string;
@@ -192,6 +194,8 @@ function claudeSummaryLine(line: string, s: ClaudeSummaryState): void {
 
   if (obj.type === 'custom-title' && typeof obj.customTitle === 'string') {
     s.customTitle = obj.customTitle.trim();
+  } else if (obj.type === 'ai-title' && typeof obj.aiTitle === 'string') {
+    s.aiTitle = obj.aiTitle.trim();
   } else if (obj.type === 'summary' && typeof obj.summary === 'string') {
     s.summaryTitle = obj.summary.trim();
   } else if (obj.type === 'user' && !obj.isMeta) {
@@ -213,6 +217,7 @@ const claudeReader = new IncrementalJsonlReader<ClaudeSummaryState>({
   init: () => ({
     cwd: '',
     customTitle: '',
+    aiTitle: '',
     summaryTitle: '',
     firstUserPrompt: '',
     lastUserPrompt: '',
@@ -261,7 +266,7 @@ function scanClaudeProfileHistory(
         const s = claudeReader.readSync(filePath);
         if (!s) continue;
 
-        const title = s.customTitle || s.summaryTitle || s.firstUserPrompt;
+        const title = s.customTitle || s.aiTitle || s.summaryTitle || s.firstUserPrompt;
         // Skip empty/system-only sessions that never had a user turn or title
         if (!title && s.messageCount === 0) continue;
 
@@ -889,7 +894,8 @@ function scanCodexHistory(errors: string[], seenFiles: Set<string>): HistoryItem
 // Persistent summary cache (so app restarts only re-read changed transcripts)
 // ---------------------------------------------------------------------------
 
-const PERSIST_VERSION = 1;
+// v2: Claude state gained aiTitle — old entries were read past their ai-title lines.
+const PERSIST_VERSION = 2;
 let persistFile: string | null = null;
 let persistedRevision = -1;
 let persistTimer: NodeJS.Timeout | null = null;
