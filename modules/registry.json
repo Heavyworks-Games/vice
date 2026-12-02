@@ -21,6 +21,18 @@
     },
     {
       "repo": "https://github.com/Heavyworks-Games/vice-git"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-unity-logs"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-build-pipeline"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-crash-inbox"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-unity-hub"
     }
   ]
 }
