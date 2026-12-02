@@ -14,7 +14,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
-import { getTerminalTheme } from '../../../src/shared/themes';
+import { getTerminalTheme, setCustomThemes } from '../../../src/shared/themes';
 import { isStrictChildOf, isUncOrDevicePath, pathPolicy } from '../pathPolicy';
 import { sendWebhookNotification } from '../notifier';
 import { getGitStatus, resolveGitExecutable } from '../gitService';
@@ -304,7 +304,7 @@ export class ModuleManager {
       path.join(deps.appRoot, 'modules', 'registry.json'),
       this.devRegistryFile
     );
-    this.lastThemeId = String(deps.getSettings().theme || '');
+    this.lastThemeId = this.themeKey(deps.getSettings());
   }
 
   // ---------------------------------------------------------------------------
@@ -558,8 +558,19 @@ export class ModuleManager {
   // Theme
   // ---------------------------------------------------------------------------
 
+  /** Changes when the theme id changes, or when the active custom theme's colors are edited. */
+  private themeKey(settings: Readonly<AppSettings>): string {
+    setCustomThemes(settings.customThemes);
+    const id = String(settings.theme || '');
+    if (!id.startsWith('custom-')) return id;
+    const p = getTerminalTheme(settings.theme);
+    return `${id}|${p.name}|${JSON.stringify(p.ui)}`;
+  }
+
   currentTheme(): ViceThemeInfo {
-    const preset = getTerminalTheme(this.deps.getSettings().theme);
+    const settings = this.deps.getSettings();
+    setCustomThemes(settings.customThemes);
+    const preset = getTerminalTheme(settings.theme);
     const ui = preset.ui;
     return {
       id: preset.id,
@@ -586,9 +597,9 @@ export class ModuleManager {
 
   /** Call after settings change: pushes theme updates to module backends and tabs. */
   onSettingsChanged(settings: AppSettings): void {
-    const themeId = String(settings.theme || '');
-    if (themeId === this.lastThemeId) return;
-    this.lastThemeId = themeId;
+    const key = this.themeKey(settings);
+    if (key === this.lastThemeId) return;
+    this.lastThemeId = key;
     const theme = this.currentTheme();
     for (const rt of this.runtimes.values()) rt.notify({ t: 'theme', theme });
     for (const set of this.guests.values()) {

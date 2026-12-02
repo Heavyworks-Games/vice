@@ -8,12 +8,14 @@ import {
   Loader2,
   Minus,
   Palette,
+  Pencil,
   Plus,
   Search,
   Send,
   Settings,
   Sparkles,
   Trash2,
+  Wand2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -25,7 +27,7 @@ import type {
   ToolKind,
 } from '../shared/types';
 import { isMaskedSecret } from '../shared/types';
-import { getTerminalTheme, TERMINAL_THEMES } from '../shared/themes';
+import { getAllThemes, getTerminalTheme } from '../shared/themes';
 import type { TerminalThemePreset } from '../shared/themes';
 import './settings.css';
 
@@ -67,6 +69,7 @@ const SNIPPET_SCOPES: Array<{ value: ToolKind | 'all'; label: string }> = [
 ];
 
 const THEME_CATEGORIES = [
+  ['custom', 'Your Themes'],
   ['modern', 'Modern Minimal'],
   ['dark', 'Rich Dark'],
   ['light', 'Clean Light'],
@@ -80,6 +83,8 @@ interface SettingsModalProps {
   onClose: () => void;
   onSave: (patch: Partial<AppSettings>) => Promise<void>;
   onApplyThemeLive?: (themeId: TerminalThemeId) => void;
+  /** Opens the Theme Maker drawer (closes Settings): a new theme, or `editingId` to edit one. */
+  onOpenThemeMaker?: (editingId?: string) => void;
   onUpdateSnippetsLive?: (snippets: PromptSnippet[]) => void;
 }
 
@@ -209,7 +214,9 @@ const ThemeCard: React.FC<{
   preset: TerminalThemePreset;
   selected: boolean;
   onSelect: () => void;
-}> = ({ preset, selected, onSelect }) => {
+  /** Custom themes: pencil button that opens the Theme Maker. */
+  onEdit?: () => void;
+}> = ({ preset, selected, onSelect, onEdit }) => {
   const { ui, xterm: x } = preset;
   const fg = x.foreground || ui.textPrimary;
   const lines: Array<Array<[string | undefined, number]>> = [
@@ -232,7 +239,7 @@ const ThemeCard: React.FC<{
       [fg, 28],
     ],
   ];
-  return (
+  const card = (
     <button
       type="button"
       role="radio"
@@ -300,6 +307,15 @@ const ThemeCard: React.FC<{
       )}
     </button>
   );
+  if (!onEdit) return card;
+  return (
+    <div className="sx-theme-wrap">
+      {card}
+      <button type="button" className="sx-theme-edit" title="Edit in Theme Maker" onClick={onEdit}>
+        <Pencil size={11} />
+      </button>
+    </div>
+  );
 };
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -308,6 +324,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   onSave,
   onApplyThemeLive,
+  onOpenThemeMaker,
   onUpdateSnippetsLive,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance');
@@ -566,7 +583,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const previewTheme = getTerminalTheme(theme).xterm;
-  const allThemes = useMemo(() => Object.values(TERMINAL_THEMES), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const allThemes = useMemo(() => getAllThemes(), [settings.customThemes]);
   const tokens = tokenize(query);
 
   const navItems: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
@@ -682,7 +700,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div className="sx-theme-groups">
       {THEME_CATEGORIES.map(([catKey, catLabel]) => {
         const items = visibleThemes.filter((t) => t.category === catKey);
-        if (items.length === 0) return null;
+        const isCustom = catKey === 'custom';
+        if (items.length === 0 && !(isCustom && onOpenThemeMaker && !isSearching)) return null;
         return (
           <div key={catKey} className="sx-theme-group">
             <div className="sx-theme-group-head">
@@ -690,6 +709,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span className="sx-theme-count">{items.length}</span>
             </div>
             <div className="sx-theme-grid" role="radiogroup" aria-label={`${catLabel} themes`}>
+              {isCustom && onOpenThemeMaker && (
+                <button type="button" className="sx-theme sx-theme-create" onClick={() => onOpenThemeMaker()}>
+                  <span className="sx-theme-create-art">
+                    <Wand2 size={20} />
+                  </span>
+                  <span className="sx-theme-meta">
+                    <span className="sx-theme-name">Create theme</span>
+                  </span>
+                </button>
+              )}
               {items.map((preset) => (
                 <ThemeCard
                   key={preset.id}
@@ -699,6 +728,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setTheme(preset.id);
                     onApplyThemeLive?.(preset.id);
                   }}
+                  onEdit={isCustom && onOpenThemeMaker ? () => onOpenThemeMaker(preset.id) : undefined}
                 />
               ))}
             </div>

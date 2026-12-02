@@ -1,4 +1,5 @@
 import type { PreviewFileKind } from './filePreview';
+import type { CustomThemeDef } from './customThemes';
 
 export type { PreviewFileKind };
 
@@ -8,7 +9,7 @@ export type SessionStatus = 'starting' | 'running' | 'idle' | 'waiting' | 'exite
 
 export type LayoutMode = 'single' | 'split-h' | 'split-v' | 'grid';
 
-export type TerminalThemeId =
+export type BuiltinThemeId =
   | 'obsidian'
   | 'oled-black'
   | 'arc-midnight'
@@ -40,6 +41,11 @@ export type TerminalThemeId =
   | 'amber-dusk'
   | 'solarized-light'
   | 'sakura-dawn';
+
+/** Theme Maker themes (settings.customThemes). */
+export type CustomThemeId = `custom-${string}`;
+
+export type TerminalThemeId = BuiltinThemeId | CustomThemeId;
 
 export interface ClaudeProfile {
   id: string;
@@ -336,6 +342,8 @@ export interface AppSettings {
   fontSize: number;
   fontFamily: string;
   theme: TerminalThemeId;
+  /** Themes made with the Theme Maker (Settings → Appearance). */
+  customThemes?: CustomThemeDef[];
   smoothCursor: boolean;
   notifyOnWaiting: boolean;
   notifyOnDone: boolean;

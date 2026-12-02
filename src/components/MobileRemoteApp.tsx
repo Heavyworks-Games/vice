@@ -34,7 +34,7 @@ import type {
   ToolKind,
   WorkspaceFolder,
 } from '../shared/types';
-import { getTerminalTheme } from '../shared/themes';
+import { getTerminalTheme, setCustomThemes } from '../shared/themes';
 import { isPathPreviewableByName } from '../shared/filePreview';
 import {
   setRemoteFitToPhone,
@@ -195,6 +195,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   useEffect(() => {
     if (viewMode !== 'terminal' || !activeSession || !hostRef.current) return;
     const container = hostRef.current;
+    setCustomThemes(settings?.customThemes);
     const preset = getTerminalTheme(settings?.theme || 'obsidian');
 
     const term = new Terminal({
@@ -403,6 +404,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
     return historyItems.filter((h) => h.cwd.toLowerCase() === norm).slice(0, 60);
   }, [historyItems, selectedFolder]);
 
+  setCustomThemes(settings?.customThemes);
   const activeTheme = getTerminalTheme(settings?.theme || 'obsidian');
 
   return (

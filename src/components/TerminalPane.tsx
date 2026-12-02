@@ -404,6 +404,8 @@ interface TerminalPaneProps {
   fontSize: number;
   fontFamily: string;
   themeId: TerminalThemeId;
+  /** Bumps when custom theme colors change under the same id (Theme Maker live preview / edits). */
+  themeVersion?: number;
   smoothCursor: boolean;
   /** The pane's chips and Prompts / Find go to the status bar while it is the focused pane. */
   infoInStatusBar?: boolean;
@@ -589,6 +591,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   fontSize,
   fontFamily,
   themeId,
+  themeVersion = 0,
   smoothCursor,
   infoInStatusBar = true,
   snippets,
@@ -1242,7 +1245,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       ? { ...preset.xterm, cursor: 'rgba(0,0,0,0)', cursorAccent: 'rgba(0,0,0,0)' }
       : preset.xterm;
     requestAnimationFrame(fitTerminalSafe);
-  }, [fontSize, fontFamily, themeId, smoothCursor, fitTerminalSafe]);
+  }, [fontSize, fontFamily, themeId, themeVersion, smoothCursor, fitTerminalSafe]);
 
   useEffect(() => {
     if (focused && !hidden) {

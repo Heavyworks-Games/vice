@@ -6,6 +6,7 @@ import { app, safeStorage } from 'electron';
 import { FileStatCache, writeFileAtomicSync } from './fsUtil';
 import { isInsideRoot, isStrictChildOf, isUncOrDevicePath } from './pathPolicy';
 import { isMaskedSecret } from '../../src/shared/types';
+import { sanitizeCustomThemes } from '../../src/shared/customThemes';
 import type {
   AppSettings,
   ClaudeProfile,
@@ -62,6 +63,7 @@ const RENDERER_SETTABLE_KEYS = new Set<keyof AppSettings>([
   'fontSize',
   'fontFamily',
   'theme',
+  'customThemes',
   'smoothCursor',
   'notifyOnWaiting',
   'notifyOnDone',
@@ -201,6 +203,12 @@ export function sanitizeRendererSettingsPatch(input: unknown): {
         continue;
       }
       patch[key] = value;
+    } else if (key === 'customThemes') {
+      if (!Array.isArray(value)) {
+        rejected.push(rawKey);
+        continue;
+      }
+      patch[key] = sanitizeCustomThemes(value);
     } else if (key === 'chatAliases' || key === 'savedWorkspace') {
       if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
         rejected.push(rawKey);

@@ -40,6 +40,7 @@ import {
   Settings,
   Smartphone,
   Square,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -113,7 +114,16 @@ import { CommandPalette } from './components/CommandPalette';
 import { NewTabModal } from './components/NewTabModal';
 import { ViceLogo } from './components/ViceLogo';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './components/ToolIcons';
-import { getTerminalTheme, TERMINAL_THEMES } from './shared/themes';
+import {
+  getAllThemes,
+  getTerminalTheme,
+  setCustomThemes,
+  setThemeDraft,
+  themeRegistryVersion,
+} from './shared/themes';
+import type { TerminalThemePreset } from './shared/themes';
+import type { CustomThemeDef } from './shared/customThemes';
+import { ThemeEditor } from './components/ThemeEditor';
 import { isRemoteBrowserMode } from './remote/webTransport';
 import { resolveChatTitle } from './shared/chatTitle';
 
@@ -815,6 +825,9 @@ export default function App() {
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [themePopoverOpen, setThemePopoverOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  /** Theme Maker drawer: edit a custom theme (editingId) or start a new one from baseId. */
+  const [themeMaker, setThemeMaker] = useState<{ editingId?: string; baseId: string; key: number } | null>(null);
+  const [themeDraft, setThemeDraftState] = useState<TerminalThemePreset | null>(null);
   const [accountsModalOpen, setAccountsModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
@@ -2703,10 +2716,52 @@ export default function App() {
     return m;
   }, [gitDiffTabs]);
 
+  // Keep the shared theme registry in step with settings.customThemes and the Theme Maker draft
+  // (synchronous, so every getTerminalTheme() during this render sees them).
+  setCustomThemes(settings?.customThemes);
+  setThemeDraft(themeDraft);
+  const themeVersion = themeRegistryVersion();
+  const effectiveThemeId = themeDraft?.id ?? settings?.theme;
   const activeTheme = useMemo(
-    () => getTerminalTheme(settings?.theme),
+    () => getTerminalTheme(effectiveThemeId),
+    // themeVersion: custom theme colors can change under the same id
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [effectiveThemeId, themeVersion]
+  );
+  const allThemes = useMemo(
+    () => getAllThemes(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings?.customThemes]
+  );
+
+  const openThemeMaker = useCallback(
+    (editingId?: string) => {
+      setThemePopoverOpen(false);
+      setSettingsModalOpen(false);
+      setThemeMaker({ editingId, baseId: settings?.theme || 'obsidian', key: Date.now() });
+    },
     [settings?.theme]
   );
+
+  const saveCustomTheme = useCallback(async (def: CustomThemeDef) => {
+    const prev = settingsRef.current;
+    if (!prev) return;
+    const list = (prev.customThemes || []).filter((t) => t.id !== def.id);
+    const existing = (prev.customThemes || []).find((t) => t.id === def.id);
+    const next = existing ? (prev.customThemes || []).map((t) => (t.id === def.id ? def : t)) : [...list, def];
+    const saved = await window.termdesk.updateSettings({ customThemes: next, theme: def.id });
+    setSettings(saved);
+  }, []);
+
+  const deleteCustomTheme = useCallback(async (id: string) => {
+    const prev = settingsRef.current;
+    if (!prev) return;
+    const next = (prev.customThemes || []).filter((t) => t.id !== id);
+    const patch: Partial<AppSettings> = { customThemes: next };
+    if (prev.theme === id) patch.theme = 'obsidian';
+    const saved = await window.termdesk.updateSettings(patch);
+    setSettings(saved);
+  }, []);
 
   const shellThemeVars = useMemo(
     () =>
@@ -2981,7 +3036,7 @@ export default function App() {
   const paneFontSize = settings?.fontSize || 13;
   const paneFontFamily =
     settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace";
-  const paneThemeId = settings?.theme || 'obsidian';
+  const paneThemeId = effectiveThemeId || 'obsidian';
   const paneSmoothCursor = settings?.smoothCursor !== false;
   const paneSnippets = settings?.snippets || EMPTY_SNIPPETS;
   const settingsProfiles = settings?.profiles;
@@ -3008,6 +3063,7 @@ export default function App() {
       fontSize={paneFontSize}
       fontFamily={paneFontFamily}
       themeId={paneThemeId}
+      themeVersion={themeVersion}
       smoothCursor={paneSmoothCursor}
       infoInStatusBar={settings?.paneInfoInStatusBar !== false}
       snippets={paneSnippets}
@@ -4160,17 +4216,19 @@ export default function App() {
             {themePopoverOpen && (
               <div className="dropdown-menu theme-popover">
                 <div className="dropdown-header">
-                  Themes ({Object.keys(TERMINAL_THEMES).length}) · Live Apply
+                  Themes ({allThemes.length}) · Live Apply
                 </div>
                 <div className="theme-popover-scroll">
                   {(
                     [
+                      ['custom', 'Your Themes'],
                       ['modern', 'Modern Minimal'],
                       ['dark', 'Rich Dark'],
                       ['light', 'Clean Light'],
                     ] as const
                   ).map(([catKey, catLabel]) => {
-                    const list = Object.values(TERMINAL_THEMES).filter((t) => t.category === catKey);
+                    const list = allThemes.filter((t) => t.category === catKey);
+                    if (list.length === 0) return null;
                     return (
                       <div key={catKey} className="theme-popover-group">
                         <div className="theme-popover-group-title">{catLabel}</div>
@@ -4193,6 +4251,20 @@ export default function App() {
                                   ))}
                                 </span>
                                 <span className="theme-pop-name">{preset.name}</span>
+                                {preset.category === 'custom' && (
+                                  <span
+                                    role="button"
+                                    tabIndex={-1}
+                                    className="theme-pop-edit"
+                                    title="Edit in Theme Maker"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openThemeMaker(preset.id);
+                                    }}
+                                  >
+                                    <Pencil size={11} />
+                                  </span>
+                                )}
                               </button>
                             );
                           })}
@@ -4200,6 +4272,16 @@ export default function App() {
                       </div>
                     );
                   })}
+                </div>
+                <div className="theme-pop-actions">
+                  <button className="btn sm" onClick={() => openThemeMaker()}>
+                    <Wand2 size={12} /> Create theme
+                  </button>
+                  {activeTheme.category === 'custom' && (
+                    <button className="btn sm" onClick={() => openThemeMaker(activeTheme.id)}>
+                      <Pencil size={12} /> Edit current
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -5010,12 +5092,26 @@ export default function App() {
         />
       )}
 
+      {themeMaker && settings && (
+        <ThemeEditor
+          key={themeMaker.key}
+          editing={settings.customThemes?.find((t) => t.id === themeMaker.editingId)}
+          base={getTerminalTheme(themeMaker.baseId as TerminalThemeId)}
+          themes={allThemes}
+          onPreview={setThemeDraftState}
+          onSave={saveCustomTheme}
+          onDelete={deleteCustomTheme}
+          onClose={() => setThemeMaker(null)}
+        />
+      )}
+
       {settingsModalOpen && settings && (
         <SettingsModal
           settings={settings}
           tools={tools}
           onClose={() => setSettingsModalOpen(false)}
           onApplyThemeLive={handleApplyTheme}
+          onOpenThemeMaker={openThemeMaker}
           onUpdateSnippetsLive={(nextSnippets) => {
             setSettings((prev) => (prev ? { ...prev, snippets: nextSnippets } : prev));
             window.termdesk
@@ -5101,6 +5197,7 @@ export default function App() {
           onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
           onRefreshHistory={refreshHistory}
           onSelectTheme={handleApplyTheme}
+          onOpenThemeMaker={() => openThemeMaker()}
           onInjectSnippet={(snip) => {
             const targetId = focusedSessionIdRef.current;
             if (!targetId) return;

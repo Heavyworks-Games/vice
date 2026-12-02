@@ -1,7 +1,8 @@
 import type { ITheme } from '@xterm/xterm';
-import type { TerminalThemeId } from './types';
+import type { BuiltinThemeId, TerminalThemeId } from './types';
+import { customThemeToPreset, sanitizeCustomThemes } from './customThemes';
 
-export type ThemeCategory = 'modern' | 'dark' | 'light';
+export type ThemeCategory = 'modern' | 'dark' | 'light' | 'custom';
 
 export interface ThemeUiTokens {
   bgRoot: string;
@@ -59,7 +60,7 @@ const LIGHT_TEXT_BORDER = {
   isLight: true,
 } as const;
 
-export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
+export const TERMINAL_THEMES: Record<BuiltinThemeId, TerminalThemePreset> = {
   /* ===================== MODERN MINIMAL ===================== */
   obsidian: {
     id: 'obsidian',
@@ -1644,6 +1645,55 @@ export const TERMINAL_THEMES: Record<TerminalThemeId, TerminalThemePreset> = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Custom themes registry (Theme Maker). Both processes keep it in step with
+// settings.customThemes; the Theme Maker also puts its unsaved draft here so the whole app
+// previews it live. getTerminalTheme() stays a plain synchronous lookup for every caller.
+// ---------------------------------------------------------------------------
+
+let customPresets = new Map<string, TerminalThemePreset>();
+let customSource: unknown = undefined;
+let draftPreset: TerminalThemePreset | null = null;
+let registryVersion = 0;
+
+/** Replace the custom themes (pass settings.customThemes). Cheap when the list is unchanged. */
+export function setCustomThemes(list: unknown): void {
+  if (list === customSource) return;
+  customSource = list;
+  const next = new Map<string, TerminalThemePreset>();
+  for (const t of sanitizeCustomThemes(list)) next.set(t.id, customThemeToPreset(t));
+  customPresets = next;
+  registryVersion++;
+}
+
+/** Live preview of an unsaved theme (null ends it). While set, getTerminalTheme(draft.id) returns it. */
+export function setThemeDraft(preset: TerminalThemePreset | null): void {
+  if (preset === draftPreset) return;
+  draftPreset = preset;
+  registryVersion++;
+}
+
+/** Changes whenever a custom theme or the draft changes (use it as a dependency). */
+export function themeRegistryVersion(): number {
+  return registryVersion;
+}
+
+export function getCustomThemePresets(): TerminalThemePreset[] {
+  return [...customPresets.values()];
+}
+
+/** Built-in themes followed by custom ones. */
+export function getAllThemes(): TerminalThemePreset[] {
+  return [...Object.values(TERMINAL_THEMES), ...customPresets.values()];
+}
+
+export function isBuiltinThemeId(id: unknown): id is BuiltinThemeId {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(TERMINAL_THEMES, id);
+}
+
 export function getTerminalTheme(id?: TerminalThemeId): TerminalThemePreset {
-  return (id && TERMINAL_THEMES[id]) || TERMINAL_THEMES.obsidian;
+  if (!id) return TERMINAL_THEMES.obsidian;
+  if (draftPreset && draftPreset.id === id) return draftPreset;
+  if (isBuiltinThemeId(id)) return TERMINAL_THEMES[id];
+  return customPresets.get(id) || TERMINAL_THEMES.obsidian;
 }

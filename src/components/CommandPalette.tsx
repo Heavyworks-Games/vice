@@ -30,7 +30,7 @@ import type {
   WorkspaceFolder,
   WorkspacePreset,
 } from '../shared/types';
-import { TERMINAL_THEMES } from '../shared/themes';
+import { getAllThemes } from '../shared/themes';
 import { ToolLogo } from './ToolIcons';
 import { PreviewFileIcon } from './PreviewPane';
 import { ModuleIcon } from './ModulePane';
@@ -73,6 +73,8 @@ interface CommandPaletteProps {
   onOpenSettings: () => void;
   onRefreshHistory: () => void;
   onSelectTheme?: (themeId: TerminalThemeId) => void;
+  /** Opens the Theme Maker (new theme from the current one). */
+  onOpenThemeMaker?: () => void;
   onInjectSnippet?: (snippet: PromptSnippet) => void;
   /** Enabled modules with a tab UI ("Open module: <name>"). */
   modules?: InstalledModule[];
@@ -109,6 +111,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSettings,
   onRefreshHistory,
   onSelectTheme,
+  onOpenThemeMaker,
   onInjectSnippet,
   modules = [],
   onOpenModule,
@@ -419,8 +422,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
+    if (onOpenThemeMaker) {
+      list.push({
+        id: 'theme-maker',
+        group: 'Themes',
+        label: 'Create custom theme…',
+        sublabel: 'Theme Maker',
+        icon: <Palette size={14} color="var(--accent-primary)" />,
+        run: () => onOpenThemeMaker(),
+      });
+    }
     if (onSelectTheme) {
-      for (const preset of Object.values(TERMINAL_THEMES)) {
+      for (const preset of getAllThemes()) {
         list.push({
           id: `theme-${preset.id}`,
           group: 'Themes',
@@ -482,6 +495,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSpecificFile,
     onOpenGitDiffTab,
     onSelectTheme,
+    onOpenThemeMaker,
     snippets,
     presets,
     chatAliases,
