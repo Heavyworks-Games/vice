@@ -945,6 +945,8 @@ export interface TermDeskAPI {
 
   // Live Context Meter & Daily / 5h Usage (0 extra LLM tokens)
   getSessionContextUsage: (sessionId: string) => Promise<SessionContextUsage>;
+  /** The history chat a terminal session shows (null = not known yet), for the sidebar highlight. */
+  getSessionChatId: (sessionId: string) => Promise<{ tool: 'claude' | 'codex' | 'agy'; chatId: string } | null>;
   getDailyUsageSummary: (force?: boolean) => Promise<DailyUsageSummary>;
 
   // Project File Explorer & Quick Open (Ctrl+P)

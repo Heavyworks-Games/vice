@@ -58,6 +58,10 @@ interface SidebarProps {
   visibleSessionIds: Set<string>;
   /** Sessions whose tab was closed while they kept running (in no pane group). */
   closedSessionIds?: Set<string>;
+  /** The terminal tab the user is on (highlighted in the Active list). */
+  focusedSessionId?: string | null;
+  /** `tool:chatId` of the chat that tab shows (highlighted in History when it is listed). */
+  currentChatKey?: string | null;
   profiles: ClaudeProfile[];
   activeProfile: ClaudeProfile;
   chatAliases: Record<string, string>;
@@ -311,6 +315,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   sessions,
   visibleSessionIds,
   closedSessionIds,
+  focusedSessionId = null,
+  currentChatKey = null,
   profiles,
   activeProfile,
   chatAliases,
@@ -377,6 +383,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
   } | null>(null);
   const historyRowMenuRef = useRef<HTMLDivElement | null>(null);
+  const shellRef = useRef<HTMLElement | null>(null);
+
+  // Switching to a tab brings its chat (or its Active row) into view once; the user's own
+  // scrolling is left alone until the focused chat changes again.
+  useEffect(() => {
+    if (!currentChatKey && !focusedSessionId) return;
+    const raf = requestAnimationFrame(() => {
+      const row = shellRef.current?.querySelector<HTMLElement>('.hist-row.current, .sb-sess-row.current');
+      row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [currentChatKey, focusedSessionId]);
 
   const [flagsOpen, setFlagsOpen] = useState(false);
   const [claudePermMode, setClaudePermMode] = useState('');
@@ -701,11 +719,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const branch = item.gitBranch && !/^(main|master)$/i.test(item.gitBranch) ? item.gitBranch : '';
     const isMenuOpen =
       historyRowMenu?.item.id === item.id && historyRowMenu.item.tool === item.tool;
+    const isCurrent = currentChatKey === chatKey;
 
     return (
       <div
         key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
-        className={`hist-row has-actions ${isPinned ? 'pinned' : ''} ${isMenuOpen ? 'menu-open' : ''}`}
+        className={`hist-row has-actions ${isPinned ? 'pinned' : ''} ${isMenuOpen ? 'menu-open' : ''} ${
+          isCurrent ? 'current' : ''
+        }`}
+        aria-current={isCurrent ? 'true' : undefined}
         role="button"
         tabIndex={0}
         onClick={() => {
@@ -988,7 +1010,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // ---------------------------------------------------------------- render
 
   return (
-    <aside className="sidebar-shell pure-terminal sb-v2" style={{ width }}>
+    <aside ref={shellRef} className="sidebar-shell pure-terminal sb-v2" style={{ width }}>
       {/* Header: folder picker + New split button, then the view switcher */}
       <div className="workspace-bar sb-header">
         <div className="sb-header-row sb-proj-row">
@@ -1807,7 +1829,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         e.dataTransfer.setData('application/x-termdesk-session', sess.id);
                         e.dataTransfer.effectAllowed = 'move';
                       }}
-                      className={`folder-row sb-sess-row status-${sess.status} ${isOnScreen ? 'on-screen' : ''}`}
+                      className={`folder-row sb-sess-row status-${sess.status} ${isOnScreen ? 'on-screen' : ''} ${
+                        sess.id === focusedSessionId ? 'current' : ''
+                      }`}
+                      aria-current={sess.id === focusedSessionId ? 'true' : undefined}
                       role="button"
                       tabIndex={0}
                       onClick={() => onFocusSession(sess.id)}

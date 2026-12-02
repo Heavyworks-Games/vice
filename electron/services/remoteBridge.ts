@@ -2146,6 +2146,8 @@ export class RemoteBridge extends EventEmitter {
       }
       case 'gitListWorktrees':
         return gitListWorktrees(this.requireAllowedPath(String(args[0] || '')));
+      case 'getSessionChatId':
+        return this.ptyManager.getSessionChatId(String(args[0] || ''));
       case 'getSessionContextUsage':
         return getSessionContextUsage(String(args[0] || ''), this.ptyManager, this.settingsStore);
       case 'getDailyUsageSummary':

@@ -2704,6 +2704,32 @@ export default function App() {
     return m;
   }, [sessions]);
 
+  // The history chat shown by the focused terminal tab, highlighted in the sidebar. Asked again
+  // when the tab's status changes or history is rescanned: a brand-new Claude chat only gets its
+  // id once Claude has written its transcript.
+  const focusedTerminal = focusedSessionId ? sessionMap.get(focusedSessionId) : undefined;
+  const focusedTerminalId = focusedTerminal?.id || null;
+  const focusedTerminalStatus = focusedTerminal?.status;
+  const [currentChatKey, setCurrentChatKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusedTerminalId) {
+      setCurrentChatKey(null);
+      return;
+    }
+    let cancelled = false;
+    window.termdesk
+      .getSessionChatId(focusedTerminalId)
+      .then((r) => {
+        if (!cancelled) setCurrentChatKey(r ? `${r.tool}:${r.chatId}` : null);
+      })
+      .catch(() => {
+        if (!cancelled) setCurrentChatKey(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [focusedTerminalId, focusedTerminalStatus, historyItems]);
+
   const previewTabMap = useMemo(() => {
     const m = new Map<string, PreviewTab>();
     for (const t of previewTabs) m.set(t.id, t);
@@ -4321,6 +4347,8 @@ export default function App() {
               historyItems={historyItems}
               sessions={sessions}
               visibleSessionIds={visibleSessionSet}
+              focusedSessionId={focusedTerminalId}
+              currentChatKey={currentChatKey}
               closedSessionIds={hiddenTabIds}
               profiles={settings?.profiles || [activeProfile]}
               activeProfile={activeProfile}

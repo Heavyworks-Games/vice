@@ -1094,6 +1094,9 @@ function registerIpc(): void {
   ipcMain.handle('usage:sessionContext', (_e, sessionId: string) =>
     getSessionContextUsage(sessionId, ptyManager, settingsStore)
   );
+  ipcMain.handle('session:chatId', (_e, sessionId: string) =>
+    ptyManager.getSessionChatId(String(sessionId || ''))
+  );
   ipcMain.handle('usage:dailySummary', (_e, force?: boolean) =>
     getDailyUsageSummary(settingsStore, Boolean(force))
   );

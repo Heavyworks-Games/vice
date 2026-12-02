@@ -1134,6 +1134,32 @@ export class PtyManager extends EventEmitter {
     return CLAUDE_SESSION_ID_RE.test(id) ? id : undefined;
   }
 
+  /**
+   * The history chat this terminal is showing (to highlight it in the sidebar), or null when it
+   * isn't known yet. Claude: the transcript Vice attributed to this session (also new chats, once
+   * Claude has written its file; follows /clear successors), else the resumed id. Codex / AGY: the
+   * resumed id only. A fork is a new chat, so its source id is never reported.
+   */
+  getSessionChatId(sessionId: string): { tool: 'claude' | 'codex' | 'agy'; chatId: string } | null {
+    const live = this.sessions.get(sessionId);
+    if (!live) return null;
+    const tool = live.meta.tool;
+    if (tool !== 'claude' && tool !== 'codex' && tool !== 'agy') return null;
+    if (tool === 'claude') {
+      this.resolveClaudeSessionFile(sessionId);
+      // Only a latched (attributed) transcript: the unattributed "freshest file" guess could be
+      // another session's chat.
+      const file = live.claudeSessionFile;
+      if (file) {
+        const id = path.basename(file, '.jsonl');
+        if (CLAUDE_SESSION_ID_RE.test(id)) return { tool, chatId: id };
+      }
+    }
+    const resumeId = live.meta.resumeId;
+    if (resumeId && !live.request.forkSession && !live.request.continueLatest) return { tool, chatId: resumeId };
+    return null;
+  }
+
   restart(sessionId: string): TerminalSession | null {
     const live = this.sessions.get(sessionId);
     if (!live) return null;
