@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, CornerDownLeft, Hourglass, Square, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Square, X } from 'lucide-react';
 import type {
   ActivityActionPayload,
   ActivityCardView,
@@ -35,6 +35,16 @@ const JUMP_BUTTON_CLEARANCE = 42;
 const LEAVE_MS = 320;
 /** Items shown per card (newest last); older ones become "+N earlier". */
 const VISIBLE_ITEMS = 8;
+/** Steps a checklist card shows at once. */
+const CHECKLIST_ITEMS = 12;
+
+/** The steps to show: all of them, or a window that starts just above the first unfinished one. */
+function checklistWindow(items: ActivityItemView[]): ActivityItemView[] {
+  if (items.length <= CHECKLIST_ITEMS) return items;
+  const open = items.findIndex((i) => i.status === 'running' || i.status === 'waiting' || i.status === 'error');
+  const start = Math.max(0, Math.min((open < 0 ? items.length : open) - 2, items.length - CHECKLIST_ITEMS));
+  return items.slice(start, start + CHECKLIST_ITEMS);
+}
 
 const TERMINAL_STATUSES = new Set<ActivityStatus>(['done', 'error', 'stopped']);
 
@@ -127,7 +137,9 @@ function keepFocus(e: React.MouseEvent): void {
   e.preventDefault();
 }
 
-const ItemGlyph: React.FC<{ status: ActivityItemView['status'] }> = ({ status }) => {
+const ItemGlyph: React.FC<{ status: ActivityItemView['status']; checklist?: boolean }> = ({ status, checklist }) => {
+  // checklist: a step still to do is an empty circle, a skipped one a dash
+  if (checklist && status === 'waiting') return <Circle size={10} className="act-glyph is-todo" aria-label="to do" />;
   switch (status) {
     case 'running':
       return <span className="act-spinner" aria-label="running" />;
@@ -184,14 +196,15 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
     restoreFocus();
   };
 
-  const shown = card.items.slice(-VISIBLE_ITEMS);
+  // a checklist shows its steps from the top (a window around the current step when long)
+  const shown = card.checklist ? checklistWindow(card.items) : card.items.slice(-VISIBLE_ITEMS);
   const earlier = card.items.length - shown.length + card.droppedItems;
   const elapsed = (card.endedAt ?? now) - card.createdAt;
   // No "0s" on cards that were shown already finished
   const showElapsed = card.status !== 'idle' && !(card.endedAt !== undefined && elapsed < 1000);
 
   return (
-    <section className={`act-card is-${card.status}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
+    <section className={`act-card is-${card.status}${card.checklist ? ' is-checklist' : ''}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
       {label && (
         <button
           type="button"
@@ -227,7 +240,10 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
 
       {(shown.length > 0 || earlier > 0) && (
         <ol className="act-items">
-          {earlier > 0 && <li className="act-earlier">+{earlier} earlier</li>}
+          {earlier > 0 && !card.checklist && <li className="act-earlier">+{earlier} earlier</li>}
+          {card.checklist && shown.length > 0 && card.items.indexOf(shown[0]) > 0 && (
+            <li className="act-earlier">{card.items.indexOf(shown[0])} done above</li>
+          )}
           {shown.map((it, i) => {
             const time =
               it.durationMs !== undefined
@@ -238,7 +254,7 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
             return (
               <li key={`${it.id}-${i}`} className={`act-item is-${it.status}`}>
                 <span className="act-item-glyph">
-                  <ItemGlyph status={it.status} />
+                  <ItemGlyph status={it.status} checklist={card.checklist} />
                 </span>
                 <span className="act-item-label" title={it.label}>
                   {it.label}
@@ -254,6 +270,9 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
               </li>
             );
           })}
+          {card.checklist && shown.length > 0 && card.items.indexOf(shown[shown.length - 1]) < card.items.length - 1 && (
+            <li className="act-earlier">+{card.items.length - 1 - card.items.indexOf(shown[shown.length - 1])} more</li>
+          )}
         </ol>
       )}
 
@@ -351,7 +370,13 @@ const ActivityPill: React.FC<{ card: ActivityCardView; leaving?: boolean; onExpa
     <ModuleIcon id={card.moduleId} iconUrl={card.iconUrl} size={14} className="act-icon" />
     <span className="act-pill-title">{card.title}</span>
     {card.question ? <span className="act-pill-question">Question</span> : <StatusPill status={card.status} />}
-    {card.items.length > 0 && <span className="act-pill-count">{card.items.length + card.droppedItems}</span>}
+    {card.items.length > 0 && (
+      <span className="act-pill-count">
+        {card.checklist
+          ? `${card.items.filter((i) => i.status === 'done' || i.status === 'stopped').length}/${card.items.length}`
+          : card.items.length + card.droppedItems}
+      </span>
+    )}
     <ChevronUp size={12} className="act-pill-chevron" />
   </button>
 );
@@ -482,6 +507,21 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
     setOpenAt(prune);
     for (const k of Array.from(autoDoneRef.current.keys())) if (!cards.has(k)) autoDoneRef.current.delete(k);
   }, [cards]);
+
+  // A checklist (a module's step list) starts expanded, so its steps are visible while the agent
+  // works; once the user collapses it, it stays a pill.
+  const openedChecklists = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = list.filter((c) => c.checklist && !openedChecklists.current.has(c.key));
+    for (const k of Array.from(openedChecklists.current)) if (!cards.has(k)) openedChecklists.current.delete(k);
+    if (!fresh.length) return;
+    for (const c of fresh) openedChecklists.current.add(c.key);
+    setOpenAt((prev) => {
+      const next = new Map(prev);
+      for (const c of fresh) next.set(c.key, Date.now());
+      return next;
+    });
+  }, [list, cards]);
 
   // autoCollapseMs: collapse once per final status (a later manual expand sticks)
   useEffect(() => {

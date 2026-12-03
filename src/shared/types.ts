@@ -783,6 +783,8 @@ export interface ActivityCardView {
   question?: { id: string; text: string; options: string[]; allowText: boolean; placeholder?: string };
   actions: Array<{ id: string; label: string; kind: 'primary' | 'danger' | 'default' }>;
   autoCollapseMs?: number;
+  /** A step list: every step is shown (pending ones as empty circles, finished ones struck through). */
+  checklist?: boolean;
   /** Epoch ms: first shown. */
   createdAt: number;
   /** Epoch ms: when the status last became done / error / stopped (undefined while active). */

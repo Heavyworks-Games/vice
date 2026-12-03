@@ -201,6 +201,7 @@ export class ActivityStore {
     if (q) view.question = q;
     const ac = epoch(raw.autoCollapseMs);
     if (ac !== undefined) view.autoCollapseMs = Math.min(ac, 24 * 3600_000);
+    if (raw.checklist === true) view.checklist = true;
     if (TERMINAL.has(st)) view.endedAt = prev && TERMINAL.has(prev.view.status) && prev.view.endedAt ? prev.view.endedAt : Date.now();
     const rec: CardRecord = { view };
     const iconModuleId = text(raw.iconModuleId, 100, 'iconModuleId');
@@ -252,6 +253,10 @@ export class ActivityStore {
       const ac = epoch(p.autoCollapseMs);
       if (ac !== undefined) next.autoCollapseMs = Math.min(ac, 24 * 3600_000);
       else delete next.autoCollapseMs;
+    }
+    if (has('checklist')) {
+      if (p.checklist === true) next.checklist = true;
+      else delete next.checklist;
     }
     if (has('iconModuleId')) iconModuleId = text(p.iconModuleId, 100, 'iconModuleId') || undefined;
     if (has('iconDataUrl')) iconUrl = iconDataUrl(p.iconDataUrl);

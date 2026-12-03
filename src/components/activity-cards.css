@@ -466,3 +466,26 @@
     transition: none;
   }
 }
+
+/* Checklist cards (a module's step list): pending steps are empty circles, finished ones struck through */
+.act-glyph.is-todo {
+  color: var(--text-muted);
+}
+.act-card.is-checklist .act-item-label {
+  flex-shrink: 1;
+  max-width: none;
+  font-family: inherit;
+  font-size: 12px;
+}
+.act-card.is-checklist .act-item-detail:empty {
+  display: none;
+}
+.act-card.is-checklist .act-item.is-done .act-item-label,
+.act-card.is-checklist .act-item.is-stopped .act-item-label {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-muted) 70%, transparent);
+}
+.act-card.is-checklist .act-item.is-running .act-item-label {
+  font-weight: 600;
+}
