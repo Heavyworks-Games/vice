@@ -1434,15 +1434,24 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
           effectiveMax >= 1_000_000
             ? `${effectiveMax / 1_000_000}M`
             : `${Math.round(effectiveMax / 1_000)}k`;
+        const model = `Model: ${ctxUsage.model || 'Claude'}`;
+        const output = `Output: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${ctxUsage.turns} turns`;
+        // Window size unknown: show what is used, never a guessed limit
+        if (ctxUsage.limitEstimated) {
+          return (
+            <span
+              className="ctx-usage-pill pane-chip"
+              title={`Context: ${ctxUsage.contextTokens.toLocaleString()} tokens (window size unknown)\n${model}\n${output}`}
+            >
+              <span>{ctxLabel} context</span>
+            </span>
+          );
+        }
         const levelClass = effectivePct >= 85 ? 'critical' : effectivePct >= 65 ? 'warn' : '';
         return (
           <span
             className={`ctx-usage-pill pane-chip ${levelClass}`}
-            title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\nModel: ${
-              ctxUsage.model || 'Claude'
-            }\nOutput: ${Math.round(ctxUsage.outputTokens / 1000)}k · ${
-              ctxUsage.turns
-            } turns · 0 extra tokens`}
+            title={`Context: ${ctxUsage.contextTokens.toLocaleString()} / ${effectiveMax.toLocaleString()} tokens (${effectivePct}%)\n${model}\n${output}`}
           >
             <span className="ctx-usage-bar">
               <span

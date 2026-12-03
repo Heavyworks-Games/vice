@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { SettingsStore } from './settingsStore';
 import type { PtyManager } from './ptyManager';
@@ -116,6 +117,13 @@ function detectMaxContext(opts: {
   cwd?: string;
   lastContext: number;
 }): { maxContextTokens: number; limitEstimated: boolean } {
+  // 0) Claude Code's own auto-compact choice for this model ("compact at 400k" / "keep 1M"),
+  //     stored per account in .claude.json. This is the window Claude Code actually works with.
+  if (opts.model) {
+    const chosen = readAutoCompactWindow(opts.profileConfigDir, baseModel(opts.model));
+    if (chosen) return { maxContextTokens: chosen, limitEstimated: false };
+  }
+
   // 1) Live context limit latched directly from Claude Code's own startup banner or /model output
   if (opts.latchedPtyLimit && opts.latchedPtyLimit >= 32_000) {
     return { maxContextTokens: opts.latchedPtyLimit, limitEstimated: false };
@@ -176,15 +184,21 @@ function detectMaxContext(opts: {
     if (fromCfgModel) return { maxContextTokens: fromCfgModel, limitEstimated: false };
   }
 
-  // 6) If live context already exceeded 200k, the session is definitely using 1M context
+  // 6) If live context already exceeded 200k, the session is definitely using 1M context.
+  //    Remember it: other sessions of this model on this profile get the same window.
+  const learnKey = opts.model ? `${opts.profileConfigDir.toLowerCase()}|${baseModel(opts.model)}` : '';
   if (opts.lastContext > 200_000) {
+    if (learnKey) seenOneMillion.add(learnKey);
+    return { maxContextTokens: 1_000_000, limitEstimated: false };
+  }
+  if (learnKey && seenOneMillion.has(learnKey)) {
     return { maxContextTokens: 1_000_000, limitEstimated: false };
   }
 
-  // 7) Claude 4.6+ models on Max / Enterprise / Team subscription have 1M context natively
+  // 7) Opus / Sonnet 4.6 and newer on Max / Enterprise / Team subscription have 1M context natively
   if (
     opts.model &&
-    /opus-4-6|sonnet-4-6|opus-4-7|sonnet-4-7/i.test(opts.model) &&
+    hasNativeOneMillion(opts.model) &&
     opts.planHint &&
     /max|enterprise|team/i.test(opts.planHint)
   ) {
@@ -192,6 +206,70 @@ function detectMaxContext(opts: {
   }
 
   return { maxContextTokens: 200_000, limitEstimated: true };
+}
+
+type CompactOffers = Record<string, Record<string, { resolved?: { tokens?: unknown } }>>;
+const compactOfferCache = new Map<string, { mtimeMs: number; size: number; account?: string; offers?: CompactOffers }>();
+
+/** .claude.json of a Claude profile: inside CLAUDE_CONFIG_DIR, or ~/.claude.json for the default profile. */
+function claudeJsonFiles(configDir: string): string[] {
+  const files = [path.join(configDir, '.claude.json')];
+  const def = path.join(os.homedir(), '.claude');
+  if (path.resolve(configDir).toLowerCase() === path.resolve(def).toLowerCase()) {
+    files.push(path.join(os.homedir(), '.claude.json'));
+  }
+  return files;
+}
+
+/** The context window the user picked in Claude Code's auto-compact offer for this model, if any. */
+export function readAutoCompactWindow(configDir: string, model: string): number | undefined {
+  for (const file of claudeJsonFiles(configDir)) {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      continue;
+    }
+    let hit = compactOfferCache.get(file);
+    if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
+      const parsed = readJsonSafe(file);
+      const oauth = parsed?.oauthAccount as Record<string, unknown> | undefined;
+      hit = {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        account: typeof oauth?.accountUuid === 'string' ? oauth.accountUuid : undefined,
+        offers:
+          parsed?.autoCompactOffer && typeof parsed.autoCompactOffer === 'object'
+            ? (parsed.autoCompactOffer as CompactOffers)
+            : undefined,
+      };
+      compactOfferCache.set(file, hit);
+    }
+    if (!hit.offers) continue;
+    // The signed-in account's choice; other accounts' only if this one has none
+    const keys = Object.keys(hit.offers).sort((a, b) => Number(b === hit!.account) - Number(a === hit!.account));
+    for (const key of keys) {
+      const tokens = Number(hit.offers[key]?.[model]?.resolved?.tokens);
+      if (Number.isFinite(tokens) && tokens >= 32_000) return tokens;
+    }
+  }
+  return undefined;
+}
+
+/** Profile + model pairs a session has been seen running past 200k (so they run with 1M). */
+const seenOneMillion = new Set<string>();
+
+function baseModel(model: string): string {
+  return model.toLowerCase().replace(/\[[^\]]*\]/g, '').trim();
+}
+
+/** claude-opus-4-6, claude-sonnet-5-5, claude-opus-5 ... : Opus or Sonnet, version 4.6 or later. */
+export function hasNativeOneMillion(model: string): boolean {
+  const m = /(opus|sonnet)-(\d+)(?:-(\d{1,2})(?!\d))?/i.exec(model);
+  if (!m) return false;
+  const major = Number(m[2]);
+  const minor = m[3] ? Number(m[3]) : 0;
+  return major > 4 || (major === 4 && minor >= 6);
 }
 
 export async function getSessionContextUsage(
