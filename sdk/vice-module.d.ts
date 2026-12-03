@@ -233,8 +233,9 @@ declare namespace ViceModule {
     /**
      * Compact, non-modal "activity" cards that Vice renders itself (theme-native, no webview),
      * anchored to the bottom-right corner of the pane that shows a given terminal session
-     * (`sessionId` = a VICE_SESSION_ID), or to the window corner when the session isn't visible /
-     * unknown. They never take focus or switch tabs. Typical use: show what an AI agent is doing
+     * (`sessionId` = a VICE_SESSION_ID) and drawn only while that tab is visible (a card with an
+     * open question shows as a pill in the window corner meanwhile). Without `sessionId` the card
+     * goes to the window corner. They never take focus or switch tabs. Typical use: show what an AI agent is doing
      * with a module's tools, ask the user a question inline, offer Stop.
      */
     activity: {

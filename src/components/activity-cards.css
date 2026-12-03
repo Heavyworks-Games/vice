@@ -55,23 +55,6 @@
   }
 }
 
-/* "Claude Code · <tab>" (window-corner cards): focuses that tab */
-.act-session-link {
-  all: unset;
-  display: block;
-  padding: 5px 10px 0;
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.act-session-link:hover {
-  color: var(--accent-primary);
-  text-decoration: underline;
-}
-
 .act-head {
   display: flex;
   align-items: center;

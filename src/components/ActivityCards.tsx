@@ -14,15 +14,18 @@ import { getModulesApi, ModuleIcon } from './ModulePane';
 import './activity-cards.css';
 
 /*
- * vice.activity.* cards (see electron/services/modules/activity.ts). A card whose sessionId is the
- * visible tab of a pane sits in that pane's bottom-right corner; every other card goes to a stack in
- * the window's bottom-right corner. Cards never take keyboard focus (mousedown is swallowed, except
- * on the answer text box) and never switch tabs on their own.
+ * vice.activity.* cards (see electron/services/modules/activity.ts). A card with a sessionId
+ * belongs to that chat: it sits in the bottom-right corner of the pane that shows that tab and is
+ * not drawn at all while the tab is not visible (it is back when the tab is). Split panes each show
+ * their own cards. Only two things use the window's bottom-right corner: cards without a sessionId,
+ * and a pill for a hidden chat whose card asks the user a question (clicking it shows that tab).
+ * Cards never take keyboard focus (mousedown is swallowed, except on the answer text box) and never
+ * switch tabs on their own.
  */
 
-/** Pane anchoring: smaller panes use the window-corner stack. */
-const MIN_PANE_W = 360;
-const MIN_PANE_H = 220;
+/** Pane anchoring: a pane smaller than this shows no cards. */
+const MIN_PANE_W = 240;
+const MIN_PANE_H = 140;
 /** Bottom / right inset inside a pane (right also clears xterm's scrollbar). */
 const INSET_BOTTOM = 12;
 const INSET_RIGHT = 18;
@@ -48,6 +51,27 @@ function checklistWindow(items: ActivityItemView[]): ActivityItemView[] {
 }
 
 const TERMINAL_STATUSES = new Set<ActivityStatus>(['done', 'error', 'stopped']);
+
+/**
+ * A card with nothing going on (finished, or idle, with no open question) is hidden after it has
+ * been on screen this long; errors stay longer. It comes back as soon as the module reports new
+ * activity on it (main keeps the card, so the module's updates keep working).
+ */
+const QUIET_HIDE_MS = 6000;
+const ERROR_HIDE_MS = 20000;
+
+function isQuiet(c: ActivityCardView): boolean {
+  if (c.question || c.items.some((i) => i.status === 'running' || (i.status === 'waiting' && !c.checklist))) return false;
+  if (TERMINAL_STATUSES.has(c.status)) return true;
+  // an idle step list is a plan the user may still be reading / editing: keep it
+  return c.status === 'idle' && !c.checklist;
+}
+
+/** What a hidden card looked like: any change here is new activity and shows it again. */
+function activitySig(c: ActivityCardView): string {
+  const last = c.items[c.items.length - 1];
+  return `${c.status}|${c.items.length + c.droppedItems}|${last?.id ?? ''}|${last?.status ?? ''}|${c.question?.id ?? ''}`;
+}
 
 const TOOL_NAME: Record<ToolKind, string> = {
   claude: 'Claude Code',
@@ -81,7 +105,7 @@ interface Placement {
   bottom: number;
   maxHeight: number;
   width: number;
-  /** Window-corner stack: show "Claude Code · <tab>" labels. */
+  /** Window-corner stack (cards without a session, question pills of hidden chats). */
   corner: boolean;
   cards: ActivityCardView[];
 }
@@ -169,9 +193,7 @@ const StatusPill: React.FC<{ status: ActivityStatus }> = ({ status }) => (
 interface CardProps {
   card: ActivityCardView;
   now: number;
-  label?: { text: string; sessionId: string };
   leaving?: boolean;
-  onFocusSession: (id: string) => void;
   onCollapse: () => void;
   onClose: () => void;
   onAction: (actionId: string) => void;
@@ -185,7 +207,7 @@ function rememberFocus(e: React.FocusEvent<HTMLInputElement>, ref: React.Mutable
   if (prev && !e.currentTarget.closest('.act-card')?.contains(prev)) ref.current = prev;
 }
 
-const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusSession, onCollapse, onClose, onAction, onAnswer, onItem }) => {
+const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onClose, onAction, onAnswer, onItem }) => {
   const [draft, setDraft] = useState('');
   const editable = Boolean(card.checklist && card.editable);
   // editable checklist: the step being reworded, and the "add a step" box
@@ -252,17 +274,6 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
 
   return (
     <section className={`act-card is-${card.status}${card.checklist ? ' is-checklist' : ''}${editable ? ' is-editable' : ''}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
-      {label && (
-        <button
-          type="button"
-          className="act-session-link"
-          tabIndex={-1}
-          title="Show this tab"
-          onClick={() => onFocusSession(label.sessionId)}
-        >
-          {label.text}
-        </button>
-      )}
       <header className="act-head">
         <ModuleIcon id={card.moduleId} iconUrl={card.iconUrl} size={18} className="act-icon" />
         <div className="act-titles">
@@ -450,7 +461,8 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
   );
 };
 
-const ActivityPill: React.FC<{ card: ActivityCardView; leaving?: boolean; onExpand: () => void }> = ({ card, leaving, onExpand }) => (
+/** `tab`: the card belongs to a chat that is not visible; the pill names it and opens that tab. */
+const ActivityPill: React.FC<{ card: ActivityCardView; leaving?: boolean; tab?: string; onExpand: () => void }> = ({ card, leaving, tab, onExpand }) => (
   <button
     type="button"
     tabIndex={-1}
@@ -459,12 +471,12 @@ const ActivityPill: React.FC<{ card: ActivityCardView; leaving?: boolean; onExpa
     onClick={onExpand}
     title={
       card.question
-        ? `${card.title} asks: ${card.question.text} — click to answer`
+        ? `${card.title} asks: ${card.question.text} — click to ${tab ? `show ${tab}` : 'answer'}`
         : `${card.title}${card.subtitle ? ` · ${card.subtitle}` : ''} — ${STATUS_TEXT[card.status]}`
     }
   >
     <ModuleIcon id={card.moduleId} iconUrl={card.iconUrl} size={14} className="act-icon" />
-    <span className="act-pill-title">{card.title}</span>
+    <span className="act-pill-title">{tab ? `${card.title} · ${tab}` : card.title}</span>
     {card.question ? <span className="act-pill-question">Question</span> : <StatusPill status={card.status} />}
     {card.items.length > 0 && (
       <span className="act-pill-count">
@@ -728,6 +740,59 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
   // ---- groups ----
   const sessionById = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
 
+  // ---- quiet cards hide themselves (see QUIET_HIDE_MS) ----
+  /** key -> activitySig when it was hidden, and when (it fades out for LEAVE_MS) */
+  const [hidden, setHidden] = useState<Map<string, { sig: string; at: number }>>(() => new Map());
+  /** key -> when the card was first seen quiet *and on screen* */
+  const quietSince = useRef(new Map<string, number>());
+
+  useEffect(() => {
+    // New activity on a hidden card: show it again
+    setHidden((prev) => {
+      let next: typeof prev | null = null;
+      for (const [k, h] of prev) {
+        const c = cards.get(k);
+        if (!c || activitySig(c) !== h.sig) (next ??= new Map(prev)).delete(k);
+      }
+      return next ?? prev;
+    });
+  }, [cards]);
+
+  useEffect(() => {
+    const t = Date.now();
+    let wake = Infinity;
+    for (const k of Array.from(quietSince.current.keys())) if (!cards.has(k)) quietSince.current.delete(k);
+    for (const c of list) {
+      const onScreen = !c.sessionId || anchors.has(c.sessionId);
+      const h = hidden.get(c.key);
+      if (h) {
+        // still fading: re-render once the fade is over so it leaves the DOM
+        if (t - h.at < LEAVE_MS) wake = Math.min(wake, h.at + LEAVE_MS);
+        quietSince.current.delete(c.key);
+        continue;
+      }
+      if (!isQuiet(c)) {
+        quietSince.current.delete(c.key);
+        continue;
+      }
+      if (!onScreen) continue; // the countdown only runs while the user can see the card
+      let since = quietSince.current.get(c.key);
+      if (since === undefined) quietSince.current.set(c.key, (since = t));
+      // the user opened it after it went quiet: they want to read it, leave it alone
+      if ((openAt.get(c.key) ?? 0) > since) continue;
+      const due = since + (c.status === 'error' ? ERROR_HIDE_MS : QUIET_HIDE_MS);
+      if (due <= t) {
+        const sig = activitySig(c);
+        setHidden((prev) => (prev.has(c.key) ? prev : new Map(prev).set(c.key, { sig, at: t })));
+      } else {
+        wake = Math.min(wake, due);
+      }
+    }
+    if (wake === Infinity) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(50, wake - t));
+    return () => window.clearTimeout(timer);
+  }, [list, cards, anchors, openAt, hidden, now]);
+
   const placements = useMemo((): Placement[] => {
     if (list.length === 0) return [];
     const vw = document.documentElement.clientWidth || window.innerWidth;
@@ -747,10 +812,18 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       cards: [],
     };
     for (const c of list) {
-      const r = c.sessionId ? anchors.get(c.sessionId) : undefined;
-      const lift = c.sessionId && lifted.has(c.sessionId) ? JUMP_BUTTON_CLEARANCE : 0;
-      if (!r) {
+      const h = hidden.get(c.key);
+      if (h && Date.now() - h.at >= LEAVE_MS) continue;
+      if (!c.sessionId) {
         corner.cards.push(c);
+        continue;
+      }
+      const r = anchors.get(c.sessionId);
+      const lift = lifted.has(c.sessionId) ? JUMP_BUTTON_CLEARANCE : 0;
+      if (!r) {
+        // The chat is not on screen: its cards are not drawn. A question still waiting for the
+        // user gets a pill in the window corner, so the agent is not left blocked unnoticed.
+        if (c.question && sessionById.has(c.sessionId)) corner.cards.push(c);
         continue;
       }
       const gk = `pane:${c.sessionId}`;
@@ -761,7 +834,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
           right: vw - r.right + INSET_RIGHT,
           bottom: vh - r.bottom + INSET_BOTTOM + lift,
           maxHeight: Math.round(r.height * 0.45),
-          width: Math.min(CARD_W, r.width - INSET_RIGHT - 12),
+          width: Math.max(200, Math.min(CARD_W, r.width - INSET_RIGHT - 12)),
           corner: false,
           cards: [],
         };
@@ -789,7 +862,8 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
       }
     }
     return out;
-  }, [list, anchors, workspace, lifted]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` re-runs it when a fade ends
+  }, [list, anchors, workspace, lifted, sessionById, hidden, now]);
 
   // ---- actions ----
   const removeLocal = (key: string) =>
@@ -821,8 +895,10 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
         // Newest on top. Cards are pills until the user expands them; at most MAX_EXPANDED open
         // (the most recently expanded win).
         const newestFirst = [...g.cards].sort((a, b) => b.createdAt - a.createdAt);
+        // A hidden chat's question: always a pill, which shows that tab instead of expanding
+        const away = (c: ActivityCardView) => Boolean(c.sessionId && !anchors.has(c.sessionId));
         const open = newestFirst
-          .filter((c) => openAt.has(c.key))
+          .filter((c) => openAt.has(c.key) && !away(c))
           .sort((a, b) => (openAt.get(b.key) ?? 0) - (openAt.get(a.key) ?? 0))
           .slice(0, MAX_EXPANDED);
         const openSet = new Set(open.map((c) => c.key));
@@ -835,16 +911,12 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
             style={{ right: g.right, bottom: g.bottom, maxHeight: g.maxHeight, width: g.width }}
           >
             {expanded.map((c) => {
-              // Cards not shown in their own pane say which tab they belong to
-              const s = c.sessionId && !anchors.has(c.sessionId) ? sessionById.get(c.sessionId) : undefined;
               return (
                 <ActivityCard
                   key={c.key}
                   card={c}
                   now={now}
-                  leaving={leaving.has(c.key)}
-                  label={s ? { text: sessionLabel(s), sessionId: s.id } : undefined}
-                  onFocusSession={onFocusSession}
+                  leaving={leaving.has(c.key) || hidden.has(c.key)}
                   onCollapse={() => setCollapse(c.key, true)}
                   onClose={() => {
                     removeLocal(c.key);
@@ -870,9 +942,18 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
             })}
             {pills.length > 0 && (
               <div className="act-pills">
-                {pills.map((c) => (
-                  <ActivityPill key={c.key} card={c} leaving={leaving.has(c.key)} onExpand={() => setCollapse(c.key, false)} />
-                ))}
+                {pills.map((c) => {
+                  const s = away(c) ? sessionById.get(c.sessionId!) : undefined;
+                  return (
+                    <ActivityPill
+                      key={c.key}
+                      card={c}
+                      leaving={leaving.has(c.key) || hidden.has(c.key)}
+                      tab={s ? sessionLabel(s) : undefined}
+                      onExpand={() => (s ? onFocusSession(s.id) : setCollapse(c.key, false))}
+                    />
+                  );
+                })}
               </div>
             )}
           </div>

@@ -298,10 +298,12 @@ the module's icon and name, a live list of what is happening, an optional inline
 buttons. It is meant for "an AI agent is using my tools right now" moments.
 
 - **Placement.** With `sessionId` (a `VICE_SESSION_ID`) the card sits in the bottom-right corner of
-  the pane that shows that terminal tab, above the terminal. When that tab is not the visible tab of
-  a pane (or the pane is very small, or `sessionId` is missing / unknown) the card goes to a stack in
-  the window's bottom-right corner, labelled "Claude Code · <tab title>" (clicking the label shows
-  that tab). Several cards stack (newest on top, at most 3 expanded; the others become pills).
+  the pane that shows that terminal tab, above the terminal, and belongs to that chat: while the tab
+  is not the visible tab of a pane the card is not drawn (it is back when the tab is), so split
+  panes each show their own cards. The one exception is a card with an open `question` — it shows
+  as a pill in the window's bottom-right corner, named after its tab, and clicking it shows that
+  tab. A card without `sessionId` goes to the window's bottom-right corner. Several cards stack
+  (newest on top, at most 3 expanded; the others become pills).
 - **Never in the way.** Cards never take keyboard focus (the agent's terminal keeps it — only the
   answer text box focuses when the user clicks it), never switch tabs and never open anything.
 - **Prefer an activity card over opening your tab.** Opening your tab covers the user's chat and
