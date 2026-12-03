@@ -134,6 +134,11 @@ declare namespace ViceModule {
     /** checklist only: the user can check / uncheck, reword and add steps on the card; each change
      *  comes back as 'activity-action' with `item` and the card stays as it is until you update it */
     editable?: boolean;
+    /** a pin in the card header (next to collapse / close). The user's click comes back as
+     *  'activity-action' with actionId 'vice:pin' / 'vice:unpin' (Vice already shows the new state).
+     *  A pinned card never hides itself when quiet. Check vice.activity.supports for 'pinnable'. */
+    pinnable?: boolean;
+    pinned?: boolean;
   }
 
   interface BackendApi {
@@ -239,6 +244,8 @@ declare namespace ViceModule {
      * with a module's tools, ask the user a question inline, offer Stop.
      */
     activity: {
+      /** Card features this Vice draws, e.g. ['pinnable'] (missing on older Vice versions). */
+      readonly supports?: readonly string[];
       /** Create or replace a card (same `id` = update in place). Returns the card id. */
       show(card: ActivityCard): Promise<string>;
       /** Shallow-merge fields into an existing card (items/actions/question replace as a whole;

@@ -532,3 +532,15 @@
   background: var(--bg-root);
   padding: 0 6px;
 }
+
+/* header pin of a pinnable card */
+.act-pin {
+  opacity: 0.55;
+}
+.act-card:hover .act-pin,
+.act-pin.is-on {
+  opacity: 1;
+}
+.act-pin.is-on {
+  color: var(--accent);
+}

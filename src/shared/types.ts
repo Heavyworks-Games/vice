@@ -789,6 +789,10 @@ export interface ActivityCardView {
   /** Checklist only: the user can check / uncheck steps, reword them and add steps right on the
    *  card. Each change goes to the module as an `item` activity action; the module updates the card. */
   editable?: boolean;
+  /** A pin in the card's header (next to collapse / close); the user's click comes to the module as
+   *  'vice:pin' / 'vice:unpin'. A pinned card never hides itself when quiet. */
+  pinnable?: boolean;
+  pinned?: boolean;
   /** Epoch ms: first shown. */
   createdAt: number;
   /** Epoch ms: when the status last became done / error / stopped (undefined while active). */
@@ -807,6 +811,8 @@ export interface ActivityActionPayload {
   questionId?: string;
   answer?: string;
   dismiss?: boolean;
+  /** Pinnable card: the user pinned (true) or unpinned (false) it. */
+  pin?: boolean;
   /** Editable checklist: the user checked / unchecked (toggle), reworded (edit) or added (add) a step. */
   item?: ActivityItemEdit;
 }

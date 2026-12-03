@@ -31,6 +31,9 @@ const ANSWER_MAX = 4000;
 const PUSH_INTERVAL_MS = 100;
 /** Sent to the module when the user closes a card with its × button. */
 export const ACTIVITY_DISMISS_ACTION = 'vice:dismiss';
+/** The user clicked the header pin of a pinnable card. */
+export const ACTIVITY_PIN_ACTION = 'vice:pin';
+export const ACTIVITY_UNPIN_ACTION = 'vice:unpin';
 
 const ICON_RE = /^data:image\/(png|jpeg|jpg|gif|webp|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon)(;base64)?,/i;
 
@@ -144,7 +147,9 @@ function actions(v: unknown): ActivityCardView['actions'] {
     if (!isObj(raw)) fail(`vice.activity: actions[${i}] must be an object.`);
     const kind = (ACTION_KINDS as readonly unknown[]).includes(raw.kind) ? (raw.kind as (typeof ACTION_KINDS)[number]) : 'default';
     const actionId = id(raw.id, `actions[${i}].id`);
-    if (actionId === ACTIVITY_DISMISS_ACTION) fail(`vice.activity: action id "${ACTIVITY_DISMISS_ACTION}" is reserved.`);
+    if (actionId === ACTIVITY_DISMISS_ACTION || actionId === ACTIVITY_PIN_ACTION || actionId === ACTIVITY_UNPIN_ACTION) {
+      fail(`vice.activity: action id "${actionId}" is reserved.`);
+    }
     return { id: actionId, label: text(raw.label, 40, `actions[${i}].label`, true), kind };
   });
 }
@@ -225,6 +230,8 @@ export class ActivityStore {
     if (ac !== undefined) view.autoCollapseMs = Math.min(ac, 24 * 3600_000);
     if (raw.checklist === true) view.checklist = true;
     if (raw.editable === true) view.editable = true;
+    if (raw.pinnable === true) view.pinnable = true;
+    if (raw.pinned === true) view.pinned = true;
     if (TERMINAL.has(st)) view.endedAt = prev && TERMINAL.has(prev.view.status) && prev.view.endedAt ? prev.view.endedAt : Date.now();
     const rec: CardRecord = { view };
     const iconModuleId = text(raw.iconModuleId, 100, 'iconModuleId');
@@ -285,6 +292,11 @@ export class ActivityStore {
       if (p.editable === true) next.editable = true;
       else delete next.editable;
     }
+    for (const k of ['pinnable', 'pinned'] as const) {
+      if (!has(k)) continue;
+      if (p[k] === true) next[k] = true;
+      else delete next[k];
+    }
     if (has('iconModuleId')) iconModuleId = text(p.iconModuleId, 100, 'iconModuleId') || undefined;
     if (has('iconDataUrl')) iconUrl = iconDataUrl(p.iconDataUrl);
 
@@ -338,6 +350,17 @@ export class ActivityStore {
       rec.view = next;
       this.schedulePush(view.key);
       this.deps.deliver(view.moduleId, { cardId: view.id, questionId: q.id, answer });
+      return;
+    }
+    if (typeof payload.pin === 'boolean') {
+      if (!view.pinnable) return;
+      // Optimistic, like answers: the card shows the new state; the module confirms or changes it
+      const next = { ...view, rev: this.rev++ };
+      if (payload.pin) next.pinned = true;
+      else delete next.pinned;
+      rec.view = next;
+      this.schedulePush(view.key);
+      this.deps.deliver(view.moduleId, { cardId: view.id, actionId: payload.pin ? ACTIVITY_PIN_ACTION : ACTIVITY_UNPIN_ACTION });
       return;
     }
     if (isObj(payload.item)) {

@@ -1095,6 +1095,8 @@ function buildViceApi(): any {
         request<void>('workspace.openDiff', { folder: String(folder ?? '') }).then(() => undefined),
     },
     activity: {
+      /** Card features this Vice draws (modules feature-detect, e.g. the header pin). */
+      supports: Object.freeze(['pinnable']),
       show: (card: unknown) => {
         let plain: unknown;
         try {

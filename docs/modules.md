@@ -293,6 +293,12 @@ await vice.sessions.focus(sessionId);         // bring that tab to the front ("j
 
 ### Activity cards
 
+**Pin** (`pinnable: true`, Vice with `vice.activity.supports` containing `'pinnable'`): a pin in the
+card header next to collapse / close. The click arrives as `activity-action` with `actionId`
+`'vice:pin'` / `'vice:unpin'` and Vice already shows the new state (`pinned`); a pinned card never
+hides itself when quiet. What pinning means is up to the module (Tasks moves the card to the window
+corner by dropping its `sessionId`, so it stays in view in every chat).
+
 `vice.activity` shows a small, **non-modal card that Vice draws itself** (theme-native, no webview):
 the module's icon and name, a live list of what is happening, an optional inline question and a few
 buttons. It is meant for "an AI agent is using my tools right now" moments.

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Plus, Square, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Pin, Plus, Square, X } from 'lucide-react';
 import type {
   ActivityActionPayload,
   ActivityCardView,
@@ -61,6 +61,7 @@ const QUIET_HIDE_MS = 6000;
 const ERROR_HIDE_MS = 20000;
 
 function isQuiet(c: ActivityCardView): boolean {
+  if (c.pinned) return false; // the user pinned it to keep it in view
   if (c.question || c.items.some((i) => i.status === 'running' || (i.status === 'waiting' && !c.checklist))) return false;
   if (TERMINAL_STATUSES.has(c.status)) return true;
   // an idle step list is a plan the user may still be reading / editing: keep it
@@ -199,6 +200,7 @@ interface CardProps {
   onAction: (actionId: string) => void;
   onAnswer: (questionId: string, answer: string) => void;
   onItem: (item: ActivityItemEdit) => void;
+  onPin: (pinned: boolean) => void;
 }
 
 /** Remember who had focus (the terminal) when a card's text box takes it, to hand it back. */
@@ -207,7 +209,7 @@ function rememberFocus(e: React.FocusEvent<HTMLInputElement>, ref: React.Mutable
   if (prev && !e.currentTarget.closest('.act-card')?.contains(prev)) ref.current = prev;
 }
 
-const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onClose, onAction, onAnswer, onItem }) => {
+const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onClose, onAction, onAnswer, onItem, onPin }) => {
   const [draft, setDraft] = useState('');
   const editable = Boolean(card.checklist && card.editable);
   // editable checklist: the step being reworded, and the "add a step" box
@@ -288,6 +290,18 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
         </div>
         <StatusPill status={card.status} />
         {showElapsed && <span className="act-elapsed">{fmtElapsed(elapsed)}</span>}
+        {card.pinnable && (
+          <button
+            type="button"
+            className={`act-icon-btn act-pin${card.pinned ? ' is-on' : ''}`}
+            tabIndex={-1}
+            title={card.pinned ? 'Unpin' : 'Pin: keep it in view in every chat'}
+            aria-pressed={Boolean(card.pinned)}
+            onClick={() => onPin(!card.pinned)}
+          >
+            <Pin size={12} fill={card.pinned ? 'currentColor' : 'none'} />
+          </button>
+        )}
         <button type="button" className="act-icon-btn" tabIndex={-1} title="Collapse" onClick={onCollapse}>
           <ChevronDown size={13} />
         </button>
@@ -924,6 +938,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
                   }}
                   onAction={(actionId) => send(c.key, { actionId })}
                   onItem={(item) => send(c.key, { item })}
+                  onPin={(pin) => send(c.key, { pin })}
                   onAnswer={(questionId, answer) => {
                     // Optimistic: the question leaves the card (main does the same)
                     setCards((prev) => {
