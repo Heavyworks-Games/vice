@@ -243,6 +243,8 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
       }
       const title = str(tb.title, 80);
       if (title) tbOut.title = title;
+      if (tb.pinned === false) tbOut.pinned = false;
+      else if (tb.pinned !== undefined && tb.pinned !== true) problems.push('"titlebar.pinned" must be true or false.');
       out.titlebar = tbOut;
     }
   }

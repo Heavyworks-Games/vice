@@ -489,3 +489,63 @@
 .act-card.is-checklist .act-item.is-running .act-item-label {
   font-weight: 600;
 }
+
+/* Editable checklist: click a step's circle to check it, double-click its text to reword it,
+   add steps at the bottom. The module gets every change and updates the card. */
+.act-item-check {
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.act-item-check:hover {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+.act-item-check:hover .act-glyph.is-todo {
+  color: var(--accent-shell);
+}
+.act-card.is-editable .act-item-label {
+  cursor: text;
+}
+.act-item-edit,
+.act-add-step input {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary);
+  background: var(--bg-root);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  user-select: text;
+}
+.act-add-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 10px 8px;
+}
+.act-add-icon {
+  flex-shrink: 0;
+  width: 14px;
+  color: var(--text-muted);
+}
+.act-add-step input {
+  border-color: transparent;
+  background: transparent;
+  padding: 0;
+}
+.act-add-step input::placeholder {
+  color: var(--text-muted);
+}
+.act-add-step input:focus {
+  border-color: var(--border-default);
+  background: var(--bg-root);
+  padding: 0 6px;
+}

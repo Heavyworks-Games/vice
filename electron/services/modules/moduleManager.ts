@@ -460,7 +460,8 @@ export class ModuleManager {
       out.titlebar = {
         iconUrl: this.iconUrlFor(dir, manifest, manifest.titlebar.icon) || out.iconUrl,
         title: manifest.titlebar.title || manifest.ui.title || manifest.name,
-        hidden: entry.titlebarHidden === true,
+        // the user's pin / unpin wins; otherwise the manifest's default (pinned unless pinned: false)
+        hidden: entry.titlebarHidden ?? manifest.titlebar.pinned === false,
       };
     }
     return out;
@@ -2303,7 +2304,7 @@ export class ModuleManager {
 
   setTitlebarHidden(id: string, hidden: boolean): InstalledModule {
     if (!this.store.get(id)) throw new Error(`Module "${id}" is not installed.`);
-    this.store.patch(id, { titlebarHidden: hidden ? true : undefined });
+    this.store.patch(id, { titlebarHidden: hidden });
     this.emitChanged();
     return this.get(id);
   }

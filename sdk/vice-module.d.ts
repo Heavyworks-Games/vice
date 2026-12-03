@@ -66,7 +66,8 @@ declare namespace ViceModule {
      * module's tab. Needs "ui". `icon` (relative png/svg/ico, ~16-20px) defaults to `icon`;
      * `title` is the tooltip. Users can hide it (right-click, or Module Library).
      */
-    titlebar?: { icon?: string; title?: string };
+    /** pinned: false = in the Modules menu, not pinned to the title bar until the user pins it */
+    titlebar?: { icon?: string; title?: string; pinned?: boolean };
   }
 
   interface Theme {
@@ -128,6 +129,11 @@ declare namespace ViceModule {
     actions?: Array<{ id: string; label: string; kind?: 'primary' | 'danger' | 'default' }>;
     /** collapse to a small pill automatically this many ms after status becomes done/error/stopped */
     autoCollapseMs?: number;
+    /** a step list: every item shown in order, to-do ones as empty circles, done ones struck through */
+    checklist?: boolean;
+    /** checklist only: the user can check / uncheck, reword and add steps on the card; each change
+     *  comes back as 'activity-action' with `item` and the card stays as it is until you update it */
+    editable?: boolean;
   }
 
   interface BackendApi {
@@ -271,7 +277,14 @@ declare namespace ViceModule {
      *  the card with its × button (the card is gone). */
     on(
       event: 'activity-action',
-      cb: (e: { cardId: string; actionId?: string; questionId?: string; answer?: string }) => void
+      cb: (e: {
+        cardId: string;
+        actionId?: string;
+        questionId?: string;
+        answer?: string;
+        /** editable checklist: toggle / edit a step (id), or add one (text; after id when set) */
+        item?: { op: 'toggle' | 'edit' | 'add'; id?: string; text?: string };
+      }) => void
     ): () => void;
     /** Fired when the set of installed/enabled modules changes. */
     on(event: 'modules-change', cb: () => void): () => void;

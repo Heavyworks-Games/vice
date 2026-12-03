@@ -96,7 +96,14 @@ export type MainToHost =
   | { t: 'uninstall'; id: number }
   /** The user clicked a button on one of this module's activity cards / answered its question.
    *  `cardId` is the module's own id (not namespaced). */
-  | { t: 'activity-action'; cardId: string; actionId?: string; questionId?: string; answer?: string }
+  | {
+      t: 'activity-action';
+      cardId: string;
+      actionId?: string;
+      questionId?: string;
+      answer?: string;
+      item?: { op: 'toggle' | 'edit' | 'add'; id?: string; text?: string };
+    }
   | { t: 'shutdown' };
 
 /** host -> main */

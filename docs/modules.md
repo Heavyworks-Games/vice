@@ -78,7 +78,7 @@ and loads it as a local module.
 | `uses` | no | **Optional** (soft) dependencies: other module ids this module can work with (max 16), e.g. `["agent-tools"]`. Offered as opt-in add-ons (unchecked) when the user installs the module and shown as "Works with" in the Module Library. The module must keep working when they are not installed — check with `vice.modules.isAvailable()` (see [Module to module](#module-to-module) and [Dependencies](#dependencies)). |
 | `requires` | no | **Hard** dependencies: `{ "<module id>": "<range>" }` (max 16), e.g. `{ "steam-core": "^1.2.0" }`. Ranges: `*`, `1.2.3` (exact), `>=1.2.3`, `^1.2.3`, `~1.2.3`. Installed automatically with the module; see [Dependencies](#dependencies). |
 | `backgroundStart` | no | `true`: start the backend with Vice (and when the module is enabled / installed) even when no tab is open — for hubs / services other modules call. Costs memory, use only when needed. Needs `backend`; shown as "Runs in background". |
-| `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can hide it (right-click the button, or Module Library → the module → "Show in title bar"). |
+| `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can unpin it (right-click the button, or Module Library → the module → "Pinned to the title bar") and pin it again from the Modules menu. `"pinned": false` lists it in the Modules menu without pinning it until the user does. |
 
 All paths are relative and must stay inside the module folder (no absolute, `..`, drive or UNC
 paths). Invalid manifests are rejected with a list of problems.
@@ -370,6 +370,12 @@ await vice.activity.close(card.id); // remove it
 - Answering a question removes it from the card and sends `{ cardId, questionId, answer }`; a button
   sends `{ cardId, actionId }`; closing the card with × removes it and sends
   `{ cardId, actionId: 'vice:dismiss' }` (`vice:dismiss` is reserved).
+- `checklist: true` shows the items as a step list: all of them in order (a window around the current
+  step when long), `waiting` items as empty circles, `done` / `stopped` ones struck through, done/total
+  on the pill. Add `editable: true` and the user can check / uncheck a step (click its circle),
+  reword it (double-click) and add steps (box at the bottom) on the card. Each change arrives as
+  `{ cardId, item: { op: 'toggle' | 'edit' | 'add', id?, text? } }`; the card does not change
+  until the module updates it.
 - Cards belong to the running backend: they disappear when it stops, crashes, or the module is
   disabled / uninstalled. They survive a reload of the Vice window.
 

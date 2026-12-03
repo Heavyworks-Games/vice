@@ -1484,8 +1484,15 @@ parentPort.on('message', (e: { data: MainToHost }) => {
       setModulesList(msg.list, true);
       break;
     case 'activity-action': {
-      const ev: { cardId: string; actionId?: string; questionId?: string; answer?: string } = { cardId: String(msg.cardId || '') };
+      const ev: {
+        cardId: string;
+        actionId?: string;
+        questionId?: string;
+        answer?: string;
+        item?: { op: 'toggle' | 'edit' | 'add'; id?: string; text?: string };
+      } = { cardId: String(msg.cardId || '') };
       if (typeof msg.actionId === 'string') ev.actionId = msg.actionId;
+      if (msg.item && typeof msg.item === 'object') ev.item = { ...msg.item };
       if (typeof msg.questionId === 'string') ev.questionId = msg.questionId;
       if (typeof msg.answer === 'string') ev.answer = msg.answer;
       for (const cb of viceEvents.listeners('activity-action') as Array<(e: typeof ev) => unknown>) {

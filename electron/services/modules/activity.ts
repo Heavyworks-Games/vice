@@ -9,6 +9,7 @@ import type {
   ActivityActionPayload,
   ActivityCardView,
   ActivityEvent,
+  ActivityItemEdit,
   ActivityItemStatus,
   ActivityItemView,
   ActivityStatus,
@@ -38,6 +39,7 @@ export interface ActivityDelivery {
   actionId?: string;
   questionId?: string;
   answer?: string;
+  item?: ActivityItemEdit;
 }
 
 export interface ActivityStoreDeps {
@@ -147,6 +149,26 @@ function actions(v: unknown): ActivityCardView['actions'] {
   });
 }
 
+/** A step edit from the renderer, checked against the card: editable checklists only, known steps,
+ *  short single-line text. */
+function editItem(view: ActivityCardView, raw: Record<string, unknown>): ActivityItemEdit | undefined {
+  if (!view.checklist || !view.editable) return undefined;
+  const op = raw.op;
+  if (op !== 'toggle' && op !== 'edit' && op !== 'add') return undefined;
+  const itemId = typeof raw.id === 'string' ? raw.id : undefined;
+  if (itemId !== undefined && !view.items.some((i) => i.id === itemId)) return undefined;
+  if (op !== 'add' && itemId === undefined) return undefined;
+  const out: ActivityItemEdit = { op };
+  if (itemId !== undefined) out.id = itemId;
+  if (op !== 'toggle') {
+    // eslint-disable-next-line no-control-regex
+    const t = typeof raw.text === 'string' ? raw.text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200) : '';
+    if (!t) return undefined;
+    out.text = t;
+  }
+  return out;
+}
+
 function iconDataUrl(v: unknown): string | undefined {
   if (v === undefined || v === null || v === '') return undefined;
   if (typeof v !== 'string' || !ICON_RE.test(v) || v.length > ICON_MAX_CHARS) {
@@ -202,6 +224,7 @@ export class ActivityStore {
     const ac = epoch(raw.autoCollapseMs);
     if (ac !== undefined) view.autoCollapseMs = Math.min(ac, 24 * 3600_000);
     if (raw.checklist === true) view.checklist = true;
+    if (raw.editable === true) view.editable = true;
     if (TERMINAL.has(st)) view.endedAt = prev && TERMINAL.has(prev.view.status) && prev.view.endedAt ? prev.view.endedAt : Date.now();
     const rec: CardRecord = { view };
     const iconModuleId = text(raw.iconModuleId, 100, 'iconModuleId');
@@ -258,6 +281,10 @@ export class ActivityStore {
       if (p.checklist === true) next.checklist = true;
       else delete next.checklist;
     }
+    if (has('editable')) {
+      if (p.editable === true) next.editable = true;
+      else delete next.editable;
+    }
     if (has('iconModuleId')) iconModuleId = text(p.iconModuleId, 100, 'iconModuleId') || undefined;
     if (has('iconDataUrl')) iconUrl = iconDataUrl(p.iconDataUrl);
 
@@ -311,6 +338,11 @@ export class ActivityStore {
       rec.view = next;
       this.schedulePush(view.key);
       this.deps.deliver(view.moduleId, { cardId: view.id, questionId: q.id, answer });
+      return;
+    }
+    if (isObj(payload.item)) {
+      const item = editItem(view, payload.item);
+      if (item) this.deps.deliver(view.moduleId, { cardId: view.id, item });
       return;
     }
     if (typeof payload.actionId === 'string' && view.actions.some((a) => a.id === payload.actionId)) {

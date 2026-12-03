@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Square, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Plus, Square, X } from 'lucide-react';
 import type {
   ActivityActionPayload,
   ActivityCardView,
   ActivityEvent,
+  ActivityItemEdit,
   ActivityItemView,
   ActivityStatus,
   TerminalSession,
@@ -175,10 +176,27 @@ interface CardProps {
   onClose: () => void;
   onAction: (actionId: string) => void;
   onAnswer: (questionId: string, answer: string) => void;
+  onItem: (item: ActivityItemEdit) => void;
 }
 
-const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusSession, onCollapse, onClose, onAction, onAnswer }) => {
+/** Remember who had focus (the terminal) when a card's text box takes it, to hand it back. */
+function rememberFocus(e: React.FocusEvent<HTMLInputElement>, ref: React.MutableRefObject<HTMLElement | null>): void {
+  const prev = e.relatedTarget as HTMLElement | null;
+  if (prev && !e.currentTarget.closest('.act-card')?.contains(prev)) ref.current = prev;
+}
+
+const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusSession, onCollapse, onClose, onAction, onAnswer, onItem }) => {
   const [draft, setDraft] = useState('');
+  const editable = Boolean(card.checklist && card.editable);
+  // editable checklist: the step being reworded, and the "add a step" box
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [adding, setAdding] = useState('');
+  // set once an edit is sent or cancelled, so the blur that follows does not send it again
+  const editDone = useRef(false);
+  const startEdit = (id: string, text: string) => {
+    editDone.current = false;
+    setEditing({ id, text });
+  };
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const q = card.question;
   useEffect(() => setDraft(''), [q?.id]);
@@ -187,6 +205,35 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
     const prev = prevFocusRef.current;
     prevFocusRef.current = null;
     if (prev && prev.isConnected) prev.focus({ preventScroll: true });
+  };
+
+  const commitEdit = (keepFocus = false) => {
+    if (!editing || editDone.current) return;
+    editDone.current = true;
+    const before = card.items.find((i) => i.id === editing.id)?.label;
+    const text = editing.text.trim();
+    if (text && text !== before) onItem({ op: 'edit', id: editing.id, text });
+    setEditing(null);
+    if (!keepFocus) restoreFocus();
+  };
+
+  const addStep = () => {
+    const text = adding.trim();
+    if (!text) return;
+    onItem({ op: 'add', text });
+    setAdding('');
+  };
+
+  /** Enter / Escape in a card text box; every other key stays in the box (not the terminal). */
+  const boxKeys = (e: React.KeyboardEvent<HTMLInputElement>, enter: () => void, escape: () => void) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      enter();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      escape();
+    }
   };
 
   const sendText = () => {
@@ -204,7 +251,7 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
   const showElapsed = card.status !== 'idle' && !(card.endedAt !== undefined && elapsed < 1000);
 
   return (
-    <section className={`act-card is-${card.status}${card.checklist ? ' is-checklist' : ''}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
+    <section className={`act-card is-${card.status}${card.checklist ? ' is-checklist' : ''}${editable ? ' is-editable' : ''}${leaving ? ' is-leaving' : ''}`} aria-label={card.title} onMouseDown={keepFocus}>
       {label && (
         <button
           type="button"
@@ -253,12 +300,48 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
                   : '';
             return (
               <li key={`${it.id}-${i}`} className={`act-item is-${it.status}`}>
-                <span className="act-item-glyph">
-                  <ItemGlyph status={it.status} checklist={card.checklist} />
-                </span>
-                <span className="act-item-label" title={it.label}>
-                  {it.label}
-                </span>
+                {editable ? (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="act-item-glyph act-item-check"
+                    title={it.status === 'done' ? 'Mark as not done' : 'Mark as done'}
+                    aria-label={it.status === 'done' ? `Uncheck ${it.label}` : `Check ${it.label}`}
+                    onClick={() => onItem({ op: 'toggle', id: it.id })}
+                  >
+                    <ItemGlyph status={it.status} checklist />
+                  </button>
+                ) : (
+                  <span className="act-item-glyph">
+                    <ItemGlyph status={it.status} checklist={card.checklist} />
+                  </span>
+                )}
+                {editable && editing?.id === it.id ? (
+                  <input
+                    className="act-item-edit"
+                    autoFocus
+                    value={editing.text}
+                    maxLength={200}
+                    spellCheck={false}
+                    onFocus={(e) => rememberFocus(e, prevFocusRef)}
+                    onChange={(e) => setEditing({ id: it.id, text: e.target.value })}
+                    onKeyDown={(e) => boxKeys(e, () => commitEdit(), () => {
+                      editDone.current = true;
+                      setEditing(null);
+                      restoreFocus();
+                    })}
+                    onBlur={() => commitEdit(true)}
+                  />
+                ) : (
+                  <span
+                    className="act-item-label"
+                    title={editable ? `${it.label}
+(double-click to edit)` : it.label}
+                    onDoubleClick={editable ? () => startEdit(it.id, it.label) : undefined}
+                  >
+                    {it.label}
+                  </span>
+                )}
                 {it.detail ? (
                   <span className="act-item-detail" title={it.detail}>
                     {it.detail}
@@ -274,6 +357,22 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
             <li className="act-earlier">+{card.items.length - 1 - card.items.indexOf(shown[shown.length - 1])} more</li>
           )}
         </ol>
+      )}
+
+      {editable && (
+        <div className="act-add-step">
+          <Plus size={11} className="act-add-icon" />
+          <input
+            type="text"
+            value={adding}
+            maxLength={200}
+            placeholder="Add a step…"
+            spellCheck={false}
+            onFocus={(e) => rememberFocus(e, prevFocusRef)}
+            onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => boxKeys(e, addStep, () => (setAdding(''), e.currentTarget.blur(), restoreFocus()))}
+          />
+        </div>
       )}
 
       {q && (
@@ -302,10 +401,7 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, label, leaving, onFocusS
                 maxLength={4000}
                 placeholder={q.placeholder || 'Type an answer…'}
                 spellCheck={false}
-                onFocus={(e) => {
-                  const prev = e.relatedTarget as HTMLElement | null;
-                  if (prev && !e.currentTarget.closest('.act-card')?.contains(prev)) prevFocusRef.current = prev;
-                }}
+                onFocus={(e) => rememberFocus(e, prevFocusRef)}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
                   e.stopPropagation();
@@ -755,6 +851,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
                     send(c.key, { dismiss: true });
                   }}
                   onAction={(actionId) => send(c.key, { actionId })}
+                  onItem={(item) => send(c.key, { item })}
                   onAnswer={(questionId, answer) => {
                     // Optimistic: the question leaves the card (main does the same)
                     setCards((prev) => {

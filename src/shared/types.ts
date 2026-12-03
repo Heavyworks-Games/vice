@@ -521,7 +521,8 @@ export interface ViceModuleManifest {
   backgroundStart?: boolean;
   /** Opt-in button in Vice's title bar (left of Vice's own icons) that opens the module's tab.
    *  Needs a "ui". icon defaults to the module icon; title is the tooltip. */
-  titlebar?: { icon?: string; title?: string };
+  /** pinned: false = listed in the Modules menu but not pinned to the title bar until the user pins it. */
+  titlebar?: { icon?: string; title?: string; pinned?: boolean };
 }
 
 export type ViceModuleRuntimeState = 'stopped' | 'starting' | 'running' | 'crashed';
@@ -785,6 +786,9 @@ export interface ActivityCardView {
   autoCollapseMs?: number;
   /** A step list: every step is shown (pending ones as empty circles, finished ones struck through). */
   checklist?: boolean;
+  /** Checklist only: the user can check / uncheck steps, reword them and add steps right on the
+   *  card. Each change goes to the module as an `item` activity action; the module updates the card. */
+  editable?: boolean;
   /** Epoch ms: first shown. */
   createdAt: number;
   /** Epoch ms: when the status last became done / error / stopped (undefined while active). */
@@ -803,6 +807,16 @@ export interface ActivityActionPayload {
   questionId?: string;
   answer?: string;
   dismiss?: boolean;
+  /** Editable checklist: the user checked / unchecked (toggle), reworded (edit) or added (add) a step. */
+  item?: ActivityItemEdit;
+}
+
+export interface ActivityItemEdit {
+  op: 'toggle' | 'edit' | 'add';
+  /** The step (toggle / edit), or the step to add after (add; omitted = at the end). */
+  id?: string;
+  /** New text (edit / add). */
+  text?: string;
 }
 
 export interface ModulesAPI {

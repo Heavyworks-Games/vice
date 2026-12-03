@@ -55,7 +55,7 @@ export class ModuleStateStore {
           grantedPermissions: Array.isArray(e.grantedPermissions)
             ? (e.grantedPermissions.filter((p) => typeof p === 'string') as ViceModulePermission[])
             : undefined,
-          titlebarHidden: e.titlebarHidden === true ? true : undefined,
+          titlebarHidden: typeof e.titlebarHidden === 'boolean' ? e.titlebarHidden : undefined,
         };
       }
       this.data = { version: 1, modules };
