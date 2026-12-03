@@ -178,6 +178,26 @@
   font-size: 11px;
   color: var(--text-muted);
 }
+/* every step of a long checklist (its arrow): the list scrolls inside the card */
+.act-items.is-all {
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+}
+.act-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.act-more:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
 .act-item {
   display: flex;
   align-items: center;

@@ -217,6 +217,8 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
   // editable checklist: the step being reworded, and the "add a step" box
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [adding, setAdding] = useState('');
+  // a long checklist: the arrow under it shows every step (a scrolling list), and back
+  const [showAll, setShowAll] = useState(false);
   // set once an edit is sent or cancelled, so the blur that follows does not send it again
   const editDone = useRef(false);
   const startEdit = (id: string, text: string) => {
@@ -270,7 +272,8 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
   };
 
   // a checklist shows its steps from the top (a window around the current step when long)
-  const shown = card.checklist ? checklistWindow(card.items) : card.items.slice(-VISIBLE_ITEMS);
+  const long = card.checklist && card.items.length > CHECKLIST_ITEMS;
+  const shown = card.checklist ? (long && showAll ? card.items : checklistWindow(card.items)) : card.items.slice(-VISIBLE_ITEMS);
   const earlier = card.items.length - shown.length + card.droppedItems;
   const elapsed = (card.endedAt ?? now) - card.createdAt;
   // No "0s" on cards that were shown already finished
@@ -328,10 +331,15 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
       </header>
 
       {(shown.length > 0 || earlier > 0) && (
-        <ol className="act-items">
+        <ol className={`act-items${long && showAll ? ' is-all' : ''}`}>
           {earlier > 0 && !card.checklist && <li className="act-earlier">+{earlier} earlier</li>}
           {card.checklist && shown.length > 0 && card.items.indexOf(shown[0]) > 0 && (
-            <li className="act-earlier">{card.items.indexOf(shown[0])} done above</li>
+            <li className="act-earlier">
+              <button type="button" className="act-more" tabIndex={-1} title="Show all steps" onClick={() => setShowAll(true)}>
+                {card.items.indexOf(shown[0])} done above
+                <ChevronUp size={12} aria-hidden />
+              </button>
+            </li>
           )}
           {shown.map((it, i) => {
             const time =
@@ -396,7 +404,20 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
             );
           })}
           {card.checklist && shown.length > 0 && card.items.indexOf(shown[shown.length - 1]) < card.items.length - 1 && (
-            <li className="act-earlier">+{card.items.length - 1 - card.items.indexOf(shown[shown.length - 1])} more</li>
+            <li className="act-earlier">
+              <button type="button" className="act-more" tabIndex={-1} title="Show all steps" onClick={() => setShowAll(true)}>
+                +{card.items.length - 1 - card.items.indexOf(shown[shown.length - 1])} more
+                <ChevronDown size={12} aria-hidden />
+              </button>
+            </li>
+          )}
+          {long && showAll && (
+            <li className="act-earlier">
+              <button type="button" className="act-more" tabIndex={-1} title="Show fewer steps" onClick={() => setShowAll(false)}>
+                Show less
+                <ChevronUp size={12} aria-hidden />
+              </button>
+            </li>
           )}
         </ol>
       )}
