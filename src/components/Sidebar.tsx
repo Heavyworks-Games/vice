@@ -140,6 +140,14 @@ const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
   exited: 'Exited',
 };
 
+/** Active list groups, in order (like the Chats list's Today / Yesterday heads). */
+const ACTIVE_GROUPS: Array<{ key: string; label: string; statuses: SessionStatus[] }> = [
+  { key: 'waiting', label: 'Needs input', statuses: ['waiting'] },
+  { key: 'working', label: 'Working', statuses: ['running', 'starting'] },
+  { key: 'idle', label: 'Idle', statuses: ['idle'] },
+  { key: 'exited', label: 'Exited', statuses: ['exited'] },
+];
+
 function readPrimaryTool(): ToolKind {
   try {
     const v = window.localStorage.getItem(PRIMARY_TOOL_KEY);
@@ -1832,66 +1840,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                 </EmptyState>
               ) : (
-                sessions.map((sess) => {
-                  const isOnScreen = visibleSessionIds.has(sess.id);
-                  const isClosedTab = Boolean(closedSessionIds?.has(sess.id));
-                  const placeLabel = isOnScreen ? 'Visible' : isClosedTab ? 'Tab closed' : 'Background tab';
-                  const statusLabel =
-                    sess.status === 'exited' && sess.exitCode != null
-                      ? `Exited (${sess.exitCode})`
-                      : SESSION_STATUS_LABEL[sess.status] || sess.status;
+                // Same rows as the Chats list, grouped by what the session is doing
+                ACTIVE_GROUPS.map((group) => {
+                  const rows = sessions.filter((s) => group.statuses.includes(s.status));
+                  if (!rows.length) return null;
                   return (
-                    <div
-                      key={sess.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-termdesk-session', sess.id);
-                        e.dataTransfer.effectAllowed = 'move';
-                      }}
-                      className={`folder-row sb-sess-row status-${sess.status} ${isOnScreen ? 'on-screen' : ''} ${
-                        sess.id === focusedSessionId ? 'current' : ''
-                      }`}
-                      aria-current={sess.id === focusedSessionId ? 'true' : undefined}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => onFocusSession(sess.id)}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && e.key === 'Enter') onFocusSession(sess.id);
-                      }}
-                      title={`${sess.title}\n${sess.cwd}\n${statusLabel}\nClick: focus · Drag: dock to pane`}
-                    >
-                      <span className="sb-tool-tile" style={{ '--sb-tool': toolColor(sess.tool) } as React.CSSProperties}>
-                        <ToolLogo tool={sess.tool} size={13} />
-                        <span className={`sb-dot ${sess.status}`} />
-                      </span>
-                      <div className="folder-row-info">
-                        <div className="folder-row-name">
-                          {sess.profileColor && (
-                            <span
-                              className="color-dot"
-                              style={{ background: sess.profileColor }}
-                              title={sess.profileName}
-                            />
-                          )}
-                          <span>{sessionDisplayTitle(sess)}</span>
-                        </div>
-                        <div className="folder-row-meta">
-                          <span className={`sb-status-label ${sess.status}`}>{statusLabel}</span>
-                          <span>· {baseName(sess.cwd)}</span>
-                          <span className={isOnScreen ? 'sb-on-screen' : ''}>
-                            · {placeLabel}
-                          </span>
-                        </div>
+                    <div className="sb-group" key={group.key}>
+                      <div className="sb-group-head">
+                        <span>{group.label}</span>
                       </div>
-                      <div className="sb-row-overlay" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          className="icon-btn sm danger"
-                          title="Terminate session & free RAM"
-                          onClick={() => onTerminateSession(sess.id)}
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
+                      {rows.map((sess) => {
+                        const isOnScreen = visibleSessionIds.has(sess.id);
+                        const isClosedTab = Boolean(closedSessionIds?.has(sess.id));
+                        const placeLabel = isOnScreen ? 'Visible' : isClosedTab ? 'Tab closed' : 'Background tab';
+                        const statusLabel =
+                          sess.status === 'exited' && sess.exitCode != null
+                            ? `Exited (${sess.exitCode})`
+                            : SESSION_STATUS_LABEL[sess.status] || sess.status;
+                        const folder = baseName(sess.cwd);
+                        const title = sessionDisplayTitle(sess);
+                        const isCurrent = sess.id === focusedSessionId;
+                        return (
+                          <div
+                            key={sess.id}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('application/x-termdesk-session', sess.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            className={`hist-row has-actions single sb-active-row status-${sess.status} ${
+                              isOnScreen ? 'on-screen' : ''
+                            } ${isCurrent ? 'current' : ''}`}
+                            aria-current={isCurrent ? 'true' : undefined}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => onFocusSession(sess.id)}
+                            onKeyDown={(e) => {
+                              if (e.target === e.currentTarget && e.key === 'Enter') onFocusSession(sess.id);
+                            }}
+                            title={`${title}\n${sess.cwd}\n${statusLabel} · ${placeLabel}\nClick: focus · Drag: dock to pane`}
+                          >
+                            <div className="hist-row-body">
+                              <div className="hist-row-top">
+                                <span className={`sb-active-dot ${sess.status}`} aria-label={statusLabel} />
+                                {sess.tool !== primaryTool && (
+                                  <span className="hist-tool-mark" title={TOOL_META[sess.tool]?.label}>
+                                    <ToolLogo tool={sess.tool} size={12} />
+                                  </span>
+                                )}
+                                {sess.profileColor && (
+                                  <span className="color-dot" style={{ background: sess.profileColor }} title={sess.profileName} />
+                                )}
+                                <span className="hist-row-title">{title}</span>
+                                {folder && folder !== title && <span className="sb-active-folder">{folder}</span>}
+                                <span className="hist-row-time">
+                                  {isClosedTab ? 'closed' : sess.lastActivityAt ? formatRelativeTime(sess.lastActivityAt, nowTick) : ''}
+                                </span>
+                                <div className="hist-row-actions" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    className="mini-action-btn danger"
+                                    title="Terminate session & free RAM"
+                                    aria-label="Terminate session"
+                                    onClick={() => onTerminateSession(sess.id)}
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 })

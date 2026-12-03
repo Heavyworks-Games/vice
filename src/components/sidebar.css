@@ -1470,6 +1470,75 @@
 .sb-v2 .hist-row.current .hist-row-title {
   color: var(--text-primary);
 }
+/* ---------------------------------------------------------------- Active list
+   Same single-line rows as Chats; a small status dot leads the title. */
+.sb-active-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.sb-active-dot.running,
+.sb-active-dot.starting {
+  background: var(--accent-primary);
+}
+.sb-active-dot.waiting {
+  background: var(--accent-claude);
+}
+.sb-active-dot.idle {
+  opacity: 0.5;
+}
+.sb-active-dot.exited {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-muted);
+}
+.sb-active-dot.running::after,
+.sb-active-dot.starting::after,
+.sb-active-dot.waiting::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  color: var(--accent-primary);
+  opacity: 0;
+  animation: sb-ping 1.9s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+.sb-active-dot.waiting::after {
+  color: var(--accent-claude);
+  animation-duration: 1.2s;
+}
+.sb-active-folder {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 40%;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sb-v2 .hist-row.sb-active-row.on-screen .hist-row-title,
+.sb-v2 .hist-row.sb-active-row.status-waiting .hist-row-title {
+  color: var(--text-primary);
+}
+.sb-v2 .hist-row.sb-active-row.status-exited .hist-row-title {
+  color: var(--text-muted);
+}
+.sb-active-row[draggable='true'] {
+  cursor: grab;
+}
+.sb-active-row:active {
+  cursor: grabbing;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-active-dot::after {
+    animation: none;
+  }
+}
+
 @keyframes sb-current-in {
   from {
     opacity: 0;
