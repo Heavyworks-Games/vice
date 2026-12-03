@@ -1108,12 +1108,12 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
               <div className="modlib-detail-label">Title bar</div>
               <div className="modlib-titlebar-row">
                 {m.titlebar.iconUrl && <img src={m.titlebar.iconUrl} alt="" className="modlib-titlebar-icon" />}
-                <span>Show in title bar</span>
+                <span>Pinned to the title bar</span>
                 <Switch
                   checked={!m.titlebar.hidden}
-                  label="Show in title bar"
+                  label="Pinned to the title bar"
                   onChange={(next) =>
-                    runRow(m.id, next ? 'show the title-bar button' : 'hide the title-bar button', () =>
+                    runRow(m.id, next ? 'pin it to the title bar' : 'unpin it from the title bar', () =>
                       api!.setTitlebarHidden(m.id, !next)
                     )
                   }

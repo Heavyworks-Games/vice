@@ -1460,3 +1460,36 @@
 .modules-pop-state.crashed {
   color: var(--accent-danger);
 }
+.modules-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.modules-pop-row > .modules-pop-item {
+  flex: 1;
+  min-width: 0;
+}
+.modules-pin {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-muted);
+  opacity: 0.45;
+}
+.modules-pop-row:hover .modules-pin {
+  opacity: 1;
+}
+.modules-pin:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.modules-pin.on {
+  color: var(--accent-primary);
+  opacity: 1;
+}
+.modules-pin.on svg {
+  fill: currentColor;
+}

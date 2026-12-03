@@ -4180,87 +4180,113 @@ export default function App() {
             </div>
           )}
 
-          {/* Modules: one button; the modules that asked for a title-bar spot are quick-launch items inside */}
+          {/* Modules: pinned ones sit in the title bar as one-click buttons; the Modules menu always
+              lists every module (pinned or not) with a pin toggle, so nothing is ever out of reach. */}
           {!isRemoteBrowser &&
             (() => {
-              const tbMods = installedModules.filter((m) => m.enabled && m.titlebar && !m.titlebar.hidden);
-              const anyCrashed = tbMods.some((m) => m.state === 'crashed');
+              const launchable = installedModules.filter((m) => m.enabled && m.titlebar);
+              const pinned = launchable.filter((m) => !m.titlebar!.hidden);
+              const anyCrashed = launchable.some((m) => m.state === 'crashed' && m.titlebar!.hidden);
+              const setPinned = (m: (typeof launchable)[number], pin: boolean) =>
+                window.termdesk.modules?.setTitlebarHidden(m.id, !pin).catch(() => {});
+              const modIcon = (m: (typeof launchable)[number], cls: string) =>
+                m.titlebar!.iconUrl ? (
+                  <img src={m.titlebar!.iconUrl} alt="" className={cls} draggable={false} />
+                ) : (
+                  <Blocks size={14} />
+                );
               return (
-                <div className="modules-menu-wrap" ref={modulesMenuRef}>
-                  <button
-                    className={`icon-btn ${
-                      modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
-                    }`}
-                    title="Modules"
-                    aria-label="Modules"
-                    aria-haspopup={tbMods.length > 0 ? 'menu' : undefined}
-                    aria-expanded={tbMods.length > 0 ? modulesMenuOpen : undefined}
-                    onClick={() => {
-                      if (tbMods.length === 0) openModuleLibrary();
-                      else setModulesMenuOpen((v) => !v);
-                    }}
-                  >
-                    <Blocks size={14} />
-                    {anyCrashed && <span className="titlebar-module-dot crashed" />}
-                  </button>
-                  {modulesMenuOpen && (
-                    <div className="dropdown-menu modules-popover" role="menu">
-                      <div className="dropdown-header">Modules</div>
-                      {tbMods.map((m) => (
+                <>
+                  {pinned.map((m) => (
+                    <button
+                      key={`tb-mod-${m.id}`}
+                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
+                      title={`${m.titlebar!.title}\nRight-click to unpin (it stays in the Modules menu)`}
+                      aria-label={m.titlebar!.title}
+                      onClick={() => openModuleTab(m.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setPinned(m, false);
+                        pushToast(`${m.titlebar!.title} unpinned`, 'It is still in the Modules menu next to it; pin it there to bring the button back.', 4000);
+                      }}
+                    >
+                      {modIcon(m, 'titlebar-module-icon')}
+                      {(m.state === 'running' || m.state === 'crashed') && (
+                        <span className={`titlebar-module-dot ${m.state}`} />
+                      )}
+                    </button>
+                  ))}
+                  <div className="modules-menu-wrap" ref={modulesMenuRef}>
+                    <button
+                      className={`icon-btn ${
+                        modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
+                      }`}
+                      title="Modules"
+                      aria-label="Modules"
+                      aria-haspopup={launchable.length > 0 ? 'menu' : undefined}
+                      aria-expanded={launchable.length > 0 ? modulesMenuOpen : undefined}
+                      onClick={() => {
+                        if (launchable.length === 0) openModuleLibrary();
+                        else setModulesMenuOpen((v) => !v);
+                      }}
+                    >
+                      <Blocks size={14} />
+                      {anyCrashed && <span className="titlebar-module-dot crashed" />}
+                    </button>
+                    {modulesMenuOpen && (
+                      <div className="dropdown-menu modules-popover" role="menu">
+                        <div className="dropdown-header">Modules</div>
+                        {launchable.map((m) => {
+                          const isPinned = !m.titlebar!.hidden;
+                          return (
+                            <div key={`tb-mod-${m.id}`} className="modules-pop-row">
+                              <button
+                                role="menuitem"
+                                className="dropdown-item modules-pop-item"
+                                onClick={() => {
+                                  setModulesMenuOpen(false);
+                                  openModuleTab(m.id);
+                                }}
+                              >
+                                <span className="ctx-item-left">
+                                  {modIcon(m, 'modules-pop-icon')}
+                                  <span>{m.titlebar!.title}</span>
+                                </span>
+                                {(m.state === 'running' || m.state === 'crashed') && (
+                                  <span className={`modules-pop-state ${m.state}`}>
+                                    {m.state === 'crashed' ? 'crashed' : 'running'}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                className={`modules-pin ${isPinned ? 'on' : ''}`}
+                                title={isPinned ? 'Unpin from the title bar' : 'Pin to the title bar'}
+                                aria-label={isPinned ? `Unpin ${m.titlebar!.title}` : `Pin ${m.titlebar!.title}`}
+                                aria-pressed={isPinned}
+                                onClick={() => setPinned(m, !isPinned)}
+                              >
+                                <Pin size={13} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                        <div className="dropdown-sep" />
                         <button
-                          key={`tb-mod-${m.id}`}
                           role="menuitem"
-                          className="dropdown-item modules-pop-item"
-                          title="Right-click to remove from this menu"
+                          className="dropdown-item"
                           onClick={() => {
                             setModulesMenuOpen(false);
-                            openModuleTab(m.id);
-                          }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            window.termdesk.modules
-                              ?.setTitlebarHidden(m.id, true)
-                              .then(() =>
-                                pushToast(
-                                  `${m.manifest.name} removed from the Modules menu`,
-                                  'Add it back from Modules → the module → “Show in title bar”.',
-                                  5000
-                                )
-                              )
-                              .catch(() => {});
+                            openModuleLibrary();
                           }}
                         >
                           <span className="ctx-item-left">
-                            {m.titlebar!.iconUrl ? (
-                              <img src={m.titlebar!.iconUrl} alt="" className="modules-pop-icon" draggable={false} />
-                            ) : (
-                              <Blocks size={14} />
-                            )}
-                            <span>{m.titlebar!.title}</span>
+                            <Blocks size={13} /> All modules…
                           </span>
-                          {(m.state === 'running' || m.state === 'crashed') && (
-                            <span className={`modules-pop-state ${m.state}`}>
-                              {m.state === 'crashed' ? 'crashed' : 'running'}
-                            </span>
-                          )}
                         </button>
-                      ))}
-                      <div className="dropdown-sep" />
-                      <button
-                        role="menuitem"
-                        className="dropdown-item"
-                        onClick={() => {
-                          setModulesMenuOpen(false);
-                          openModuleLibrary();
-                        }}
-                      >
-                        <span className="ctx-item-left">
-                          <Blocks size={13} /> All modules…
-                        </span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                      </div>
+                    )}
+                  </div>
+                </>
               );
             })()}
 
