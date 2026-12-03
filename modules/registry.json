@@ -33,6 +33,9 @@
     },
     {
       "repo": "https://github.com/Heavyworks-Games/vice-unity-hub"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-tasks"
     }
   ]
 }
