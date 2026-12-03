@@ -1389,3 +1389,74 @@
   background: var(--border-default);
   flex-shrink: 0;
 }
+
+/* ============================================================================
+   Clean pass: fewer frames, quieter chrome
+   ============================================================================ */
+
+/* One pane: no card around it, the terminal runs edge to edge. Splits keep a hairline
+   frame so neighbours stay apart, and only the focused one gets a soft accent edge. */
+.dock-flat-host:not(.is-multi) .dock-leaf-slot {
+  padding: 0;
+}
+.dock-flat-host:not(.is-multi) :is(.terminal-pane, .preview-pane, .gitdiff-pane),
+.dock-flat-host:not(.is-multi) :is(.terminal-pane, .preview-pane, .gitdiff-pane).focused {
+  border-color: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+.dock-flat-host.is-multi :is(.terminal-pane, .preview-pane, .gitdiff-pane).focused {
+  box-shadow: none;
+}
+.dock-flat-host:not(.is-multi) .pane-xterm-frame {
+  padding: 10px 10px 6px 14px;
+}
+
+/* Tabs: close button only where it is useful (hover / the focused tab) */
+.session-tab .tab-close {
+  opacity: 0;
+}
+.session-tab:hover .tab-close,
+.session-tab.focused .tab-close,
+.session-tab:focus-within .tab-close {
+  opacity: 0.8;
+}
+
+/* Status bar: plain text chips, no boxes */
+.status-bar .pane-tabbar-cluster.in-statusbar .pane-chip {
+  border-color: transparent;
+  background: transparent;
+}
+.status-bar .pane-tabbar-cluster.in-statusbar .pane-chip:hover {
+  background: var(--bg-hover);
+}
+
+/* Modules quick-launch menu (title bar) */
+.modules-menu-wrap {
+  position: relative;
+  -webkit-app-region: no-drag;
+}
+.modules-menu-wrap > .icon-btn {
+  position: relative;
+}
+.modules-popover {
+  min-width: 232px;
+}
+.modules-pop-item {
+  gap: 10px;
+}
+.modules-pop-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 4px;
+  pointer-events: none;
+  flex-shrink: 0;
+}
+.modules-pop-state {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.modules-pop-state.crashed {
+  color: var(--accent-danger);
+}

@@ -412,6 +412,8 @@ interface TerminalPaneProps {
   infoInStatusBar?: boolean;
   snippets: PromptSnippet[];
   profiles?: ClaudeProfile[];
+  /** The default account: its tag is implied and not shown on the pane. */
+  defaultProfileId?: string;
   /**
    * Mounted but not visible (zoom-covered or undocked background session). While hidden the pane
    * never fits / resizes the pty, never takes focus and pauses its polling; it refits on reveal.
@@ -597,6 +599,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   infoInStatusBar = true,
   snippets,
   profiles = [],
+  defaultProfileId,
   onFocus,
   onHideFromDock,
   onTerminate,
@@ -1385,7 +1388,10 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   };
 
   const profileTag =
-    session.tool === 'claude' && session.profileName ? (
+    session.tool === 'claude' &&
+    session.profileName &&
+    profiles.length > 1 &&
+    (!defaultProfileId || session.profileId !== defaultProfileId) ? (
       <span className="profile-tag pane-chip" title={`Claude account: ${session.profileName}`}>
         <span className="color-dot" style={{ background: session.profileColor || '#d49a6a' }} />
         {session.profileName}

@@ -825,6 +825,8 @@ export default function App() {
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [themePopoverOpen, setThemePopoverOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [modulesMenuOpen, setModulesMenuOpen] = useState(false);
+  const modulesMenuRef = useRef<HTMLDivElement | null>(null);
   /** Theme Maker drawer: edit a custom theme (editingId) or start a new one from baseId. */
   const [themeMaker, setThemeMaker] = useState<{ editingId?: string; baseId: string; key: number } | null>(null);
   const [themeDraft, setThemeDraftState] = useState<TerminalThemePreset | null>(null);
@@ -1395,6 +1397,9 @@ export default function App() {
       if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
         setThemePopoverOpen(false);
       }
+      if (modulesMenuRef.current && !modulesMenuRef.current.contains(e.target as Node)) {
+        setModulesMenuOpen(false);
+      }
       if (usageMenuRef.current && !usageMenuRef.current.contains(e.target as Node)) {
         setUsagePopoverOpen(false);
       }
@@ -1407,6 +1412,7 @@ export default function App() {
         setBrandMenuOpen(false);
         setTabMenu(null);
         setThemePopoverOpen(false);
+        setModulesMenuOpen(false);
         setUsagePopoverOpen(false);
       }
     };
@@ -3094,6 +3100,7 @@ export default function App() {
       infoInStatusBar={settings?.paneInfoInStatusBar !== false}
       snippets={paneSnippets}
       profiles={paneProfiles}
+      defaultProfileId={activeProfile.id}
       onFocus={handlePaneFocus}
       onHideFromDock={handleHideLeafFromDockSmart}
       onTerminate={handlePaneTerminate}
@@ -4018,48 +4025,6 @@ export default function App() {
         </div>
 
         <div className="titlebar-right">
-          {/* Module title-bar buttons (opt-in via vice-module.json "titlebar"), then a divider */}
-          {!isRemoteBrowser &&
-            (() => {
-              const tbMods = installedModules.filter((m) => m.enabled && m.titlebar && !m.titlebar.hidden);
-              if (tbMods.length === 0) return null;
-              return (
-                <>
-                  {tbMods.map((m) => (
-                    <button
-                      key={`tb-mod-${m.id}`}
-                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
-                      title={`${m.titlebar!.title}\nRight-click to hide from the title bar`}
-                      aria-label={m.titlebar!.title}
-                      onClick={() => openModuleTab(m.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        window.termdesk.modules
-                          ?.setTitlebarHidden(m.id, true)
-                          .then(() =>
-                            pushToast(
-                              `${m.manifest.name} hidden from the title bar`,
-                              'Show it again from Modules → the module → “Show in title bar”.',
-                              5000
-                            )
-                          )
-                          .catch(() => {});
-                      }}
-                    >
-                      {m.titlebar!.iconUrl ? (
-                        <img src={m.titlebar!.iconUrl} alt="" className="titlebar-module-icon" draggable={false} />
-                      ) : (
-                        <Blocks size={14} />
-                      )}
-                      {(m.state === 'running' || m.state === 'crashed') && (
-                        <span className={`titlebar-module-dot ${m.state}`} />
-                      )}
-                    </button>
-                  ))}
-                  <span className="titlebar-divider" aria-hidden="true" />
-                </>
-              );
-            })()}
           {/* Quiet Remote Access Control */}
           {!isRemoteBrowser && (
             <button
@@ -4215,19 +4180,89 @@ export default function App() {
             </div>
           )}
 
-          {/* Module Library */}
-          {!isRemoteBrowser && (
-            <button
-              className={`icon-btn ${
-                libraryOpen && focusedSessionId === LIBRARY_TAB_ID ? 'active' : ''
-              }`}
-              title="Modules"
-              aria-label="Modules"
-              onClick={() => openModuleLibrary()}
-            >
-              <Blocks size={14} />
-            </button>
-          )}
+          {/* Modules: one button; the modules that asked for a title-bar spot are quick-launch items inside */}
+          {!isRemoteBrowser &&
+            (() => {
+              const tbMods = installedModules.filter((m) => m.enabled && m.titlebar && !m.titlebar.hidden);
+              const anyCrashed = tbMods.some((m) => m.state === 'crashed');
+              return (
+                <div className="modules-menu-wrap" ref={modulesMenuRef}>
+                  <button
+                    className={`icon-btn ${
+                      modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
+                    }`}
+                    title="Modules"
+                    aria-label="Modules"
+                    aria-haspopup={tbMods.length > 0 ? 'menu' : undefined}
+                    aria-expanded={tbMods.length > 0 ? modulesMenuOpen : undefined}
+                    onClick={() => {
+                      if (tbMods.length === 0) openModuleLibrary();
+                      else setModulesMenuOpen((v) => !v);
+                    }}
+                  >
+                    <Blocks size={14} />
+                    {anyCrashed && <span className="titlebar-module-dot crashed" />}
+                  </button>
+                  {modulesMenuOpen && (
+                    <div className="dropdown-menu modules-popover" role="menu">
+                      <div className="dropdown-header">Modules</div>
+                      {tbMods.map((m) => (
+                        <button
+                          key={`tb-mod-${m.id}`}
+                          role="menuitem"
+                          className="dropdown-item modules-pop-item"
+                          title="Right-click to remove from this menu"
+                          onClick={() => {
+                            setModulesMenuOpen(false);
+                            openModuleTab(m.id);
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            window.termdesk.modules
+                              ?.setTitlebarHidden(m.id, true)
+                              .then(() =>
+                                pushToast(
+                                  `${m.manifest.name} removed from the Modules menu`,
+                                  'Add it back from Modules → the module → “Show in title bar”.',
+                                  5000
+                                )
+                              )
+                              .catch(() => {});
+                          }}
+                        >
+                          <span className="ctx-item-left">
+                            {m.titlebar!.iconUrl ? (
+                              <img src={m.titlebar!.iconUrl} alt="" className="modules-pop-icon" draggable={false} />
+                            ) : (
+                              <Blocks size={14} />
+                            )}
+                            <span>{m.titlebar!.title}</span>
+                          </span>
+                          {(m.state === 'running' || m.state === 'crashed') && (
+                            <span className={`modules-pop-state ${m.state}`}>
+                              {m.state === 'crashed' ? 'crashed' : 'running'}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                      <div className="dropdown-sep" />
+                      <button
+                        role="menuitem"
+                        className="dropdown-item"
+                        onClick={() => {
+                          setModulesMenuOpen(false);
+                          openModuleLibrary();
+                        }}
+                      >
+                        <span className="ctx-item-left">
+                          <Blocks size={13} /> All modules…
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           {/* Live Theme Switcher */}
           <div className="theme-menu-wrap" ref={themeMenuRef}>
@@ -4801,40 +4836,6 @@ export default function App() {
                 <Radio size={11} />
                 <span className="sb-p3">Broadcast</span>
               </button>
-              <button
-                className="status-chip sb-account sb-p1"
-                onClick={() => {
-                  refreshSettings().catch(() => {});
-                  setAccountsModalOpen(true);
-                }}
-                title={`Active Claude account: ${activeProfile.name}\nClick to manage accounts`}
-              >
-                <span className="color-dot" style={{ width: 6, height: 6, background: activeProfile.color }} />
-                <span className="sb-ellipsis sb-p2">{activeProfile.name}</span>
-              </button>
-              <div className="status-font-control" role="group" aria-label="Terminal font size">
-                <button
-                  className="status-chip"
-                  title="Decrease font size (Ctrl+- / Ctrl+Scroll)"
-                  onClick={() => handleAdjustFontSize(-1)}
-                >
-                  A−
-                </button>
-                <button
-                  className="status-chip sb-font-size"
-                  title="Font & theme settings (Ctrl+0 resets size)"
-                  onClick={() => setSettingsModalOpen(true)}
-                >
-                  {settings?.fontSize || 13}
-                </button>
-                <button
-                  className="status-chip"
-                  title="Increase font size (Ctrl++ / Ctrl+Scroll)"
-                  onClick={() => handleAdjustFontSize(1)}
-                >
-                  A+
-                </button>
-              </div>
             </div>
           </footer>
         </main>

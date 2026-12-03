@@ -4,6 +4,7 @@ import {
   Blocks,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronsUpDown,
   Columns2,
   FileSearch,
@@ -720,13 +721,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isMenuOpen =
       historyRowMenu?.item.id === item.id && historyRowMenu.item.tool === item.tool;
     const isCurrent = currentChatKey === chatKey;
+    // Only worth a chip when the chat belongs to an account other than the default one.
+    const foreignProfile =
+      item.tool === 'claude' && !!item.profileName && profiles.length > 1 &&
+      !!item.profileId && item.profileId !== activeProfile.id;
+    const hasMeta = foreignProfile || (showingAllFolders && !!folderName && folderName !== shown.text) || !!branch;
 
     return (
       <div
         key={`${item.tool}-${item.profileId || 'default'}-${item.id}`}
         className={`hist-row has-actions ${isPinned ? 'pinned' : ''} ${isMenuOpen ? 'menu-open' : ''} ${
           isCurrent ? 'current' : ''
-        }`}
+        } ${hasMeta ? '' : 'single'}`}
         aria-current={isCurrent ? 'true' : undefined}
         role="button"
         tabIndex={0}
@@ -747,11 +753,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }}
         title={tooltip}
       >
-        <span className="hist-tile" style={{ '--sb-tool': toolColor(item.tool) } as React.CSSProperties}>
-          <ToolLogo tool={item.tool} size={20} />
-        </span>
         <div className="hist-row-body">
         <div className="hist-row-top">
+          {item.tool !== primaryTool && (
+            <span className="hist-tool-mark" title={TOOL_META[item.tool as ToolKind]?.label}>
+              <ToolLogo tool={item.tool} size={12} />
+            </span>
+          )}
           {isRenaming ? (
             <input
               className="hist-rename-input"
@@ -813,9 +821,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
+        {hasMeta && (
         <div className="hist-row-bottom">
           <div className="hist-row-meta">
-            {item.tool === 'claude' && item.profileName && profiles.length > 1 && (
+            {foreignProfile && (
               <button
                 type="button"
                 className="inline-acct-btn"
@@ -840,6 +849,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         </div>
+        )}
         </div>
       </div>
     );
@@ -889,18 +899,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }}
             title={`${alias || shown.derived ? `${shown.text}\nOriginal: ${item.title}` : item.title}\n${item.cwd}`}
           >
-            <span className="hist-tile" style={{ '--sb-tool': toolColor(item.tool) } as React.CSSProperties}>
-              <ToolLogo tool={item.tool} size={20} />
-            </span>
             <div className="hist-row-body">
             <div className="hist-row-top">
+              {item.tool !== primaryTool && (
+                <span className="hist-tool-mark">
+                  <ToolLogo tool={item.tool} size={12} />
+                </span>
+              )}
               <span className={`hist-row-title ${alias ? 'aliased' : ''}`}>{shown.text}</span>
               <span className="hist-row-time">{formatRelativeTime(item.updatedAt, nowTick)}</span>
             </div>
             <div className="hist-row-snippet">{hit.snippet}</div>
             <div className="hist-row-meta">
               {item.cwd && <span>{baseName(item.cwd)}</span>}
-              {item.profileName && profiles.length > 1 && (
+              {item.profileName && profiles.length > 1 && item.profileId !== activeProfile.id && (
                 <span className="inline-dot-meta">
                   <span className="color-dot" style={{ background: item.profileColor || '#d49a6a' }} />
                   {item.profileName}
@@ -992,7 +1004,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="sb-group-head">
               {group.key === 'pinned' && <Pin size={9} />}
               <span>{BUCKET_LABEL[group.key]}</span>
-              <span className="sb-group-count">{group.items.length}</span>
             </div>
             {group.items.map(renderHistoryRow)}
           </div>
@@ -1001,6 +1012,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button className="sb-show-more" onClick={() => setHistoryLimit((n) => n + HISTORY_PAGE)}>
             Show {Math.min(HISTORY_PAGE, filteredHistory.length - historyLimit)} more
             <span>· {filteredHistory.length - historyLimit} hidden</span>
+          </button>
+        )}
+        {trashedChats.length > 0 && (
+          <button
+            className="sb-trash-link"
+            onClick={() => {
+              setConfirmDeleteKey(null);
+              setConfirmEmptyTrash(false);
+              setActiveView('trash');
+            }}
+            title="Deleted chats (kept 14 days before permanent disk deletion)"
+          >
+            <Trash2 size={11} />
+            <span>Trash</span>
+            <span className="sb-trash-count">{trashedChats.length}</span>
           </button>
         )}
       </>
@@ -1379,7 +1405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* Segmented view switcher: Chats | Active | Trash */}
+        {/* Segmented view switcher: Chats | Active (Trash lives at the foot of the chat list) */}
         <div className="sb-seg" role="tablist" aria-label="Sidebar view">
           <button
             role="tab"
@@ -1389,7 +1415,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <History size={12} />
             <span className="sb-seg-label">Chats</span>
-            <span className="sb-seg-count">{filteredHistory.length}</span>
           </button>
           <button
             role="tab"
@@ -1400,24 +1425,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <Layers size={12} />
             <span className="sb-seg-label">Active</span>
-            <span className={`sb-seg-count ${waitingCount > 0 ? 'attention' : ''}`}>
-              {sessions.length}
-            </span>
-          </button>
-          <button
-            role="tab"
-            aria-selected={activeView === 'trash'}
-            className={`sb-seg-btn ${activeView === 'trash' ? 'active' : ''}`}
-            onClick={() => {
-              setConfirmDeleteKey(null);
-              setConfirmEmptyTrash(false);
-              setActiveView('trash');
-            }}
-            title="Deleted chats (kept 14 days before permanent disk deletion)"
-          >
-            <Trash2 size={12} />
-            <span className="sb-seg-label">Trash</span>
-            {trashedChats.length > 0 && <span className="sb-seg-count">{trashedChats.length}</span>}
+            {sessions.length > 0 && (
+              <span className={`sb-seg-count ${waitingCount > 0 ? 'attention' : ''}`}>
+                {sessions.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -1543,18 +1555,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </button>
                       </>
                     )}
+                    <div className="sb-menu-sep" />
+                    <button
+                      role="menuitem"
+                      className="dropdown-item"
+                      disabled={isScanning}
+                      onClick={() => {
+                        onRefreshHistory();
+                        setFilterMenuOpen(false);
+                      }}
+                    >
+                      <span className="sb-new-item-left">
+                        <RefreshCw size={12} className={`sb-menu-glyph ${isScanning ? 'spin' : ''}`} />
+                        <span>Rescan history</span>
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
             </div>
-            <button
-              className="icon-btn sm"
-              title="Refresh History"
-              onClick={onRefreshHistory}
-              disabled={isScanning}
-            >
-              <RefreshCw size={12} className={isScanning ? 'spin' : ''} />
-            </button>
           </div>
 
           {(filterActive || fullTextMode) && (
@@ -1886,7 +1905,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {activeView === 'trash' && (
         <div className="sidebar-panel-body">
           <div className="sidebar-section-bar sb-section-bar">
-            <span className="sb-section-summary">Auto-deletes after 14 days</span>
+            <button className="sb-back-btn" onClick={() => setActiveView('history')} title="Back to chats">
+              <ChevronLeft size={13} />
+              <span>Trash</span>
+            </button>
+            <span className="sb-section-summary">Auto-deletes in 14 days</span>
             {trashedChats.length > 0 && (
               confirmEmptyTrash ? (
                 <div style={{ display: 'inline-flex', gap: 4 }}>
