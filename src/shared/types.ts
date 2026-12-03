@@ -793,6 +793,9 @@ export interface ActivityCardView {
    *  'vice:pin' / 'vice:unpin'. A pinned card never hides itself when quiet. */
   pinnable?: boolean;
   pinned?: boolean;
+  /** An update (refresh) icon in the header, left of the pin; the click comes to the module as
+   *  'vice:refresh'. What it updates is up to the module. */
+  refreshable?: boolean;
   /** Epoch ms: first shown. */
   createdAt: number;
   /** Epoch ms: when the status last became done / error / stopped (undefined while active). */
@@ -813,6 +816,8 @@ export interface ActivityActionPayload {
   dismiss?: boolean;
   /** Pinnable card: the user pinned (true) or unpinned (false) it. */
   pin?: boolean;
+  /** Refreshable card: the user clicked the update icon. */
+  refresh?: boolean;
   /** Editable checklist: the user checked / unchecked (toggle), reworded (edit) or added (add) a step. */
   item?: ActivityItemEdit;
 }

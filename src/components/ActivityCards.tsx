@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Pin, Plus, Square, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Circle, CornerDownLeft, Hourglass, Pin, Plus, RefreshCw, Square, X } from 'lucide-react';
 import type {
   ActivityActionPayload,
   ActivityCardView,
@@ -201,6 +201,7 @@ interface CardProps {
   onAnswer: (questionId: string, answer: string) => void;
   onItem: (item: ActivityItemEdit) => void;
   onPin: (pinned: boolean) => void;
+  onRefresh: () => void;
 }
 
 /** Remember who had focus (the terminal) when a card's text box takes it, to hand it back. */
@@ -209,7 +210,8 @@ function rememberFocus(e: React.FocusEvent<HTMLInputElement>, ref: React.Mutable
   if (prev && !e.currentTarget.closest('.act-card')?.contains(prev)) ref.current = prev;
 }
 
-const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onClose, onAction, onAnswer, onItem, onPin }) => {
+const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onClose, onAction, onAnswer, onItem, onPin, onRefresh }) => {
+  const [spin, setSpin] = useState(false);
   const [draft, setDraft] = useState('');
   const editable = Boolean(card.checklist && card.editable);
   // editable checklist: the step being reworded, and the "add a step" box
@@ -290,6 +292,21 @@ const ActivityCard: React.FC<CardProps> = ({ card, now, leaving, onCollapse, onC
         </div>
         <StatusPill status={card.status} />
         {showElapsed && <span className="act-elapsed">{fmtElapsed(elapsed)}</span>}
+        {card.refreshable && (
+          <button
+            type="button"
+            className={`act-icon-btn act-refresh${spin ? ' is-spinning' : ''}`}
+            tabIndex={-1}
+            title="Update"
+            onClick={() => {
+              setSpin(true);
+              window.setTimeout(() => setSpin(false), 700);
+              onRefresh();
+            }}
+          >
+            <RefreshCw size={12} />
+          </button>
+        )}
         {card.pinnable && (
           <button
             type="button"
@@ -939,6 +956,7 @@ export const ActivityCards: React.FC<ActivityCardsProps> = ({ sessions, layoutKe
                   onAction={(actionId) => send(c.key, { actionId })}
                   onItem={(item) => send(c.key, { item })}
                   onPin={(pin) => send(c.key, { pin })}
+                  onRefresh={() => send(c.key, { refresh: true })}
                   onAnswer={(questionId, answer) => {
                     // Optimistic: the question leaves the card (main does the same)
                     setCards((prev) => {

@@ -34,6 +34,8 @@ export const ACTIVITY_DISMISS_ACTION = 'vice:dismiss';
 /** The user clicked the header pin of a pinnable card. */
 export const ACTIVITY_PIN_ACTION = 'vice:pin';
 export const ACTIVITY_UNPIN_ACTION = 'vice:unpin';
+/** The user clicked the header update icon of a refreshable card. */
+export const ACTIVITY_REFRESH_ACTION = 'vice:refresh';
 
 const ICON_RE = /^data:image\/(png|jpeg|jpg|gif|webp|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon)(;base64)?,/i;
 
@@ -147,7 +149,7 @@ function actions(v: unknown): ActivityCardView['actions'] {
     if (!isObj(raw)) fail(`vice.activity: actions[${i}] must be an object.`);
     const kind = (ACTION_KINDS as readonly unknown[]).includes(raw.kind) ? (raw.kind as (typeof ACTION_KINDS)[number]) : 'default';
     const actionId = id(raw.id, `actions[${i}].id`);
-    if (actionId === ACTIVITY_DISMISS_ACTION || actionId === ACTIVITY_PIN_ACTION || actionId === ACTIVITY_UNPIN_ACTION) {
+    if ([ACTIVITY_DISMISS_ACTION, ACTIVITY_PIN_ACTION, ACTIVITY_UNPIN_ACTION, ACTIVITY_REFRESH_ACTION].includes(actionId)) {
       fail(`vice.activity: action id "${actionId}" is reserved.`);
     }
     return { id: actionId, label: text(raw.label, 40, `actions[${i}].label`, true), kind };
@@ -232,6 +234,7 @@ export class ActivityStore {
     if (raw.editable === true) view.editable = true;
     if (raw.pinnable === true) view.pinnable = true;
     if (raw.pinned === true) view.pinned = true;
+    if (raw.refreshable === true) view.refreshable = true;
     if (TERMINAL.has(st)) view.endedAt = prev && TERMINAL.has(prev.view.status) && prev.view.endedAt ? prev.view.endedAt : Date.now();
     const rec: CardRecord = { view };
     const iconModuleId = text(raw.iconModuleId, 100, 'iconModuleId');
@@ -292,7 +295,7 @@ export class ActivityStore {
       if (p.editable === true) next.editable = true;
       else delete next.editable;
     }
-    for (const k of ['pinnable', 'pinned'] as const) {
+    for (const k of ['pinnable', 'pinned', 'refreshable'] as const) {
       if (!has(k)) continue;
       if (p[k] === true) next[k] = true;
       else delete next[k];
@@ -361,6 +364,10 @@ export class ActivityStore {
       rec.view = next;
       this.schedulePush(view.key);
       this.deps.deliver(view.moduleId, { cardId: view.id, actionId: payload.pin ? ACTIVITY_PIN_ACTION : ACTIVITY_UNPIN_ACTION });
+      return;
+    }
+    if (payload.refresh === true) {
+      if (view.refreshable) this.deps.deliver(view.moduleId, { cardId: view.id, actionId: ACTIVITY_REFRESH_ACTION });
       return;
     }
     if (isObj(payload.item)) {

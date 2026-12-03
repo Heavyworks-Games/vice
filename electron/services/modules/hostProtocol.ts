@@ -139,6 +139,7 @@ export type HostRequestMethod =
   | 'modules.open'
   | 'sessions.get'
   | 'sessions.focus'
+  | 'sessions.sendPrompt'
   | 'workspace.openPreview'
   | 'workspace.openDiff'
   | 'agents.claudeConfigDirs'

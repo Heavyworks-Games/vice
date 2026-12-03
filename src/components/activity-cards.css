@@ -544,3 +544,19 @@
 .act-pin.is-on {
   color: var(--accent);
 }
+
+/* header update icon of a refreshable card */
+.act-refresh {
+  opacity: 0.55;
+}
+.act-card:hover .act-refresh {
+  opacity: 1;
+}
+.act-refresh.is-spinning svg {
+  animation: act-refresh-spin 0.7s linear;
+}
+@keyframes act-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

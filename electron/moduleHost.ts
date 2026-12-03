@@ -1096,7 +1096,7 @@ function buildViceApi(): any {
     },
     activity: {
       /** Card features this Vice draws (modules feature-detect, e.g. the header pin). */
-      supports: Object.freeze(['pinnable']),
+      supports: Object.freeze(['pinnable', 'refreshable']),
       show: (card: unknown) => {
         let plain: unknown;
         try {
@@ -1123,6 +1123,13 @@ function buildViceApi(): any {
     },
     sessions: {
       get: (id: string) => request<unknown>('sessions.get', { id: String(id ?? '') }),
+      /** Type a prompt into an agent session and press Enter. Needs the "terminal" permission. */
+      sendPrompt: (id: string, text: string, options?: { submit?: boolean }) =>
+        request<void>('sessions.sendPrompt', {
+          id: String(id ?? ''),
+          text: String(text ?? ''),
+          submit: options?.submit !== false,
+        }).then(() => undefined),
       focus: (id: string) => request<void>('sessions.focus', { id: String(id ?? '') }).then(() => undefined),
     },
     agents: {

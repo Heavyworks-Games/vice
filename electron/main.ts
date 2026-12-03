@@ -1268,6 +1268,7 @@ if (!gotSingleInstanceLock) {
       sendToRenderer('workspace:launchRequest', null);
     },
     getSessions: () => (ptyManager ? ptyManager.listSessions() : []),
+    writeSession: (sessionId, data) => ptyManager?.write(sessionId, data),
     hostScriptPath: path.join(__dirname, 'moduleHost.js'),
     preloadScriptPath: path.join(__dirname, 'modulePreload.js'),
     appRoot: app.getAppPath(),

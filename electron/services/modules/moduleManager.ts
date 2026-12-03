@@ -74,6 +74,8 @@ export interface ModuleManagerDeps {
   ) => void;
   /** Live terminal sessions (vice.sessions.get / focus). */
   getSessions: () => TerminalSession[];
+  /** Type into a live terminal session (vice.sessions.sendPrompt). */
+  writeSession: (sessionId: string, data: string) => void;
   /** Absolute dist-electron/moduleHost.js */
   hostScriptPath: string;
   /** Absolute dist-electron/modulePreload.js */
@@ -1024,6 +1026,31 @@ export class ModuleManager {
         const sid = str(params.id, 200);
         if (!this.liveSession(sid)) throw new Error(`Unknown Vice session: ${sid}`);
         this.sendWorkspaceRequest({ kind: 'session', id: sid });
+        return null;
+      }
+      case 'sessions.sendPrompt': {
+        if (!this.hasPermission(id, 'terminal')) {
+          throw new Error('vice.sessions.sendPrompt needs the "terminal" permission in vice-module.json.');
+        }
+        const sid = str(params.id, 200);
+        const s = this.liveSession(sid);
+        if (!s) throw new Error(`Unknown Vice session: ${sid}`);
+        if (s.status === 'exited') throw new Error('That session has ended.');
+        if (s.tool === 'shell') throw new Error('Prompts can only be sent to agent sessions (claude, codex, agy).');
+        const text = str(params.text, 20_000).replace(/\r\n?/g, '\n').replace(/\0/g, '').trim();
+        if (!text) throw new Error('text is required.');
+        // Same as Vice's own handoff / broadcast: paste (bracketed when multi-line), then Enter.
+        const multi = text.includes('\n');
+        this.deps.writeSession(sid, multi ? `\x1b[200~${text}\x1b[201~` : text);
+        if (params.submit !== false) {
+          setTimeout(() => {
+            try {
+              this.deps.writeSession(sid, '\r');
+            } catch {
+              /* session gone */
+            }
+          }, multi ? 120 : 60);
+        }
         return null;
       }
       case 'workspace.openPreview': {

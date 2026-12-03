@@ -139,6 +139,9 @@ declare namespace ViceModule {
      *  A pinned card never hides itself when quiet. Check vice.activity.supports for 'pinnable'. */
     pinnable?: boolean;
     pinned?: boolean;
+    /** an update (refresh) icon in the card header, left of the pin; the click comes back as
+     *  'activity-action' with actionId 'vice:refresh'. Check vice.activity.supports for 'refreshable'. */
+    refreshable?: boolean;
   }
 
   interface BackendApi {
@@ -231,6 +234,11 @@ declare namespace ViceModule {
       get(id: string): Promise<{ id: string; title: string; tool: string; cwd: string; status: string } | null>;
       /** Bring that session's tab to the front (rejects for unknown ids). */
       focus(id: string): Promise<void>;
+      /**
+       * Type a prompt into an agent session (claude / codex / agy) and press Enter
+       * (`submit: false` only types it). Needs the "terminal" permission. Ask the user first.
+       */
+      sendPrompt(id: string, text: string, options?: { submit?: boolean }): Promise<void>;
     };
 
     // ---------------------------------------------------------------- Vice UI
@@ -244,7 +252,7 @@ declare namespace ViceModule {
      * with a module's tools, ask the user a question inline, offer Stop.
      */
     activity: {
-      /** Card features this Vice draws, e.g. ['pinnable'] (missing on older Vice versions). */
+      /** Card features this Vice draws, e.g. ['pinnable', 'refreshable'] (missing on older Vice versions). */
       readonly supports?: readonly string[];
       /** Create or replace a card (same `id` = update in place). Returns the card id. */
       show(card: ActivityCard): Promise<string>;

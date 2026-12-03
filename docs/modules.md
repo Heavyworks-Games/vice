@@ -87,7 +87,7 @@ paths). Invalid manifests are rejected with a list of problems.
 
 | Permission | Effect |
 | --- | --- |
-| `terminal` | Required for `vice.terminal.open()` / `run()` (open Claude / Codex / AGY / shell tabs). |
+| `terminal` | Required for `vice.terminal.open()` / `run()` (open Claude / Codex / AGY / shell tabs) and `vice.sessions.sendPrompt()` (type a prompt into an agent tab and press Enter). |
 | `notifications` | Required for `vice.notify()` (also with `{ webhook: true }`), `new Notification(...)` and web notifications in the UI. |
 | `filesystem` | Required for `vice.agents.claudeConfigDirs()`. Otherwise informational. |
 | `network`, `shell` | Informational: shown to the user at install. The backend has your user's rights anyway. |
@@ -298,6 +298,10 @@ card header next to collapse / close. The click arrives as `activity-action` wit
 `'vice:pin'` / `'vice:unpin'` and Vice already shows the new state (`pinned`); a pinned card never
 hides itself when quiet. What pinning means is up to the module (Tasks moves the card to the window
 corner by dropping its `sessionId`, so it stays in view in every chat).
+
+**Update icon** (`refreshable: true`, `vice.activity.supports` contains `'refreshable'`): a refresh
+icon left of the pin. The click arrives as `activity-action` with `actionId` `'vice:refresh'`; what
+it updates is up to the module.
 
 `vice.activity` shows a small, **non-modal card that Vice draws itself** (theme-native, no webview):
 the module's icon and name, a live list of what is happening, an optional inline question and a few
