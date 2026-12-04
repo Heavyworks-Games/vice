@@ -160,6 +160,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
                 onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => setDraft(e.target.value)}
                 onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
                 onBlur={() => finishRename(true)}
                 onKeyDown={(e) => {
                   e.stopPropagation();

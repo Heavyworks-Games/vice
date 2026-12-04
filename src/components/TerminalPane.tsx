@@ -1,3 +1,4 @@
+import { workspaceShortcuts } from '../shared/workspaces';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
@@ -458,7 +459,7 @@ function isAppLevelShortcut(ev: KeyboardEvent): boolean {
     }
     if (key === 'tab') return true;
     // Ctrl+PageUp / PageDown: previous / next workspace
-    if (!ev.shiftKey && (ev.key === 'PageUp' || ev.key === 'PageDown')) return true;
+    if (!ev.shiftKey && (ev.key === 'PageUp' || ev.key === 'PageDown')) return workspaceShortcuts.enabled;
     if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
     if (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0') return true;
   }

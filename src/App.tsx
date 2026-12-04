@@ -109,6 +109,7 @@ import {
   removeTabFromWorkspace,
   sanitizeWorkspaces,
   tabsOfOtherWorkspaces,
+  workspaceShortcuts,
   type DockWorkspace,
   type WorkspacesState,
 } from './shared/workspaces';
@@ -838,6 +839,7 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<WorkspacesState>(() => initialWorkspaces());
   const workspacesRef = useRef(workspaces);
   workspacesRef.current = workspaces;
+  workspaceShortcuts.enabled = workspaces.list.length > 1;
   const previewSeqRef = useRef(0);
   const gitDiffSeqRef = useRef(0);
 
@@ -1235,10 +1237,14 @@ export default function App() {
         tree = rowTree(groups);
         wsState = initialWorkspaces();
       }
+      const focusId = collectLeaves(tree)[0]?.id || '';
       workspacesRef.current = wsState;
+      dockTreeRef.current = tree;
+      focusedLeafIdRef.current = focusId;
+      zoomedLeafIdRef.current = null;
       setWorkspaces(wsState);
       setDockTree(tree);
-      setFocusedLeafId(collectLeaves(tree)[0]?.id || '');
+      setFocusedLeafId(focusId);
       setZoomedLeafId(null);
     } finally {
       setRestoringWorkspace(false);
@@ -3239,6 +3245,9 @@ export default function App() {
       known.add(LIBRARY_TAB_ID);
       order.push(LIBRARY_TAB_ID);
     }
+    // A newer layout / workspace change is already queued (a workspace op updated the refs in
+    // the same tick): this run's dockTree is stale, the next render runs the effect again.
+    if (dockTree !== dockTreeRef.current || workspaces !== workspacesRef.current) return;
     // Other workspaces: drop their closed tabs; their open tabs are never adopted here
     const st = workspacesRef.current;
     let wsChanged = false;
@@ -4830,6 +4839,9 @@ export default function App() {
               onReorder={reorderWorkspace}
               onDropTab={(tabId, wsId) => {
                 if (wsId !== workspaces.activeId) moveTabToWorkspace(tabId, wsId);
+                // dropped on the workspace it opened (hover) / a hidden session: bring it here
+                else if (!findLeafByTab(dockTreeRef.current, tabId))
+                  showSessionInDock(tabId, { targetLeafId: focusedLeafIdRef.current || undefined });
               }}
             />
           )}

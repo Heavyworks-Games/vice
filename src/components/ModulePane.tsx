@@ -411,21 +411,23 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
   }, [focused, hidden]);
 
   // A <webview> swallows drag events: while a tab is being dragged, a transparent shield covers it
-  // so the pane still works as a dock drop target.
+  // so the pane still works as a dock drop target. A pane that becomes visible mid-drag (another
+  // workspace opened while a tab hovers its chip) picks the drag up from the shared tracker.
   useEffect(() => {
-    if (hidden) return;
-    const on = () => setDragActive(true);
-    const off = () => {
+    if (hidden) {
       setDragActive(false);
       setDropZone(null);
+      return;
+    }
+    installDragTracker();
+    setDragActive(dragInProgress);
+    const sub = (on: boolean) => {
+      setDragActive(on);
+      if (!on) setDropZone(null);
     };
-    window.addEventListener('dragstart', on);
-    window.addEventListener('dragend', off);
-    window.addEventListener('drop', off);
+    dragSubscribers.add(sub);
     return () => {
-      window.removeEventListener('dragstart', on);
-      window.removeEventListener('dragend', off);
-      window.removeEventListener('drop', off);
+      dragSubscribers.delete(sub);
     };
   }, [hidden]);
 
@@ -768,5 +770,27 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
     </div>
   );
 };
+
+
+// Whether an HTML drag is in progress, shared by every module pane (window-level, installed once).
+// `dragend` never reaches window when the dragged tab left the DOM (its workspace was switched
+// away), so the next pointer press also ends it.
+let dragInProgress = false;
+let dragTrackerInstalled = false;
+const dragSubscribers = new Set<(on: boolean) => void>();
+function setDragInProgress(on: boolean): void {
+  if (dragInProgress === on) return;
+  dragInProgress = on;
+  for (const fn of dragSubscribers) fn(on);
+}
+function installDragTracker(): void {
+  if (dragTrackerInstalled || typeof window === 'undefined') return;
+  dragTrackerInstalled = true;
+  window.addEventListener('dragstart', () => setDragInProgress(true), true);
+  const off = () => setDragInProgress(false);
+  window.addEventListener('dragend', off);
+  window.addEventListener('drop', off);
+  window.addEventListener('pointerdown', off, true);
+}
 
 export const ModulePane = React.memo(ModulePaneInner);

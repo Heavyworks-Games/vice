@@ -28,6 +28,12 @@ export interface WorkspacesState {
   activeId: string;
 }
 
+/**
+ * Ctrl+PageUp / PageDown switch workspaces only while there are two or more; otherwise the
+ * terminal keeps them (vim / tmux / mc use them). Set by App on every render.
+ */
+export const workspaceShortcuts = { enabled: false };
+
 let seq = 0;
 export function genWorkspaceId(): string {
   seq += 1;
