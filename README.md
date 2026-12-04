@@ -68,12 +68,32 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
   webhooks when an agent needs approval or finishes.
 
 ### Phone remote access
-- Use Vice from your phone through Cloudflare Tunnel (quick or named) or LAN/Tailscale.
+- Use Vice from your phone. Four ways in:
+  - **Tailscale HTTPS (recommended):** Vice publishes itself with `tailscale serve` at
+    `https://<your-pc>.<tailnet>.ts.net`. It is reachable only from devices signed in to your
+    tailnet, with a real TLS certificate, no domain and no open ports. The URL never changes,
+    so a paired phone (or its home-screen app) reconnects on its own after restarts.
+  - **Cloudflare Quick Tunnel:** no account needed; the URL changes every time it starts.
+  - **Cloudflare domain (named tunnel):** a permanent URL on your own Cloudflare domain.
+  - **Wi-Fi / LAN:** plain HTTP on your local network, for trusted networks only.
+- What you can do from the phone:
   - Mobile chat reader and raw terminal.
   - Photo upload straight into the prompt as `[Image: <path>]`.
+- **Self-healing connection:** if `cloudflared` exits or Tailscale drops while Remote Access is
+  on, Vice keeps your terminals and the local bridge running and restores the tunnel with
+  backoff (and right after the PC wakes from sleep). The phone detects dead connections after
+  sleep or a Wi-Fi/cellular switch and reconnects within seconds, replaying the terminal output
+  it missed.
 - Pairing uses **one-time QR codes** (5-minute expiry). Each phone gets its own session that you
-  can revoke.
+  can revoke. A pairing lapses after 30 days without use.
 - Read-only mode is available. Phones can only open files inside your project folders.
+
+**Tailscale setup:** install [Tailscale](https://tailscale.com/download) on the PC and the phone
+and sign in to both with the same account. Then choose *Tailscale HTTPS* in Remote Access and
+press Start. The first time, Tailscale may ask you to enable HTTPS certificates for your tailnet;
+Vice shows an *Approve in browser* button for that. If something else already uses HTTPS port 443
+in `tailscale serve`, Vice leaves it alone and asks you to pick another port. Vice refuses to run
+on a port where Tailscale Funnel (public internet) is on.
 
 ### Looks
 - **31 themes** (modern, dark and light) for both the UI and the terminal, switched live.
@@ -136,6 +156,8 @@ one. See [docs/modules.md](docs/modules.md) and [`sdk/vice-module.d.ts`](sdk/vic
 - Everything runs locally. Chats, usage numbers and history are read from the CLIs' own files on
   disk; Vice adds no telemetry.
 - Webhook URLs and remote-access tokens are encrypted with Windows DPAPI (`safeStorage`).
+- Remote Access listens on `127.0.0.1` only, except in Wi-Fi/LAN mode. Tailscale and Cloudflare
+  reach it through their own local client; Vice runs no relay servers.
 - The UI runs sandboxed with a strict Content Security Policy.
 - Modules run with your Windows user's permissions. Install only modules from people you trust;
   community modules are marked "not reviewed".

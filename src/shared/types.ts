@@ -264,7 +264,33 @@ export interface GitDiffTab {
   initialFile?: string;
 }
 
-export type RemoteTunnelMode = 'quick' | 'named' | 'lan';
+export type RemoteTunnelMode = 'quick' | 'named' | 'lan' | 'tailscale';
+
+/** Local Tailscale client as seen by Remote Access (tailscale mode). */
+export interface TailscaleInfo {
+  installed: boolean;
+  path?: string;
+  version?: string;
+  /** Client is new enough for `tailscale serve --bg`. */
+  versionOk?: boolean;
+  /** tailscaled BackendState: Running, NeedsLogin, Stopped, Starting, ... */
+  backendState?: string;
+  /** MagicDNS name of this PC, e.g. "desk.tail1234.ts.net" (no trailing dot). */
+  dnsName?: string;
+  ips?: string[];
+  tailnet?: string;
+  magicDns?: boolean;
+  /** HTTPS certificates are enabled for this tailnet (CertDomains includes dnsName). */
+  httpsEnabled?: boolean;
+  /** Admin-console link Tailscale printed to enable HTTPS / Serve (first start only). */
+  actionUrl?: string;
+  /** Why tailscale mode cannot start right now (signed out, MagicDNS off, ...). */
+  error?: string;
+  checkedAt: number;
+}
+
+/** Health of the public leg (cloudflared / tailscale serve) while Remote Access runs. */
+export type RemoteTunnelState = 'up' | 'reconnecting' | 'down';
 
 export interface RemoteAccessSettings {
   port: number;
@@ -278,6 +304,8 @@ export interface RemoteAccessSettings {
   deviceSessions?: RemoteDeviceSession[];
   /** LAN mode: interface IP to bind to (never 0.0.0.0). Empty = auto (Tailscale 100.64/10 preferred). */
   lanBindAddress?: string;
+  /** Tailscale mode: HTTPS port `tailscale serve` publishes on (default 443). */
+  tailscaleHttpsPort?: number;
 }
 
 export interface RemoteDeviceSession {
@@ -287,7 +315,10 @@ export interface RemoteDeviceSession {
   ip: string;
   createdAt: number;
   lastSeenAt: number;
+  /** Sliding: pushed forward on use, so a pairing only lapses after 30 days without use. */
   expiresAt: number;
+  /** Tailscale login that paired this device (tailscale mode; from tailscaled, not the client). */
+  tailnetUser?: string;
 }
 
 export interface RemoteDeviceInfo {
@@ -296,6 +327,7 @@ export interface RemoteDeviceInfo {
   ip: string;
   connectedAt: number;
   lastSeenAt: number;
+  tailnetUser?: string;
 }
 
 export interface RemoteAccessStatus {
@@ -315,7 +347,9 @@ export interface RemoteAccessStatus {
   cloudflaredPath?: string;
   devices: RemoteDeviceInfo[];
   /** Paired (not necessarily connected) device sessions, for revoke UI. */
-  pairedDevices?: Array<Pick<RemoteDeviceSession, 'id' | 'userAgent' | 'ip' | 'createdAt' | 'lastSeenAt'>>;
+  pairedDevices?: Array<
+    Pick<RemoteDeviceSession, 'id' | 'userAgent' | 'ip' | 'createdAt' | 'lastSeenAt' | 'expiresAt' | 'tailnetUser'>
+  >;
   /** Expiry (epoch ms) of the current one-time pairing code shown in the QR. */
   pairingExpiresAt?: number;
   /** True when serving plain HTTP on a LAN interface (no TLS). */
@@ -323,6 +357,15 @@ export interface RemoteAccessStatus {
   /** LAN mode: selectable local interfaces and the currently bound address. */
   lanInterfaces?: Array<{ name: string; address: string; tailscale: boolean }>;
   lanBindAddress?: string;
+  /** Public leg health while running: 'reconnecting' = supervisor is restoring it. */
+  tunnelState?: RemoteTunnelState;
+  /** Automatic tunnel restarts since Start. */
+  tunnelRestarts?: number;
+  /** Epoch ms of the next automatic reconnect attempt (tunnelState 'reconnecting'). */
+  nextRetryAt?: number;
+  /** Tailscale mode settings + live client probe. */
+  tailscaleHttpsPort?: number;
+  tailscale?: TailscaleInfo;
   error?: string;
   logs: string[];
 }
@@ -948,6 +991,8 @@ export interface TermDeskAPI {
   refreshRemotePairingCode: () => Promise<RemoteAccessStatus>;
   disconnectRemoteDevice: (deviceId?: string) => Promise<RemoteAccessStatus>;
   installCloudflared: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** Skip the supervisor's backoff and try to restore the tunnel now. */
+  retryRemoteTunnel: () => Promise<RemoteAccessStatus>;
   onRemoteStatus: (cb: (status: RemoteAccessStatus) => void) => () => void;
 
   // Self-Updater (GitHub main branch)

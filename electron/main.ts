@@ -14,6 +14,7 @@ import {
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   protocol,
   screen,
   shell,
@@ -958,6 +959,10 @@ function registerIpc(): void {
     remoteBridge.disconnectDevice(deviceId)
   );
   ipcMain.handle('remote:installCloudflared', () => remoteBridge.installCloudflared());
+  ipcMain.handle('remote:retryTunnel', async () => {
+    remoteBridge.retryTunnelNow();
+    return remoteBridge.getStatus();
+  });
   remoteBridge.on('status', (status) => {
     sendToRenderer('remote:status', status);
   });
@@ -1299,6 +1304,10 @@ if (!gotSingleInstanceLock) {
   if (settingsStore.get().remoteAccess?.autoStart) {
     remoteBridge.start().catch(() => {});
   }
+  // After sleep the tunnel has usually dropped: retry right away instead of waiting for backoff.
+  powerMonitor.on('resume', () => {
+    setTimeout(() => remoteBridge?.retryTunnelNow(), 3000);
+  });
   if (pendingLaunchFolder && !initialToolRequest) {
     mainWindow?.webContents.once('did-finish-load', () => {
       if (pendingLaunchFolder) {

@@ -23,6 +23,14 @@ import { listProjectDir, searchProjectFiles } from './fileExplorer';
 import { isSecretPath, pathPolicy } from './pathPolicy';
 import { systemExe } from './fsUtil';
 import {
+  disableServe,
+  enableServe,
+  findTailscaleBinary,
+  getServePortState,
+  probeTailscale,
+  tailscaleServeUrl,
+} from './tailscale';
+import {
   classifyFileKind,
   getFileExtension,
   parsePathAndLine,
@@ -36,6 +44,8 @@ import {
   type RemoteAccessSettings,
   type RemoteAccessStatus,
   type RemoteDeviceSession,
+  type RemoteTunnelState,
+  type TailscaleInfo,
 } from '../../src/shared/types';
 
 interface ClientSocketMeta {
@@ -48,6 +58,7 @@ interface ClientSocketMeta {
   alive: boolean;
   /** sha256 of the device session cookie this socket authenticated with ('' = loopback master token). */
   sessionHash: string;
+  tailnetUser?: string;
 }
 
 /** Local network interface offered to the LAN bind picker. */
@@ -113,6 +124,17 @@ const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const PAIRING_CODE_LEN = 12;
 
+/** Tunnel supervisor: retry delays after cloudflared dies / Tailscale drops while live. */
+const TUNNEL_RETRY_DELAYS_MS = [2000, 5000, 10000, 20000, 30000, 60000];
+/** A tunnel that stayed up this long resets the retry backoff. */
+const TUNNEL_STABLE_MS = 2 * 60 * 1000;
+/** Tailscale mode: how often the serve mapping / client state is re-checked while live. */
+const TAILSCALE_HEALTH_MS = 30 * 1000;
+/** Cached Tailscale probe is refreshed in the background when older than this. */
+const TAILSCALE_PROBE_TTL_MS = 15 * 1000;
+/** Device cookies are re-issued (sliding expiry) at most this often per request path. */
+const COOKIE_REFRESH_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
 // cloudflared is pinned to a specific release and verified (size, SHA-256, Authenticode signer)
 // before it is ever placed where findCloudflaredBinary() will pick it up.
 const CLOUDFLARED_VERSION = '2026.11.0';
@@ -161,6 +183,21 @@ function generatePairingCode(): string {
 function normalizePairingInput(raw: string): string {
   return raw.trim().toUpperCase().replace(/[\s-]+/g, '');
 }
+
+/** Headers a local reverse proxy (cloudflared, tailscale serve) adds; a direct request has none. */
+const PROXY_MARKER_HEADERS = [
+  'cf-connecting-ip',
+  'cf-ray',
+  'cdn-loop',
+  'cf-warp-tag-id',
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-forwarded-host',
+  'forwarded',
+  'tailscale-user-login',
+  'tailscale-user-name',
+  'tailscale-headers-info',
+];
 
 function isLoopbackAddress(addr: string | undefined): boolean {
   if (!addr) return false;
@@ -442,6 +479,31 @@ export class RemoteBridge extends EventEmitter {
   /** Interface IP the LAN-mode server is bound to while running. */
   private boundHost: string | undefined;
 
+  /** Last time each device's cookie was re-issued (sliding expiry), memory only. */
+  private cookieRefreshedAt = new Map<string, number>();
+
+  // Tunnel supervisor (cloudflared restarts / Tailscale health) -------------------------
+  /** Bumped on every start/stop so callbacks of an older run can tell they are stale. */
+  private runId = 0;
+  private tunnelState: RemoteTunnelState = 'down';
+  private tunnelRestarts = 0;
+  private tunnelRetryIdx = 0;
+  private tunnelUpSince = 0;
+  private tunnelRetryTimer: NodeJS.Timeout | null = null;
+  private nextRetryAt: number | undefined;
+  private reconnecting = false;
+  /** Aborted on stop: cancels a pending start / reconnect (e.g. one waiting for Tailscale approval). */
+  private runAbort: AbortController | null = null;
+  private startPromise: Promise<RemoteAccessStatus> | null = null;
+
+  // Tailscale ------------------------------------------------------------------------
+  private tsInfo: TailscaleInfo | undefined;
+  private tsProbe: Promise<TailscaleInfo> | null = null;
+  private tsHealthTimer: NodeJS.Timeout | null = null;
+  /** The serve mapping Vice installed (removed again on stop). */
+  private tsServe: { bin: string; httpsPort: number } | null = null;
+  private tsActionUrl: string | undefined;
+
   private running = false;
   private starting = false;
   private publicUrl: string | undefined;
@@ -599,11 +661,15 @@ export class RemoteBridge extends EventEmitter {
     this.settingsStore.update({ remoteAccess: { ...cur, deviceSessions: list } });
   }
 
+  /** Applies unsaved activity: lastSeenAt/ip, and the sliding 30-day expiry it earns. */
   private withPendingTouches(list: RemoteDeviceSession[]): RemoteDeviceSession[] {
     if (this.pendingTouches.size === 0) return list;
     return list.map((s) => {
       const t = this.pendingTouches.get(s.id);
-      return t && t.at > s.lastSeenAt ? { ...s, lastSeenAt: t.at, ip: t.ip || s.ip } : s;
+      if (!t || t.at <= s.lastSeenAt) return s;
+      // Only a session that is still valid can be extended; a lapsed one stays lapsed.
+      const expiresAt = s.expiresAt > t.at ? Math.max(s.expiresAt, t.at + DEVICE_SESSION_TTL_MS) : s.expiresAt;
+      return { ...s, lastSeenAt: t.at, ip: t.ip || s.ip, expiresAt };
     });
   }
 
@@ -629,6 +695,7 @@ export class RemoteBridge extends EventEmitter {
   private createDeviceSession(req: http.IncomingMessage): { rawId: string; maxAgeSec: number } {
     const rawId = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
+    const tailnetUser = this.getTailnetUser(req);
     const entry: RemoteDeviceSession = {
       id: sha256Hex(rawId),
       userAgent: shortUserAgent(String(req.headers['user-agent'] || '')),
@@ -636,6 +703,7 @@ export class RemoteBridge extends EventEmitter {
       createdAt: now,
       lastSeenAt: now,
       expiresAt: now + DEVICE_SESSION_TTL_MS,
+      ...(tailnetUser ? { tailnetUser } : {}),
     };
     const list = this.withPendingTouches(this.getDeviceSessions()).filter((s) => s.expiresAt > now);
     list.push(entry);
@@ -644,7 +712,10 @@ export class RemoteBridge extends EventEmitter {
     this.pendingTouches.clear();
     this.lastTouchPersistAt = now;
     this.saveDeviceSessions(list);
-    this.pushLog(`Paired new device: ${entry.userAgent} (${entry.ip})`);
+    this.cookieRefreshedAt.set(entry.id, now);
+    this.pushLog(
+      `Paired new device: ${entry.userAgent} (${entry.ip}${tailnetUser ? `, ${tailnetUser}` : ''})`
+    );
     this.emitStatus();
     return { rawId, maxAgeSec: Math.floor(DEVICE_SESSION_TTL_MS / 1000) };
   }
@@ -655,10 +726,33 @@ export class RemoteBridge extends EventEmitter {
     if (!raw || !/^[0-9a-f]{64}$/.test(raw)) return null;
     const hash = sha256Hex(raw);
     const now = Date.now();
-    const found = this.getDeviceSessions().find((s) => s.id === hash);
+    const stored = this.getDeviceSessions().find((s) => s.id === hash);
+    const found = stored ? this.withPendingTouches([stored])[0] : undefined;
     if (!found || found.expiresAt <= now) return null;
     this.touchDeviceSession(hash, this.getClientIp(req));
     return hash;
+  }
+
+  /**
+   * Sliding expiry needs the browser's cookie to slide too: re-issue the same session id with a
+   * fresh Max-Age on page loads / auth checks, at most once a day per device and app run.
+   */
+  private maybeRefreshDeviceCookie(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    hash: string | null
+  ): void {
+    if (!hash) return;
+    const raw = parseCookies(req.headers.cookie).vice_session;
+    if (!raw || sha256Hex(raw) !== hash) return;
+    const now = Date.now();
+    const last = this.cookieRefreshedAt.get(hash) || 0;
+    if (now - last < COOKIE_REFRESH_MIN_AGE_MS) return;
+    this.cookieRefreshedAt.set(hash, now);
+    res.setHeader(
+      'Set-Cookie',
+      this.makeSetCookieHeader(req, raw, Math.floor(DEVICE_SESSION_TTL_MS / 1000))
+    );
   }
 
   /** Close (and shortly after hard-terminate) sockets of one session, or all when hash is null. */
@@ -686,6 +780,7 @@ export class RemoteBridge extends EventEmitter {
     const list = this.getDeviceSessions();
     const target = list.find((s) => s.id === hash);
     this.pendingTouches.delete(hash);
+    this.cookieRefreshedAt.delete(hash);
     if (target) this.saveDeviceSessions(list.filter((s) => s.id !== hash));
     this.closeSocketsForSession(hash, 4002, 'Disconnected by host');
     return target;
@@ -693,6 +788,7 @@ export class RemoteBridge extends EventEmitter {
 
   private revokeAllDeviceSessions(code: number, reason: string): void {
     this.pendingTouches.clear();
+    this.cookieRefreshedAt.clear();
     if (this.getDeviceSessions().length > 0) this.saveDeviceSessions([]);
     this.closeSocketsForSession(null, code, reason);
     this.clients.clear();
@@ -700,6 +796,29 @@ export class RemoteBridge extends EventEmitter {
 
   private pairedDeviceId(hash: string): string {
     return `ps-${hash.slice(0, 16)}`;
+  }
+
+  private getTailscaleHttpsPort(cfg = this.getRemoteSettings()): number {
+    const p = Number(cfg.tailscaleHttpsPort);
+    return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 443;
+  }
+
+  /** Cached Tailscale probe; refreshes in the background (or now, with force) when stale. */
+  private refreshTailscaleInfo(force = false): Promise<TailscaleInfo> {
+    const fresh = this.tsInfo && Date.now() - this.tsInfo.checkedAt < TAILSCALE_PROBE_TTL_MS;
+    if (fresh && !force) return Promise.resolve(this.tsInfo as TailscaleInfo);
+    if (this.tsProbe) return this.tsProbe;
+    const prevKey = JSON.stringify({ ...(this.tsInfo || {}), checkedAt: 0 });
+    this.tsProbe = probeTailscale()
+      .then((info) => {
+        this.tsInfo = info;
+        if (JSON.stringify({ ...info, checkedAt: 0 }) !== prevKey) this.emitStatus();
+        return info;
+      })
+      .finally(() => {
+        this.tsProbe = null;
+      });
+    return this.tsProbe;
   }
 
   private getLanUrl(): string | undefined {
@@ -715,6 +834,9 @@ export class RemoteBridge extends EventEmitter {
     const cfg = this.getRemoteSettings();
     const cfPath = findCloudflaredBinary();
     const lanUrl = this.getLanUrl();
+    // Probe Tailscale in the background so the mode card can show install/login/HTTPS state;
+    // the result arrives with the next status push.
+    if (cfg.mode === 'tailscale' || !this.tsInfo) this.refreshTailscaleInfo().catch(() => {});
     const activeUrl =
       this.publicUrl || (this.running && cfg.mode === 'lan' ? lanUrl : undefined);
     // Expired one-time code -> issue a fresh one (and QR) on the next status read.
@@ -750,6 +872,7 @@ export class RemoteBridge extends EventEmitter {
         ip: c.ip,
         connectedAt: c.connectedAt,
         lastSeenAt: c.lastSeenAt,
+        tailnetUser: c.tailnetUser,
       })),
       pairedDevices: paired.map((s) => ({
         id: this.pairedDeviceId(s.id),
@@ -757,10 +880,17 @@ export class RemoteBridge extends EventEmitter {
         ip: s.ip,
         createdAt: s.createdAt,
         lastSeenAt: s.lastSeenAt,
+        expiresAt: s.expiresAt,
+        tailnetUser: s.tailnetUser,
       })),
       insecureTransport: cfg.mode === 'lan',
       lanInterfaces: listLanInterfaces(),
       lanBindAddress: cfg.lanBindAddress || '',
+      tunnelState: this.running ? this.tunnelState : 'down',
+      tunnelRestarts: this.tunnelRestarts,
+      nextRetryAt: this.tunnelState === 'reconnecting' ? this.nextRetryAt : undefined,
+      tailscaleHttpsPort: this.getTailscaleHttpsPort(cfg),
+      tailscale: this.tsInfo ? { ...this.tsInfo, actionUrl: this.tsActionUrl } : undefined,
       error: this.lastError,
       logs: [...this.logs],
     };
@@ -773,7 +903,13 @@ export class RemoteBridge extends EventEmitter {
     // Explicit allow-list: authToken / deviceSessions are owned by rotateToken() and pairing,
     // masked secrets ("••••••••1234") mean "unchanged".
     const next: RemoteAccessSettings = { ...cur };
-    if (p.mode === 'quick' || p.mode === 'named' || p.mode === 'lan') next.mode = p.mode;
+    if (p.mode === 'quick' || p.mode === 'named' || p.mode === 'lan' || p.mode === 'tailscale') {
+      next.mode = p.mode;
+    }
+    if (p.tailscaleHttpsPort !== undefined) {
+      const tp = Math.round(Number(p.tailscaleHttpsPort));
+      if (Number.isInteger(tp) && tp >= 1 && tp <= 65535) next.tailscaleHttpsPort = tp;
+    }
     if (p.port !== undefined) {
       next.port = Math.max(1024, Math.min(65535, Number(p.port) || 4789));
     }
@@ -806,6 +942,7 @@ export class RemoteBridge extends EventEmitter {
     const cur = this.getRemoteSettings();
     const nextToken = crypto.randomBytes(32).toString('hex');
     this.pendingTouches.clear();
+    this.cookieRefreshedAt.clear();
     this.settingsStore.update({
       remoteAccess: { ...cur, authToken: nextToken, deviceSessions: [] },
     });
@@ -976,22 +1113,52 @@ export class RemoteBridge extends EventEmitter {
     if (this.running || this.starting) {
       return this.getStatus();
     }
+    this.startPromise = this.startImpl();
+    try {
+      return await this.startPromise;
+    } finally {
+      this.startPromise = null;
+    }
+  }
+
+  private async startImpl(): Promise<RemoteAccessStatus> {
     this.starting = true;
     // Defensive: a previous run that died half-way (e.g. cloudflared crash) must not leave a
     // listening server behind, otherwise the new listen() fails with EADDRINUSE.
-    if (this.server || this.wss || this.tunnelProc || this.heartbeatTimer) {
+    if (this.server || this.wss || this.tunnelProc || this.heartbeatTimer || this.tsServe) {
       await this.stopInternal();
       this.starting = true;
     }
+    const runId = ++this.runId;
+    const abort = new AbortController();
+    this.runAbort = abort;
+    // Cancelling a Cloudflare start kills cloudflared; startCloudflaredTunnel then rejects.
+    abort.signal.addEventListener('abort', () => {
+      try {
+        this.tunnelProc?.kill();
+      } catch {
+        // ignore
+      }
+    });
+    const checkCancelled = () => {
+      if (abort.signal.aborted) throw new Error('cancelled');
+    };
     const cfg = this.getRemoteSettings();
     this.lastError = undefined;
     this.publicUrl = undefined;
     this.qrDataUrl = undefined;
+    this.tsActionUrl = undefined;
+    this.tunnelRestarts = 0;
+    this.tunnelRetryIdx = 0;
     this.logs = [];
     this.emitStatus();
 
     try {
-      if (cfg.mode !== 'lan') {
+      let tsReady: { bin: string; dnsName: string } | undefined;
+      if (cfg.mode === 'tailscale') {
+        tsReady = await this.checkTailscaleReady();
+        checkCancelled();
+      } else if (cfg.mode !== 'lan') {
         const cfBin = findCloudflaredBinary();
         if (!cfBin) {
           throw new Error(
@@ -1004,8 +1171,18 @@ export class RemoteBridge extends EventEmitter {
       }
 
       await this.startHttpServer(cfg);
+      checkCancelled();
 
-      if (cfg.mode === 'lan') {
+      if (cfg.mode === 'tailscale' && tsReady) {
+        await this.startTailscaleServe(cfg, tsReady.bin, tsReady.dnsName, runId, abort.signal);
+        checkCancelled();
+        this.rotatePairingCode();
+        await this.refreshQr();
+        this.running = true;
+        this.starting = false;
+        this.markTunnelUp();
+        this.startTailscaleHealthMonitor(runId);
+      } else if (cfg.mode === 'lan') {
         this.publicUrl = this.boundHost
           ? `http://${this.boundHost}:${cfg.port}`
           : `http://127.0.0.1:${cfg.port}`;
@@ -1015,7 +1192,8 @@ export class RemoteBridge extends EventEmitter {
         this.starting = false;
         this.pushLog(`Local LAN/Tailscale bridge ready at ${this.publicUrl} (plain HTTP, unencrypted)`);
       } else {
-        await this.startCloudflaredTunnel(cfg);
+        await this.startCloudflaredTunnel(cfg, runId);
+        checkCancelled();
         if (!this.tunnelProc || !this.server) {
           throw new Error('cloudflared exited during startup.');
         }
@@ -1023,10 +1201,17 @@ export class RemoteBridge extends EventEmitter {
         await this.refreshQr();
         this.running = true;
         this.starting = false;
+        this.markTunnelUp();
       }
     } catch (err) {
-      this.lastError = (err as Error).message;
-      this.pushLog(`Start failed: ${this.lastError}`);
+      if (abort.signal.aborted) {
+        this.lastError = undefined;
+        this.pushLog('Start cancelled.');
+      } else {
+        this.lastError = (err as Error).message;
+        this.pushLog(`Start failed: ${this.lastError}`);
+      }
+      this.tsActionUrl = undefined;
       await this.stopInternal();
       this.starting = false;
     }
@@ -1037,6 +1222,12 @@ export class RemoteBridge extends EventEmitter {
   }
 
   async stop(): Promise<RemoteAccessStatus> {
+    // A start in flight (e.g. waiting for Tailscale HTTPS approval) cleans up after itself
+    // once cancelled; tearing down underneath it would race with its remaining steps.
+    if (this.startPromise) {
+      this.runAbort?.abort();
+      await this.startPromise.catch(() => undefined);
+    }
     this.pushLog('Stopping Remote Access...');
     await this.stopInternal();
     this.lastError = undefined;
@@ -1046,11 +1237,30 @@ export class RemoteBridge extends EventEmitter {
   }
 
   private async stopInternal(): Promise<void> {
+    this.runId += 1;
+    this.runAbort?.abort();
+    this.runAbort = null;
+    // First, before any await: on app quit the process may exit right after this call, and
+    // the detached `tailscale serve off` child must already have been spawned by then.
+    const serveOff = this.tsServe ? disableServe(this.tsServe.bin, this.tsServe.httpsPort) : null;
+    if (this.tsServe) this.pushLog('Removed the Tailscale Serve mapping.');
+    this.tsServe = null;
     this.running = false;
     this.starting = false;
     this.publicUrl = undefined;
     this.qrDataUrl = undefined;
     this.boundHost = undefined;
+    this.tunnelState = 'down';
+    this.reconnecting = false;
+    this.nextRetryAt = undefined;
+    if (this.tunnelRetryTimer) {
+      clearTimeout(this.tunnelRetryTimer);
+      this.tunnelRetryTimer = null;
+    }
+    if (this.tsHealthTimer) {
+      clearInterval(this.tsHealthTimer);
+      this.tsHealthTimer = null;
+    }
     this.clearPairingCode();
     try {
       this.flushDeviceTouches();
@@ -1117,6 +1327,218 @@ export class RemoteBridge extends EventEmitter {
         }
       });
     }
+    if (serveOff) await serveOff;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tunnel supervisor: the HTTP/WS bridge stays up while the public leg is restored.
+  // ---------------------------------------------------------------------------
+
+  private markTunnelUp(): void {
+    this.tunnelState = 'up';
+    this.tunnelUpSince = Date.now();
+    this.nextRetryAt = undefined;
+  }
+
+  /**
+   * The public leg (cloudflared / Tailscale) went away while live. Keep the local bridge,
+   * mark the tunnel as reconnecting and retry with backoff until it is back or the user stops.
+   */
+  private scheduleTunnelRecovery(reason: string): void {
+    if (!this.running || this.tunnelRetryTimer || this.reconnecting) return;
+    if (this.tunnelUpSince && Date.now() - this.tunnelUpSince >= TUNNEL_STABLE_MS) {
+      this.tunnelRetryIdx = 0;
+    }
+    const delay =
+      TUNNEL_RETRY_DELAYS_MS[Math.min(this.tunnelRetryIdx, TUNNEL_RETRY_DELAYS_MS.length - 1)];
+    this.tunnelRetryIdx += 1;
+    this.tunnelState = 'reconnecting';
+    this.nextRetryAt = Date.now() + delay;
+    this.lastError = `${reason} Reconnecting automatically…`;
+    this.pushLog(`${reason} Retrying in ${Math.round(delay / 1000)}s.`);
+    const runId = this.runId;
+    this.tunnelRetryTimer = setTimeout(() => {
+      this.tunnelRetryTimer = null;
+      if (runId !== this.runId || !this.running) return;
+      this.recoverTunnel(runId).catch(() => {});
+    }, delay);
+    this.emitStatus();
+  }
+
+  /** Retry now (e.g. after the PC wakes up or the network comes back). */
+  retryTunnelNow(): void {
+    if (!this.running) return;
+    if (this.tunnelRetryTimer) {
+      clearTimeout(this.tunnelRetryTimer);
+      this.tunnelRetryTimer = null;
+      this.recoverTunnel(this.runId).catch(() => {});
+      return;
+    }
+    if (this.getRemoteSettings().mode === 'tailscale') {
+      this.checkTailscaleHealth(this.runId).catch(() => {});
+    }
+  }
+
+  private async recoverTunnel(runId: number): Promise<void> {
+    if (this.reconnecting || runId !== this.runId || !this.running) return;
+    this.reconnecting = true;
+    this.nextRetryAt = undefined;
+    const cfg = this.getRemoteSettings();
+    const prevUrl = this.publicUrl;
+    try {
+      if (cfg.mode === 'tailscale') {
+        const ts = await this.checkTailscaleReady();
+        if (runId !== this.runId) return;
+        await this.startTailscaleServe(cfg, ts.bin, ts.dnsName, runId, this.runAbort?.signal);
+      } else if (cfg.mode === 'quick' || cfg.mode === 'named') {
+        await this.startCloudflaredTunnel(cfg, runId);
+      } else {
+        return;
+      }
+      if (runId !== this.runId || !this.running) return;
+      this.tunnelRestarts += 1;
+      this.markTunnelUp();
+      this.lastError = undefined;
+      if (this.publicUrl !== prevUrl) {
+        // Quick tunnels get a new hostname: phones paired to the old one have to pair again.
+        this.pushLog(`Tunnel URL changed to ${this.publicUrl}. Phones must pair again.`);
+        this.rotatePairingCode();
+        await this.refreshQr();
+      }
+      this.pushLog('Tunnel restored.');
+      this.reconnecting = false;
+      this.emitStatus();
+    } catch (err) {
+      if (runId !== this.runId || !this.running) return;
+      this.reconnecting = false;
+      this.scheduleTunnelRecovery(`Reconnect failed: ${(err as Error).message}`);
+    } finally {
+      if (runId === this.runId) this.reconnecting = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tailscale mode
+  // ---------------------------------------------------------------------------
+
+  /** Throws a user-facing error unless Tailscale is installed, signed in and has MagicDNS. */
+  private async checkTailscaleReady(): Promise<{ bin: string; dnsName: string }> {
+    const bin = findTailscaleBinary();
+    if (!bin) {
+      this.tsInfo = { installed: false, checkedAt: Date.now() };
+      throw new Error(
+        'Tailscale is not installed. Install it from tailscale.com/download, sign in, then press Start.'
+      );
+    }
+    const info = await this.refreshTailscaleInfo(true);
+    if (info.error) throw new Error(info.error);
+    if (!info.dnsName) throw new Error('Tailscale did not report a MagicDNS name for this PC.');
+    return { bin, dnsName: info.dnsName };
+  }
+
+  private async startTailscaleServe(
+    cfg: RemoteAccessSettings,
+    bin: string,
+    dnsName: string,
+    runId: number,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const httpsPort = this.getTailscaleHttpsPort(cfg);
+    const target = `http://127.0.0.1:${cfg.port}`;
+    const current = await getServePortState(bin, dnsName, httpsPort, target);
+    if (current.funnel) {
+      throw new Error(
+        `Tailscale Funnel is on for port ${httpsPort}, which would put Vice on the public internet. Turn Funnel off (tailscale funnel --https=${httpsPort} off) or pick another HTTPS port.`
+      );
+    }
+    if (current.inUse && !current.ours) {
+      throw new Error(
+        `Tailscale Serve already uses HTTPS port ${httpsPort}${
+          current.describe ? ` (${current.describe})` : ''
+        }. Pick another HTTPS port for Vice.`
+      );
+    }
+    if (!current.ours) {
+      this.pushLog(`Publishing ${target} on the tailnet with tailscale serve (HTTPS ${httpsPort})...`);
+      this.emitStatus();
+      await enableServe(
+        bin,
+        httpsPort,
+        target,
+        (url) => {
+          this.tsActionUrl = url;
+          this.pushLog('Tailscale asks you to enable HTTPS / Serve for this tailnet once. Approve it in the browser.');
+          this.emitStatus();
+        },
+        (line) => {
+          if (/error|fail|denied|https:\/\/|available|enable/i.test(line)) this.pushLog(line);
+        },
+        signal
+      );
+    } else {
+      this.pushLog('Tailscale Serve mapping already in place.');
+    }
+    if (runId !== this.runId) {
+      // Stopped meanwhile: do not leave our mapping behind.
+      await disableServe(bin, httpsPort);
+      return;
+    }
+    this.tsServe = { bin, httpsPort };
+    this.tsActionUrl = undefined;
+    this.publicUrl = tailscaleServeUrl(dnsName, httpsPort);
+    // A fresh probe now reports the HTTPS cert domain.
+    this.refreshTailscaleInfo(true).catch(() => {});
+    this.pushLog(`Tailscale HTTPS ready at ${this.publicUrl} (private to your tailnet).`);
+  }
+
+  private startTailscaleHealthMonitor(runId: number): void {
+    if (this.tsHealthTimer) clearInterval(this.tsHealthTimer);
+    this.tsHealthTimer = setInterval(() => {
+      this.checkTailscaleHealth(runId).catch(() => {});
+    }, TAILSCALE_HEALTH_MS);
+  }
+
+  /**
+   * Tailscale reconnects on its own after sleep / network changes; this only notices when the
+   * client is down (status → reconnecting) and puts Vice's serve mapping back if it vanished
+   * (e.g. `tailscale serve reset`, or another tool replaced it).
+   */
+  private async checkTailscaleHealth(runId: number): Promise<void> {
+    if (runId !== this.runId || !this.running || this.reconnecting || this.tunnelRetryTimer) return;
+    const cfg = this.getRemoteSettings();
+    if (cfg.mode !== 'tailscale') return;
+    const info = await this.refreshTailscaleInfo(true);
+    if (runId !== this.runId || !this.running) return;
+    if (info.error || !info.dnsName || !info.path) {
+      this.scheduleTunnelRecovery(info.error || 'Tailscale is not connected.');
+      return;
+    }
+    const target = `http://127.0.0.1:${cfg.port}`;
+    const httpsPort = this.getTailscaleHttpsPort(cfg);
+    const state = await getServePortState(info.path, info.dnsName, httpsPort, target);
+    if (runId !== this.runId || !this.running) return;
+    if (state.funnel) {
+      // Funnel would expose the bridge to the whole internet: never keep serving like that.
+      await this.stopInternal();
+      this.lastError = `Remote Access stopped: Tailscale Funnel was switched on for HTTPS port ${httpsPort}, which made Vice public. Turn Funnel off for that port before starting again.`;
+      this.pushLog(this.lastError);
+      this.emitStatus();
+      return;
+    }
+    const url = tailscaleServeUrl(info.dnsName, httpsPort);
+    if (!state.ours || url !== this.publicUrl) {
+      this.scheduleTunnelRecovery(
+        url !== this.publicUrl
+          ? 'This PC’s Tailscale name changed.'
+          : 'The Tailscale Serve mapping for Vice disappeared.'
+      );
+      return;
+    }
+    if (this.tunnelState !== 'up') {
+      this.markTunnelUp();
+      this.lastError = undefined;
+      this.emitStatus();
+    }
   }
 
   private getRendererDistDir(): string {
@@ -1146,15 +1568,20 @@ export class RemoteBridge extends EventEmitter {
    */
   private isDirectLoopback(req: http.IncomingMessage): boolean {
     if (!isLoopbackAddress(req.socket.remoteAddress)) return false;
-    const h = req.headers;
-    return !(
-      h['cf-connecting-ip'] ||
-      h['cf-ray'] ||
-      h['x-forwarded-for'] ||
-      h['x-forwarded-proto'] ||
-      h['cdn-loop'] ||
-      h['cf-warp-tag-id']
-    );
+    return !PROXY_MARKER_HEADERS.some((h) => req.headers[h] !== undefined);
+  }
+
+  /**
+   * Tailscale login of the tailnet user behind a request, as set by tailscaled's serve proxy
+   * (it strips client-supplied Tailscale-User-* headers). Only trusted in tailscale mode from
+   * loopback; used for display, never for authentication.
+   */
+  private getTailnetUser(req: http.IncomingMessage): string | undefined {
+    if (this.getRemoteSettings().mode !== 'tailscale') return undefined;
+    if (!isLoopbackAddress(req.socket.remoteAddress)) return undefined;
+    const login = req.headers['tailscale-user-login'];
+    if (typeof login !== 'string' || !login.trim()) return undefined;
+    return login.trim().slice(0, 120);
   }
 
   /**
@@ -1173,10 +1600,6 @@ export class RemoteBridge extends EventEmitter {
     return null;
   }
 
-  private isAuthenticatedRequest(req: http.IncomingMessage): boolean {
-    return this.authenticate(req) !== null;
-  }
-
   /**
    * Proxy headers are only trusted in tunnel modes when the socket comes from the local
    * cloudflared (loopback). LAN mode always uses the real socket address.
@@ -1185,7 +1608,9 @@ export class RemoteBridge extends EventEmitter {
     const remote = req.socket.remoteAddress || 'unknown';
     const cfg = this.getRemoteSettings();
     if (cfg.mode !== 'lan' && isLoopbackAddress(remote)) {
-      const cfIp = req.headers['cf-connecting-ip'];
+      // tailscaled overwrites X-Forwarded-For but passes a client's CF-* headers through, so
+      // CF-Connecting-IP is only meaningful behind cloudflared (rate limiting is keyed on this).
+      const cfIp = cfg.mode === 'tailscale' ? undefined : req.headers['cf-connecting-ip'];
       if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim().slice(0, 64);
       const xff = req.headers['x-forwarded-for'];
       if (typeof xff === 'string' && xff.trim()) return xff.split(',')[0].trim().slice(0, 64);
@@ -1401,7 +1826,7 @@ export class RemoteBridge extends EventEmitter {
     }, 25000);
   }
 
-  private async startCloudflaredTunnel(cfg: RemoteAccessSettings): Promise<void> {
+  private async startCloudflaredTunnel(cfg: RemoteAccessSettings, runId: number): Promise<void> {
     const cfBin = findCloudflaredBinary();
     if (!cfBin) throw new Error('cloudflared binary not found.');
 
@@ -1532,16 +1957,12 @@ export class RemoteBridge extends EventEmitter {
           clearTimeout(timer);
           reject(new Error(`cloudflared exited unexpectedly (code ${code ?? -1}).`));
         } else if (this.tunnelProc === proc) {
-          // Tunnel died while live: tear the whole bridge down (HTTP server, heartbeat,
-          // sockets) so a later Start can bind the port again.
+          // Tunnel died while live: keep the local bridge (and its port) and let the
+          // supervisor restart cloudflared with backoff.
           this.tunnelProc = null;
-          this.pushLog(`cloudflared exited (code ${code ?? -1}).`);
-          this.stopInternal()
-            .catch(() => {})
-            .finally(() => {
-              this.lastError = `Cloudflare tunnel disconnected (exit ${code ?? -1}).`;
-              this.emitStatus();
-            });
+          if (runId === this.runId && this.running) {
+            this.scheduleTunnelRecovery(`cloudflared exited (code ${code ?? -1}).`);
+          }
         }
       });
     });
@@ -1571,9 +1992,10 @@ export class RemoteBridge extends EventEmitter {
       lastSeenAt: now,
       alive: true,
       sessionHash,
+      tailnetUser: this.getTailnetUser(req),
     };
     this.clients.set(id, meta);
-    this.pushLog(`Device connected: ${userAgent} (${ip})`);
+    this.pushLog(`Device connected: ${userAgent} (${ip}${meta.tailnetUser ? `, ${meta.tailnetUser}` : ''})`);
     this.emitStatus();
 
     const safeSend = (payload: unknown) => {
@@ -1843,15 +2265,19 @@ export class RemoteBridge extends EventEmitter {
     }
 
     if (pathname === '/api/auth/status') {
+      const hash = this.authenticate(req);
+      this.maybeRefreshDeviceCookie(req, res, hash);
+      res.setHeader('Cache-Control', 'no-store');
       this.sendJson(res, 200, {
-        authenticated: this.isAuthenticatedRequest(req),
+        authenticated: hash !== null,
         readOnly: cfg.readOnly,
       });
       return;
     }
 
     // Everything below requires authentication!
-    if (!this.isAuthenticatedRequest(req)) {
+    const authHash = this.authenticate(req);
+    if (authHash === null) {
       if (req.headers.authorization) {
         // Count Bearer guesses like pairing failures
         if (this.isRateLimited(ip)) {
@@ -2041,6 +2467,7 @@ export class RemoteBridge extends EventEmitter {
       return;
     }
     const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.html') this.maybeRefreshDeviceCookie(req, res, authHash);
     res.writeHead(200, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',

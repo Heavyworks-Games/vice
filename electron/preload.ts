@@ -67,6 +67,7 @@ const api: TermDeskAPI = {
   refreshRemotePairingCode: () => ipcRenderer.invoke('remote:refreshPairingCode'),
   disconnectRemoteDevice: (deviceId) => ipcRenderer.invoke('remote:disconnectDevice', deviceId),
   installCloudflared: () => ipcRenderer.invoke('remote:installCloudflared'),
+  retryRemoteTunnel: () => ipcRenderer.invoke('remote:retryTunnel'),
   onRemoteStatus: (cb) => {
     const handler = (_e: Electron.IpcRendererEvent, status: Parameters<typeof cb>[0]) =>
       cb(status);

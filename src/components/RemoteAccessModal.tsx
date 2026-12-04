@@ -4,14 +4,17 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Circle,
   Cloud,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
   KeyRound,
   Loader2,
+  Lock,
   Power,
   RefreshCw,
   Shield,
@@ -20,17 +23,131 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { isMaskedSecret, type RemoteAccessStatus, type RemoteTunnelMode } from '../shared/types';
+import {
+  isMaskedSecret,
+  type RemoteAccessStatus,
+  type RemoteTunnelMode,
+  type TailscaleInfo,
+} from '../shared/types';
 import './settings.css';
 
-/**
- * Extra status fields sent by electron/services/remoteBridge.ts (RemoteAccessStatusExt)
- * that are not part of the shared RemoteAccessStatus type yet.
- */
-type RemoteStatusWithLan = RemoteAccessStatus & {
-  lanInterfaces?: Array<{ name: string; address: string; tailscale: boolean }>;
-  lanBindAddress?: string;
-};
+const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
+const TAILSCALE_DNS_ADMIN_URL = 'https://login.tailscale.com/admin/dns';
+
+/** One line of the Tailscale readiness checklist. */
+const CheckRow: React.FC<{ ok: boolean | undefined; label: React.ReactNode; detail?: React.ReactNode }> = ({
+  ok,
+  label,
+  detail,
+}) => (
+  <div className="remote-ts-check">
+    {ok ? (
+      <Check size={13} color="var(--accent-shell)" />
+    ) : ok === false ? (
+      <X size={13} color="var(--accent-danger)" />
+    ) : (
+      <Circle size={11} color="var(--text-muted)" />
+    )}
+    <span className="remote-ts-check-label">{label}</span>
+    {detail && <span className="remote-ts-check-detail">{detail}</span>}
+  </div>
+);
+
+function TailscalePanel({
+  info,
+  httpsPort,
+  setHttpsPort,
+  onPersist,
+  running,
+}: {
+  info: TailscaleInfo | undefined;
+  httpsPort: string;
+  setHttpsPort: (v: string) => void;
+  onPersist: () => void;
+  running: boolean;
+}) {
+  const open = (url: string) => window.termdesk.openExternal(url).catch(() => {});
+  if (!info) {
+    return (
+      <div className="remote-named-box remote-ts-box">
+        <div className="remote-ts-check">
+          <Loader2 size={13} className="spin" /> Checking Tailscale on this PC…
+        </div>
+      </div>
+    );
+  }
+  const signedIn = info.installed ? info.backendState === 'Running' : undefined;
+  return (
+    <div className="remote-named-box remote-ts-box">
+      <CheckRow
+        ok={info.installed}
+        label="Tailscale installed"
+        detail={
+          info.installed ? (
+            info.version
+          ) : (
+            <button type="button" className="btn sm primary" onClick={() => open(TAILSCALE_DOWNLOAD_URL)}>
+              <Download size={12} /> Get Tailscale
+            </button>
+          )
+        }
+      />
+      <CheckRow
+        ok={signedIn}
+        label="Signed in and connected"
+        detail={signedIn ? info.tailnet : info.installed ? info.backendState || 'unknown' : undefined}
+      />
+      <CheckRow
+        ok={info.installed && signedIn ? Boolean(info.dnsName) : undefined}
+        label="MagicDNS name"
+        detail={
+          info.dnsName ? (
+            <code>{info.dnsName}</code>
+          ) : signedIn ? (
+            <button type="button" className="link-btn sx-link" onClick={() => open(TAILSCALE_DNS_ADMIN_URL)}>
+              Turn on MagicDNS
+            </button>
+          ) : undefined
+        }
+      />
+      <CheckRow
+        ok={info.dnsName ? (info.httpsEnabled ? true : undefined) : undefined}
+        label="HTTPS certificates"
+        detail={
+          info.httpsEnabled
+            ? 'enabled'
+            : info.dnsName
+              ? 'Tailscale asks you to enable them on first Start'
+              : undefined
+        }
+      />
+      {info.actionUrl && (
+        <div className="remote-ts-action">
+          <span>Tailscale needs a one-time approval to serve HTTPS on your tailnet.</span>
+          <button type="button" className="btn sm primary" onClick={() => open(info.actionUrl || '')}>
+            <ExternalLink size={12} /> Approve in browser
+          </button>
+        </div>
+      )}
+      {info.error && info.installed && <div className="remote-ts-error">{info.error}</div>}
+      <div className="remote-ts-foot">
+        <span>
+          <Lock size={11} style={{ verticalAlign: '-1px' }} /> Only devices signed in to your tailnet can
+          reach the URL. Install the Tailscale app on your phone and sign in with the same account.
+        </span>
+        <label className="remote-ts-port">
+          HTTPS port
+          <input
+            value={httpsPort}
+            disabled={running}
+            onChange={(e) => setHttpsPort(e.target.value.replace(/[^\d]/g, '').slice(0, 5))}
+            onBlur={onPersist}
+          />
+        </label>
+      </div>
+    </div>
+  );
+}
 
 interface RemoteAccessModalProps {
   status: RemoteAccessStatus;
@@ -94,19 +211,23 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
 
-  const lanStatus = status as RemoteStatusWithLan;
-  const lanInterfaces = lanStatus.lanInterfaces || [];
-  const [lanBind, setLanBind] = useState<string>(lanStatus.lanBindAddress || '');
+  const lanInterfaces = status.lanInterfaces || [];
+  const [lanBind, setLanBind] = useState<string>(status.lanBindAddress || '');
   useEffect(() => {
-    setLanBind(lanStatus.lanBindAddress || '');
-  }, [lanStatus.lanBindAddress]);
+    setLanBind(status.lanBindAddress || '');
+  }, [status.lanBindAddress]);
+  const [tsPort, setTsPort] = useState<string>(String(status.tailscaleHttpsPort || 443));
+  useEffect(() => {
+    setTsPort(String(status.tailscaleHttpsPort || 443));
+  }, [status.tailscaleHttpsPort]);
+  const reconnecting = status.running && status.tunnelState === 'reconnecting';
 
   // Tick once a second while a pairing code is shown so the expiry countdown stays live.
   useEffect(() => {
-    if (!status.pairingExpiresAt) return;
+    if (!status.pairingExpiresAt && !status.nextRetryAt) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [status.pairingExpiresAt]);
+  }, [status.pairingExpiresAt, status.nextRetryAt]);
 
   const pairingCode = extractPairingCode(status.pairingUrl);
   const pairingMsLeft = status.pairingExpiresAt ? status.pairingExpiresAt - now : 0;
@@ -142,7 +263,30 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
       readOnly: overrides?.readOnly ?? readOnly,
       autoStart: overrides?.autoStart ?? autoStart,
       lanBindAddress: overrides?.lanBindAddress ?? lanBind,
+      tailscaleHttpsPort: Number(tsPort) || 443,
     });
+  };
+
+  const handleRetryTunnel = async () => {
+    setBusy(true);
+    try {
+      await window.termdesk.retryRemoteTunnel();
+      await onRefreshStatus();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const [cancelling, setCancelling] = useState(false);
+  /** A start can wait minutes for Tailscale's HTTPS approval: let the user call it off. */
+  const handleCancelStart = async () => {
+    setCancelling(true);
+    try {
+      await window.termdesk.stopRemoteAccess();
+      await onRefreshStatus();
+    } finally {
+      setCancelling(false);
+    }
   };
 
   const handleToggleStartStop = async () => {
@@ -192,7 +336,16 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
     }
   };
 
-  const needsCloudflared = mode !== 'lan' && !status.cloudflaredInstalled;
+  const needsCloudflared = (mode === 'quick' || mode === 'named') && !status.cloudflaredInstalled;
+  const needsTailscale = mode === 'tailscale' && status.tailscale?.installed === false;
+  const startingLabel =
+    mode === 'tailscale'
+      ? 'Starting Tailscale HTTPS...'
+      : mode === 'lan'
+        ? 'Starting local bridge...'
+        : 'Starting Cloudflare Tunnel...';
+  const retryInSec =
+    reconnecting && status.nextRetryAt ? Math.max(0, Math.ceil((status.nextRetryAt - now) / 1000)) : 0;
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -206,7 +359,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
             <span className="sx-header-icon accent">
               <Smartphone size={14} />
             </span>
-            <h3>Remote Access (Mobile &amp; Cloudflare Tunnel)</h3>
+            <h3>Remote Access</h3>
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close">
             <X size={15} />
@@ -215,37 +368,72 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
 
         <div className="modal-body remote-modal-body">
           {/* Status Hero Bar */}
-          <div className={`remote-hero ${status.running ? 'live' : ''}`}>
+          <div className={`remote-hero ${status.running && !reconnecting ? 'live' : ''}`}>
             <div className="remote-hero-left">
               <span
                 className={`remote-status-dot ${
-                  status.running ? 'live' : status.starting ? 'starting' : 'off'
+                  status.running && !reconnecting
+                    ? 'live'
+                    : status.starting || reconnecting
+                      ? 'starting'
+                      : 'off'
                 }`}
               />
               <div>
                 <div className="remote-hero-title">
-                  {status.running
-                    ? 'Remote Access is Live'
-                    : status.starting
-                      ? 'Starting Cloudflare Tunnel...'
-                      : 'Remote Access is Off'}
+                  {reconnecting
+                    ? 'Reconnecting…'
+                    : status.running
+                      ? 'Remote Access is Live'
+                      : status.starting
+                        ? startingLabel
+                        : 'Remote Access is Off'}
                 </div>
                 <div className="remote-hero-sub">
-                  {status.running
-                    ? `${status.devices.length} connected device(s) · ${
-                        status.readOnly ? 'Read-Only' : 'Full Control'
-                      }`
-                    : 'Runs locally on your PC. Zero shared servers — 100% private to you.'}
+                  {reconnecting
+                    ? `The ${status.mode === 'tailscale' ? 'Tailscale' : 'tunnel'} connection dropped. ${
+                        retryInSec > 0 ? `Next try in ${retryInSec}s.` : 'Trying now…'
+                      } Terminals keep running.`
+                    : status.running
+                      ? `${status.devices.length} connected device(s) · ${
+                          status.readOnly ? 'Read-Only' : 'Full Control'
+                        }${
+                          status.tunnelRestarts
+                            ? ` · reconnected ${status.tunnelRestarts}×`
+                            : ''
+                        }`
+                      : 'Runs locally on your PC. No Vice servers in between.'}
                 </div>
               </div>
             </div>
 
+            {reconnecting && (
+              <button className="btn sm" disabled={busy} onClick={handleRetryTunnel}>
+                <RefreshCw size={12} /> Retry now
+              </button>
+            )}
+
             <button
-              className={`btn ${status.running ? 'danger' : 'primary'}`}
-              disabled={busy || status.starting || (!status.running && needsCloudflared)}
-              onClick={handleToggleStartStop}
+              className={`btn ${status.running || status.starting ? 'danger' : 'primary'}`}
+              disabled={
+                status.starting
+                  ? cancelling
+                  : busy || (!status.running && (needsCloudflared || needsTailscale))
+              }
+              onClick={status.starting ? handleCancelStart : handleToggleStartStop}
+              title={status.starting ? 'Cancel starting Remote Access' : undefined}
             >
-              {busy || status.starting ? (
+              {status.starting ? (
+                cancelling ? (
+                  <>
+                    <Loader2 size={13} className="spin" /> Cancelling...
+                  </>
+                ) : (
+                  <>
+                    <X size={13} /> Cancel
+                  </>
+                )
+              ) : busy ? (
                 <>
                   <Loader2 size={13} className="spin" />
                   {status.running ? 'Stopping...' : 'Starting...'}
@@ -256,7 +444,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 </>
               ) : (
                 <>
-                  <Cloud size={13} /> Start Remote
+                  {mode === 'tailscale' ? <Lock size={13} /> : <Cloud size={13} />} Start Remote
                 </>
               )}
             </button>
@@ -283,6 +471,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 <p className="remote-qr-hint">
                   Opens Vice Mobile in Chrome or Safari. Tap <b>Add to Home Screen</b> on Android/iOS
                   to install it as a full-screen app.
+                  {status.mode === 'tailscale' &&
+                    ' The phone must be connected to Tailscale. The URL never changes, so the phone stays paired across restarts.'}
                 </p>
 
                 {status.publicUrl && (
@@ -361,7 +551,24 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
           {/* Tunnel Mode Selector */}
           <div className="field">
             <label>Tunnel Mode</label>
-            <div className="remote-mode-grid">
+            <div className="remote-mode-grid remote-mode-grid-4">
+              <button
+                className={`remote-mode-card ${mode === 'tailscale' ? 'active' : ''}`}
+                disabled={status.running}
+                onClick={() => {
+                  setMode('tailscale');
+                  persistConfig({ mode: 'tailscale' }).catch(() => {});
+                }}
+              >
+                <Lock size={15} />
+                <div className="remote-mode-title">
+                  Tailscale HTTPS <span className="remote-mode-badge">Recommended</span>
+                </div>
+                <div className="remote-mode-desc">
+                  Private to your tailnet. Permanent HTTPS URL, no domain, no open ports.
+                </div>
+              </button>
+
               <button
                 className={`remote-mode-card ${mode === 'quick' ? 'active' : ''}`}
                 disabled={status.running}
@@ -401,9 +608,9 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 }}
               >
                 <Wifi size={15} />
-                <div className="remote-mode-title">Wi-Fi / Tailscale</div>
+                <div className="remote-mode-title">Wi-Fi / LAN (HTTP)</div>
                 <div className="remote-mode-desc">
-                  Local network or Tailscale IP. No cloudflared needed.
+                  Same network only. Unencrypted: trusted networks only.
                 </div>
               </button>
             </div>
@@ -428,9 +635,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 />
                 <div style={{ fontSize: 12, lineHeight: 1.45 }}>
                   <b>Unencrypted HTTP.</b> Terminal output, keystrokes and the session cookie travel
-                  in clear text on this network. Use only on a trusted network, ideally your{' '}
-                  <b>Tailscale</b> (100.x) interface, which is end-to-end encrypted. Otherwise use a
-                  Cloudflare tunnel (HTTPS).
+                  in clear text on this network. Use only on a trusted network. With Tailscale,
+                  prefer <b>Tailscale HTTPS</b> mode: same privacy, plus TLS and a fixed URL.
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -459,6 +665,16 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                 </select>
               </div>
             </div>
+          )}
+
+          {mode === 'tailscale' && (
+            <TailscalePanel
+              info={status.tailscale}
+              httpsPort={tsPort}
+              setHttpsPort={setTsPort}
+              onPersist={() => persistConfig().catch(() => {})}
+              running={status.running}
+            />
           )}
 
           {/* cloudflared Auto-Download Helper */}
@@ -563,7 +779,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
               <span className="remote-opt-text">
                 <span className="remote-opt-title">Auto-Start on Launch</span>
                 <span className="remote-opt-help">
-                  Keeps the permanent domain ready whenever Vice starts.
+                  Paired phones reconnect on their own whenever Vice starts.
                 </span>
               </span>
               <input
@@ -630,6 +846,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     <div>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>{d.userAgent}</div>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {d.tailnetUser ? `${d.tailnetUser} · ` : ''}
                         {d.ip} · connected {formatConnectedAgo(d.connectedAt)}
                       </div>
                     </div>
@@ -666,7 +883,8 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
 
             {pairedDevices.length === 0 ? (
               <div className="remote-empty-devices">
-                No paired devices. Pairings last 30 days and can be revoked here anytime.
+                No paired devices. A pairing lapses after 30 days without use and can be revoked
+                here anytime.
               </div>
             ) : (
               <div className="remote-device-list">
@@ -675,6 +893,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                     <div>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>{d.userAgent}</div>
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        {d.tailnetUser ? `${d.tailnetUser} · ` : ''}
                         {d.ip} · paired {formatConnectedAgo(d.createdAt)} · last seen{' '}
                         {formatConnectedAgo(d.lastSeenAt)}
                       </div>
@@ -698,7 +917,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
               <button className="remote-logs-toggle" onClick={() => setLogsOpen((v) => !v)}>
                 {logsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 <Terminal size={12} />
-                <span>Tunnel Logs ({status.logs.length})</span>
+                <span>Connection Logs ({status.logs.length})</span>
               </button>
               {logsOpen && (
                 <pre className="remote-logs-pre">{status.logs.join('\n')}</pre>

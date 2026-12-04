@@ -97,12 +97,74 @@ export function installRemoteBrowserTransport(): void {
   let pingTimer: number | null = null;
   let backoffMs = 1000;
   let everConnected = false;
+  /** Last frame (any type) received on the current socket. */
+  let lastRxAt = 0;
+  let livenessTimer: number | null = null;
+
+  /**
+   * Mobile browsers keep a dead socket "OPEN" for minutes after the phone sleeps or switches
+   * Wi-Fi <-> cellular. Ping and drop the socket if nothing comes back within a few seconds.
+   */
+  const probeLiveness = (timeoutMs: number) => {
+    const socket = ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const sentAt = Date.now();
+    try {
+      socket.send(JSON.stringify({ type: 'ping' }));
+    } catch {
+      // the close handler reconnects
+    }
+    // A probe already in flight keeps its (earlier) deadline; never push it back.
+    if (livenessTimer) return;
+    livenessTimer = window.setTimeout(() => {
+      livenessTimer = null;
+      if (ws === socket && lastRxAt < sentAt) abandonAndReconnect(socket);
+    }, timeoutMs);
+  };
+
+  /**
+   * close() on a half-dead socket only fires onclose after the closing handshake times out,
+   * which can take a minute. Detach it and dial a fresh socket right away instead.
+   */
+  const abandonAndReconnect = (socket: WebSocket) => {
+    if (ws !== socket) return;
+    ws = null;
+    if (pingTimer) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    if (livenessTimer) {
+      window.clearTimeout(livenessTimer);
+      livenessTimer = null;
+    }
+    try {
+      socket.close(4000, 'Liveness timeout');
+    } catch {
+      // ignore
+    }
+    backoffMs = 1000;
+    connectWs();
+  };
+
+  /** Back in the foreground / back online: reconnect now, or verify the socket still works. */
+  const onWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - lastRxAt > 15000) probeLiveness(4000);
+      return;
+    }
+    if (ws && ws.readyState === WebSocket.CONNECTING) return;
+    backoffMs = 1000;
+    connectWs();
+  };
 
   const connectWs = () => {
     if (reconnectTimer) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    // A wake-up reconnect and a queued backoff retry can race: never run two sockets.
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
 
@@ -116,6 +178,7 @@ export function installRemoteBrowserTransport(): void {
 
       socket.onopen = () => {
         opened = true;
+        lastRxAt = Date.now();
         const wasReconnect = everConnected;
         everConnected = true;
         backoffMs = 1000;
@@ -125,13 +188,12 @@ export function installRemoteBrowserTransport(): void {
 
         if (pingTimer) window.clearInterval(pingTimer);
         pingTimer = window.setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({ type: 'ping' }));
-          }
+          if (socket.readyState === WebSocket.OPEN) probeLiveness(10000);
         }, 20000);
       };
 
       socket.onmessage = (ev) => {
+        if (ws === socket) lastRxAt = Date.now();
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
           if (msg.type === 'remote:meta') {
@@ -173,11 +235,18 @@ export function installRemoteBrowserTransport(): void {
       };
 
       socket.onclose = (ev) => {
+        // A socket abandoned by the watchdog closes late: its timers already belong to the
+        // replacement, so leave them alone.
+        if (ws !== socket) return;
+        ws = null;
         if (pingTimer) {
           window.clearInterval(pingTimer);
           pingTimer = null;
         }
-        if (ws === socket) ws = null;
+        if (livenessTimer) {
+          window.clearTimeout(livenessTimer);
+          livenessTimer = null;
+        }
 
         // 4001/4002 = explicitly revoked/kicked by host -> reload to login page
         if (ev.code === 4001 || ev.code === 4002) {
@@ -222,6 +291,10 @@ export function installRemoteBrowserTransport(): void {
   };
 
   connectWs();
+  document.addEventListener('visibilitychange', onWake);
+  window.addEventListener('online', onWake);
+  window.addEventListener('pageshow', onWake);
+  window.addEventListener('focus', onWake);
 
   const emptyRemoteStatus: RemoteAccessStatus = {
     running: false,
@@ -296,6 +369,7 @@ export function installRemoteBrowserTransport(): void {
     refreshRemotePairingCode: () => Promise.resolve(emptyRemoteStatus),
     disconnectRemoteDevice: () => Promise.resolve(emptyRemoteStatus),
     installCloudflared: () => Promise.resolve({ ok: false, error: 'PC only' }),
+    retryRemoteTunnel: () => Promise.resolve(emptyRemoteStatus),
     onRemoteStatus: () => () => {},
 
     checkForUpdates: () =>

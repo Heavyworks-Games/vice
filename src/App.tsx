@@ -881,6 +881,8 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [remoteModalOpen, setRemoteModalOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null);
+  const remoteReconnecting = Boolean(remoteStatus?.running && remoteStatus.tunnelState === 'reconnecting');
+  const remoteLive = Boolean(remoteStatus?.running && !remoteReconnecting);
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateApplying, setUpdateApplying] = useState(false);
@@ -4376,7 +4378,7 @@ export default function App() {
             <button
               className={
                 remoteStatus?.running || remoteStatus?.starting
-                  ? `remote-access-btn ${remoteStatus.running ? 'live' : 'starting'}`
+                  ? `remote-access-btn ${remoteLive ? 'live' : 'starting'}`
                   : 'icon-btn'
               }
               onClick={() => {
@@ -4385,23 +4387,25 @@ export default function App() {
                 setRemoteModalOpen(true);
               }}
               title={
-                remoteStatus?.running
-                  ? `Remote Access Live (${remoteStatus.devices.length} connected)`
-                  : 'Remote Access (Phone / Cloudflare Tunnel)'
+                remoteReconnecting
+                  ? 'Remote Access: connection dropped, reconnecting automatically'
+                  : remoteStatus?.running
+                    ? `Remote Access Live (${remoteStatus.devices.length} connected)`
+                    : 'Remote Access (Phone)'
               }
             >
               {remoteStatus?.running || remoteStatus?.starting ? (
                 <>
-                  <span
-                    className={`remote-btn-dot ${remoteStatus.running ? 'live' : 'starting'}`}
-                  />
+                  <span className={`remote-btn-dot ${remoteLive ? 'live' : 'starting'}`} />
                   <Smartphone size={13} />
                   <span>
-                    {remoteStatus.running
-                      ? remoteStatus.devices.length > 0
-                        ? `${remoteStatus.devices.length} live`
-                        : 'Live'
-                      : 'Starting'}
+                    {remoteReconnecting
+                      ? 'Reconnecting'
+                      : remoteStatus.running
+                        ? remoteStatus.devices.length > 0
+                          ? `${remoteStatus.devices.length} live`
+                          : 'Live'
+                        : 'Starting'}
                   </span>
                 </>
               ) : (
