@@ -53,6 +53,12 @@ Write-Host ""
 Require-Command 'node' 'Please install Node.js (v20+): https://nodejs.org'
 Require-Command 'npm'  'Please install Node.js / npm: https://nodejs.org'
 
+# node-pty's native build runs `cmd /c "cd shared && GetCommitHash.bat"`. With
+# NoDefaultCurrentDirectoryInExePath set (Claude Code sets it for its shells; Vice inherits it
+# when started from one, and so does the in-app updater) cmd does not look in the current folder,
+# the batch file is "not recognized" and `npm ci` fails. The install never needs it.
+Remove-Item Env:NoDefaultCurrentDirectoryInExePath -ErrorAction SilentlyContinue
+
 # 2) Determine whether running inside a local Vice repo or remotely via `irm | iex`
 $SourceDir = $null
 $CandidateDir = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }

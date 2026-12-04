@@ -208,6 +208,9 @@ export async function npmInstallProduction(dir: string, log?: (line: string) => 
     : [npmCli, 'install', '--omit=dev', '--no-audit', '--no-fund', '--no-package-lock'];
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
+  // Set by Claude Code (inherited when Vice starts from it): cmd then won't run batch files from
+  // the current folder, which breaks native builds such as node-pty's GetCommitHash.bat.
+  for (const k of Object.keys(env)) if (k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[k];
   // node.exe's own folder first so npm lifecycle scripts / node-gyp find the same node.
   env.PATH = `${path.dirname(node)}${path.delimiter}${env.PATH || env.Path || ''}`;
   delete env.Path;
