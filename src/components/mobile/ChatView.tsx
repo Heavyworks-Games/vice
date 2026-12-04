@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ChevronDown, ChevronRight, Hand, SquareTerminal } from 'lucide-react';
+import { ArrowDown, ChevronDown, ChevronRight, Hand, Loader2, SquareTerminal } from 'lucide-react';
 import type {
   FeedFileRef,
   FeedMessage,
@@ -10,7 +10,7 @@ import type {
 } from '../../shared/types';
 import { PreviewFileIcon } from '../PreviewPane';
 import { CodeBlock, Markdown } from './Markdown';
-import { TOOL_LABEL, clockTime, describeToolCall, KEYS, isStartupBanner, parseTerminalReply } from './mobileUtils';
+import { TOOL_LABEL, clockTime, describeToolCall, KEYS, isStartupBanner, parseTerminalReply, summarizeToolCalls } from './mobileUtils';
 import {
   keysForOption,
   parseApprovalPrompt,
@@ -48,21 +48,43 @@ const ToolRow: React.FC<{ tool: FeedToolCall }> = ({ tool }) => {
   );
 };
 
-/** Consecutive tool calls folded into one block; long runs collapse to the last few. */
+/**
+ * A run of tool calls folded into one line, as chat apps show it: "Edited 2 files, ran a
+ * command". Tap to see each step. While the agent is on it, the line shows the latest step.
+ */
 const ActivityGroup: React.FC<{ tools: FeedToolCall[]; live: boolean }> = ({ tools, live }) => {
-  const [expanded, setExpanded] = useState(false);
-  const SHOW = 3;
-  const hidden = tools.length > SHOW + 1 && !expanded ? tools.length - SHOW : 0;
+  const [open, setOpen] = useState(false);
+  if (tools.length === 1 && !live) {
+    return (
+      <div className="mx-activity single">
+        <ToolRow tool={tools[0]} />
+      </div>
+    );
+  }
+  const latest = describeToolCall(tools[tools.length - 1]);
+  const LatestIcon = latest.icon;
   return (
-    <div className={`mx-activity ${live ? 'live' : ''}`}>
-      {hidden > 0 && (
-        <button type="button" className="mx-activity-more" onClick={() => setExpanded(true)}>
-          {hidden} earlier step{hidden === 1 ? '' : 's'}
-        </button>
+    <div className={`mx-activity ${live ? 'live' : ''} ${open ? 'open' : ''}`}>
+      <button type="button" className="mx-steps" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {live ? <Loader2 size={15} className="spin mx-steps-icon" /> : <LatestIcon size={15} className="mx-steps-icon" />}
+        <span className="mx-steps-text">
+          {live ? (
+            <>
+              {latest.verb} <span className="mx-steps-target">{latest.target}</span>
+            </>
+          ) : (
+            summarizeToolCalls(tools)
+          )}
+        </span>
+        {open ? <ChevronDown size={15} className="mx-tool-caret" /> : <ChevronRight size={15} className="mx-tool-caret" />}
+      </button>
+      {open && (
+        <div className="mx-steps-list">
+          {tools.map((t, i) => (
+            <ToolRow key={i} tool={t} />
+          ))}
+        </div>
       )}
-      {tools.slice(hidden).map((t, i) => (
-        <ToolRow key={i} tool={t} />
-      ))}
     </div>
   );
 };
@@ -301,6 +323,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const rendered = useMemo(() => {
     const out: React.ReactNode[] = [];
+    // The reply ends in a step that is running: its spinner already says "working".
+    let liveTail = false;
     let lastTs = 0;
     messages.forEach((msg, idx) => {
       const isLast = idx === messages.length - 1;
@@ -348,6 +372,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           blocks.push(<Markdown key={`${msg.id}-m${pi}`} text={p.text} onOpenFile={(path) => onOpenFile(path, session.cwd)} />);
         }
       });
+      if (isLast && working && run.length) liveTail = true;
       flush(`${msg.id}-end`, isLast && working);
       out.push(
         <div key={msg.id} className="mx-assistant">
@@ -356,7 +381,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       );
     });
-    return out;
+    return { out, liveTail };
   }, [messages, session.cwd, onOpenFile, working]);
 
   return (
@@ -381,12 +406,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           </div>
         ) : (
-          rendered
+          rendered.out
         )}
         {pendingPrompts.map((p, i) => (
           <UserBubble key={`p-${i}`} text={p} pending />
         ))}
-        {working && !waiting && (
+        {working && !waiting && !(rendered.liveTail && !pendingPrompts.length) && (
           <div className="mx-working">
             <span className="mx-dots">
               <i />

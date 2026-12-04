@@ -330,28 +330,16 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
                 {active.cwd ? ` · ${folderName(active.cwd)}` : ''}
               </span>
             </div>
-            <div className="mx-seg" role="tablist" aria-label="View">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={route.view === 'chat'}
-                aria-label="Chat"
-                className={route.view === 'chat' ? 'active' : ''}
-                onClick={() => setRoute({ screen: 'session', id: active.id, view: 'chat' })}
-              >
-                <MessageSquareText size={17} />
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={route.view === 'terminal'}
-                aria-label="Terminal"
-                className={route.view === 'terminal' ? 'active' : ''}
-                onClick={() => setRoute({ screen: 'session', id: active.id, view: 'terminal' })}
-              >
-                <SquareTerminal size={17} />
-              </button>
-            </div>
+            <button
+              type="button"
+              className={`mx-iconbtn ${route.view === 'terminal' ? 'on' : ''}`}
+              aria-label={route.view === 'chat' ? 'Show terminal' : 'Show chat'}
+              onClick={() =>
+                setRoute({ screen: 'session', id: active.id, view: route.view === 'chat' ? 'terminal' : 'chat' })
+              }
+            >
+              {route.view === 'chat' ? <SquareTerminal size={20} /> : <MessageSquareText size={20} />}
+            </button>
             <button type="button" className="mx-iconbtn" aria-label="Session options" onClick={() => openSheet('session-menu')}>
               <MoreVertical size={20} />
             </button>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ImagePlus, Keyboard, Loader2, Square } from 'lucide-react';
+import { ArrowUp, Keyboard, Loader2, Plus, Square } from 'lucide-react';
 import type { TerminalSession } from '../../shared/types';
 import { KEYS, TOOL_LABEL } from './mobileUtils';
 
@@ -102,7 +102,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
           ))}
         </div>
       )}
-      <div className="mx-composer-row">
+      <div className="mx-composer-card">
         <input
           ref={fileRef}
           type="file"
@@ -114,58 +114,59 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
             if (f) upload(f).catch(() => {});
           }}
         />
-        <button
-          type="button"
-          className="mx-composer-icon"
-          aria-label="Attach a photo"
-          disabled={uploading}
-          onClick={() => fileRef.current?.click()}
-        >
-          {uploading ? <Loader2 size={20} className="spin" /> : <ImagePlus size={20} />}
-        </button>
-        {!terminalMode && (
+        <textarea
+          ref={taRef}
+          rows={1}
+          value={draft}
+          enterKeyHint="send"
+          placeholder={session.tool === 'shell' ? 'Run a command' : `Reply to ${TOOL_LABEL[session.tool]}…`}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            // Hardware keyboards: Enter sends, Shift+Enter adds a line. On-screen keyboards
+            // insert a newline with Return; the send button sends.
+            if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <div className="mx-composer-actions">
           <button
             type="button"
-            className={`mx-composer-icon ${keysOpen ? 'active' : ''}`}
-            aria-label="Terminal keys"
-            aria-pressed={keysOpen}
-            onClick={() => setKeysOpen((v) => !v)}
+            className="mx-composer-icon"
+            aria-label="Attach a photo"
+            disabled={uploading}
+            onClick={() => fileRef.current?.click()}
           >
-            <Keyboard size={20} />
+            {uploading ? <Loader2 size={19} className="spin" /> : <Plus size={20} />}
           </button>
-        )}
-        <div className="mx-composer-field">
-          <textarea
-            ref={taRef}
-            rows={1}
-            value={draft}
-            enterKeyHint="send"
-            placeholder={session.tool === 'shell' ? 'Run a command' : `Message ${TOOL_LABEL[session.tool]}`}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              // Hardware keyboards: Enter sends, Shift+Enter adds a line. On-screen keyboards
-              // insert a newline with Return; the send button sends.
-              if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
+          {!terminalMode && (
+            <button
+              type="button"
+              className={`mx-composer-icon ${keysOpen ? 'active' : ''}`}
+              aria-label="Terminal keys"
+              aria-pressed={keysOpen}
+              onClick={() => setKeysOpen((v) => !v)}
+            >
+              <Keyboard size={19} />
+            </button>
+          )}
+          <span className="mx-composer-spacer" />
+          {draft.trim() || !working ? (
+            <button type="button" className="mx-send" aria-label="Send" disabled={!draft.trim()} onClick={send}>
+              <ArrowUp size={18} strokeWidth={2.5} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="mx-send stop"
+              aria-label={`Interrupt ${TOOL_LABEL[session.tool]}`}
+              onClick={() => window.termdesk.writeSession(session.id, KEYS.esc)}
+            >
+              <Square size={12} fill="currentColor" />
+            </button>
+          )}
         </div>
-        {draft.trim() || !working ? (
-          <button type="button" className="mx-send" aria-label="Send" disabled={!draft.trim()} onClick={send}>
-            <ArrowUp size={20} strokeWidth={2.5} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="mx-send stop"
-            aria-label={`Interrupt ${TOOL_LABEL[session.tool]}`}
-            onClick={() => window.termdesk.writeSession(session.id, KEYS.esc)}
-          >
-            <Square size={14} fill="currentColor" />
-          </button>
-        )}
       </div>
     </div>
   );

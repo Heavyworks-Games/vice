@@ -215,3 +215,31 @@ export function isStartupBanner(text: string): boolean {
   if (!t || /^\s*[•●⏺]\s/m.test(t) || t.split('\n').length > 12) return false;
   return /(OpenAI Codex|Antigravity|Claude Code|^>_ )/m.test(t) || /model:.*directory:/i.test(t);
 }
+
+const STEP_PHRASES: Record<string, (n: number) => string> = {
+  Edited: (n) => (n === 1 ? 'edited a file' : `edited ${n} files`),
+  Wrote: (n) => (n === 1 ? 'created a file' : `created ${n} files`),
+  Read: (n) => (n === 1 ? 'read a file' : `read ${n} files`),
+  Ran: (n) => (n === 1 ? 'ran a command' : `ran ${n} commands`),
+  Searched: (n) => (n === 1 ? 'searched the code' : `searched ${n} times`),
+  Fetched: (n) => (n === 1 ? 'fetched a page' : `fetched ${n} pages`),
+  'Searched the web': (n) => (n === 1 ? 'searched the web' : `searched the web ${n} times`),
+  Delegated: (n) => (n === 1 ? 'ran a subagent' : `ran ${n} subagents`),
+  'Updated the plan': () => 'updated the plan',
+};
+
+/** "Edited 2 files, ran a command and read 3 files", in the order the steps first happened. */
+export function summarizeToolCalls(tools: FeedToolCall[]): string {
+  const counts = new Map<string, number>();
+  for (const t of tools) {
+    const v = describeToolCall(t).verb;
+    counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  const parts = [...counts].map(([verb, n]) =>
+    STEP_PHRASES[verb] ? STEP_PHRASES[verb](n) : n === 1 ? `used ${verb}` : `used ${verb} ${n} times`
+  );
+  const shown = parts.slice(0, 3);
+  if (parts.length > 3) shown.push(`${parts.length - 3} more`);
+  const text = shown.length > 1 ? `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}` : shown[0] || '';
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
