@@ -80,6 +80,11 @@ interface CommandPaletteProps {
   modules?: InstalledModule[];
   onOpenModule?: (moduleId: string) => void;
   onOpenModuleLibrary?: () => void;
+  /** Workspaces (each with its own split layout). */
+  workspaces?: Array<{ id: string; name: string; active: boolean }>;
+  onNewWorkspace?: () => void;
+  onSwitchWorkspace?: (id: string) => void;
+  onCloseWorkspace?: (id: string) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -116,6 +121,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   modules = [],
   onOpenModule,
   onOpenModuleLibrary,
+  workspaces = [],
+  onNewWorkspace,
+  onSwitchWorkspace,
+  onCloseWorkspace,
 }) => {
   const [mode, setMode] = useState<'all' | 'files'>(initialMode);
   const [query, setQuery] = useState('');
@@ -380,6 +389,43 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
+    if (onNewWorkspace) {
+      list.push({
+        id: 'workspace-new',
+        group: 'Workspaces',
+        label: 'New Workspace',
+        sublabel: 'A new top-level tab with its own split layout',
+        icon: <LayoutGrid size={14} color="var(--accent-primary)" />,
+        run: onNewWorkspace,
+      });
+    }
+    if (onSwitchWorkspace && workspaces.length > 1) {
+      for (const w of workspaces) {
+        if (w.active) continue;
+        list.push({
+          id: `workspace-switch-${w.id}`,
+          group: 'Workspaces',
+          label: `Switch to Workspace: ${w.name}`,
+          sublabel: 'Ctrl+PageUp / Ctrl+PageDown',
+          icon: <LayoutGrid size={14} color="var(--text-secondary)" />,
+          run: () => onSwitchWorkspace(w.id),
+        });
+      }
+    }
+    if (onCloseWorkspace && workspaces.length > 1) {
+      const cur = workspaces.find((w) => w.active);
+      if (cur) {
+        list.push({
+          id: 'workspace-close',
+          group: 'Workspaces',
+          label: `Close Workspace: ${cur.name}`,
+          sublabel: 'Its tabs move to the neighboring workspace; nothing is stopped',
+          icon: <LayoutGrid size={14} color="var(--text-secondary)" />,
+          run: () => onCloseWorkspace(cur.id),
+        });
+      }
+    }
+
     if (onSaveCurrentAsPreset && sessions.length > 0) {
       list.push({
         id: 'save-preset-current',
@@ -505,6 +551,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     modules,
     onOpenModule,
     onOpenModuleLibrary,
+    workspaces,
+    onNewWorkspace,
+    onSwitchWorkspace,
+    onCloseWorkspace,
   ]);
 
   const filtered = useMemo(() => {

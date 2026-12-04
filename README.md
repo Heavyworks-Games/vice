@@ -23,6 +23,10 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
 - **Per-pane tab groups (VS Code-style):** every pane has its own tab strip. Drag a tab onto
   another strip to move it, onto an edge to split, onto the centre to join. Terminals keep their
   scrollback when you switch, zoom or move them.
+- **Workspaces:** top-level tabs, each with its own split layout, e.g. *Game* (a terminal with the
+  Board beside it) and *Web* (two terminals). Switching swaps the whole layout; everything in the
+  others keeps running. Right-click a tab → *Move to New Workspace* (or drop it on a workspace),
+  `Ctrl+PageUp` / `Ctrl+PageDown` to switch.
 - **Start page:** tool cards, recent projects, recent chats and a shortcut cheat-sheet.
 - **Workspace restore and presets:** reopen your last panes and tabs, or save multi-pane layouts.
 - **Previews in tabs:** images (zoom/pan), video, audio, PDF, Markdown and code with `:line`
@@ -83,6 +87,7 @@ proxy between you and the agent, and nothing is sent anywhere except what the CL
 | `Ctrl+Shift+T` | New tab |
 | `Ctrl+Shift+P` | Find file |
 | `Ctrl+Tab` / `Ctrl+1…9` | Next tab / jump to tab in the focused pane |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next workspace |
 | `Alt+W` | Next session waiting for input |
 | `Ctrl+Shift+Z` | Maximize pane |
 | `Ctrl+Shift+B` | Broadcast a prompt to several sessions |

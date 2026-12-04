@@ -457,6 +457,8 @@ function isAppLevelShortcut(ev: KeyboardEvent): boolean {
       return true;
     }
     if (key === 'tab') return true;
+    // Ctrl+PageUp / PageDown: previous / next workspace
+    if (!ev.shiftKey && (ev.key === 'PageUp' || ev.key === 'PageDown')) return true;
     if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
     if (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0') return true;
   }

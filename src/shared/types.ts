@@ -152,6 +152,12 @@ export interface SavedWorkspaceState {
   paneIndices?: Array<number | null>;
   /** Per-pane tab groups: for each pane (same order as paneIndices) the session indices it holds. */
   paneGroups?: number[][];
+  /** Workspaces (newer saves): the workspace index of each pane (same order as paneGroups) ... */
+  paneWorkspaces?: number[];
+  /** ... the workspace names, in order ... */
+  workspaceNames?: string[];
+  /** ... and the one that was shown. */
+  activeWorkspace?: number;
 }
 
 export interface PromptSnippet {

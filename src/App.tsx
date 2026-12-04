@@ -43,6 +43,8 @@ import {
   Wand2,
   X,
   Zap,
+  SquarePlus,
+  ArrowRightToLine,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -70,6 +72,7 @@ import type {
 } from './shared/types';
 import {
   activateTab,
+  collectAllTabIds,
   collectLeaves,
   collectVisibleSessionIds,
   createDualDock,
@@ -95,6 +98,20 @@ import { STATUSBAR_PANE_SLOT_ID, TABBAR_ACTIONS_ID, TerminalPane } from './compo
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
 import { DockLayout, type PersistentPlacement } from './components/DockLayout';
+import { WorkspaceBar } from './components/WorkspaceBar';
+import {
+  adoptTabs,
+  createWorkspace,
+  inactiveWorkspaceOfTab,
+  initialWorkspaces,
+  nextWorkspaceName,
+  pruneWorkspace,
+  removeTabFromWorkspace,
+  sanitizeWorkspaces,
+  tabsOfOtherWorkspaces,
+  type DockWorkspace,
+  type WorkspacesState,
+} from './shared/workspaces';
 import { ActivityCards } from './components/ActivityCards';
 import {
   getModulesApi,
@@ -241,8 +258,30 @@ function writeSessionDockLayout(tree: DockNode, focusedLeafId: string, hidden: S
   }
 }
 
+// Workspaces of this window (each with its own layout), for renderer reloads.
+const WORKSPACES_KEY = 'vice.workspaces.v1';
+
+function writeSessionWorkspaces(state: WorkspacesState): void {
+  try {
+    sessionStorage.setItem(WORKSPACES_KEY, JSON.stringify(state));
+  } catch {
+    // storage unavailable: a reload then shows one workspace
+  }
+}
+
+function readSessionWorkspaces(): WorkspacesState | null {
+  try {
+    const raw = sessionStorage.getItem(WORKSPACES_KEY);
+    return raw ? sanitizeWorkspaces(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `excluded`: live tabs that belong to another workspace (never adopted into this layout). */
 function readSessionDockLayout(
-  liveIds: string[]
+  liveIds: string[],
+  excluded: Set<string> = new Set()
 ): { tree: DockNode; focusedLeafId: string; hidden: Set<string> } | null {
   try {
     const raw = sessionStorage.getItem(DOCK_LAYOUT_KEY);
@@ -256,8 +295,9 @@ function readSessionDockLayout(
         (id): id is string => typeof id === 'string' && live.has(id)
       )
     );
-    const known = new Set(liveIds.filter((id) => !hidden.has(id)));
-    const tree = reconcileDockTabs(base, known, liveIds, null);
+    const own = liveIds.filter((id) => !excluded.has(id));
+    const known = new Set(own.filter((id) => !hidden.has(id)));
+    const tree = reconcileDockTabs(base, known, own, null);
     const leaves = collectLeaves(tree);
     if (leaves.every((l) => l.tabs.length === 0) && known.size > 0) return null;
     const focusedLeafId =
@@ -793,6 +833,11 @@ export default function App() {
   const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const [gitDiffTabs, setGitDiffTabs] = useState<GitDiffTab[]>([]);
   const [dockTree, setDockTree] = useState<DockNode>(() => createEmptyDock());
+  // Workspaces: each has its own layout; the active one's layout is `dockTree` (its entry in the
+  // list is a snapshot refreshed on switch). Tabs of other workspaces stay mounted, hidden.
+  const [workspaces, setWorkspaces] = useState<WorkspacesState>(() => initialWorkspaces());
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
   const previewSeqRef = useRef(0);
   const gitDiffSeqRef = useRef(0);
 
@@ -1115,7 +1160,8 @@ export default function App() {
       const valid = (idx: unknown): idx is number =>
         typeof idx === 'number' && idx >= 0 && idx < createdList.length;
       const used = new Set<number>();
-      const groups: Array<{ tabs: number[]; active: number | null }> = [];
+      const groups: Array<{ tabs: number[]; active: number | null; ws: number }> = [];
+      const paneWs = Array.isArray(saved.paneWorkspaces) ? saved.paneWorkspaces : [];
       const paneIndices = saved.paneIndices || [0];
       const paneGroups = Array.isArray(saved.paneGroups) ? saved.paneGroups : null;
       const paneCount = Math.max(paneIndices.length, paneGroups?.length || 0);
@@ -1134,24 +1180,29 @@ export default function App() {
           used.add(act);
         }
         if (tabs.length === 0) continue; // e.g. a preview-only pane
-        groups.push({ tabs, active: valid(act) && tabs.includes(act) ? act : tabs[0] });
+        const wsIdx = paneWs[i];
+        groups.push({
+          tabs,
+          active: valid(act) && tabs.includes(act) ? act : tabs[0],
+          ws: typeof wsIdx === 'number' && wsIdx >= 0 ? wsIdx : 0,
+        });
       }
       const leftovers = createdList.map((_, idx) => idx).filter((idx) => !used.has(idx));
       if (groups.length === 0) {
-        if (leftovers.length > 0) groups.push({ tabs: leftovers, active: leftovers[0] });
+        if (leftovers.length > 0) groups.push({ tabs: leftovers, active: leftovers[0], ws: 0 });
       } else {
         groups[0].tabs.push(...leftovers);
       }
 
       // Groups side by side in one row (same geometry the old per-pane restore produced)
-      const groupLeaves = groups.map((g) =>
-        createLeaf(
-          g.tabs.map((idx) => createdList[idx].id),
-          g.active !== null ? createdList[g.active].id : null
-        )
-      );
-      const tree: DockNode =
-        groupLeaves.length === 0
+      const rowTree = (gs: typeof groups): DockNode => {
+        const groupLeaves = gs.map((g) =>
+          createLeaf(
+            g.tabs.map((idx) => createdList[idx].id),
+            g.active !== null ? createdList[g.active].id : null
+          )
+        );
+        return groupLeaves.length === 0
           ? createEmptyDock()
           : groupLeaves.length === 1
             ? groupLeaves[0]
@@ -1162,6 +1213,30 @@ export default function App() {
                 sizes: groupLeaves.map(() => 100 / groupLeaves.length),
                 children: groupLeaves,
               };
+      };
+      // One layout per saved workspace (older saves: everything in one workspace)
+      const names = Array.isArray(saved.workspaceNames) ? saved.workspaceNames.slice(0, 64) : [];
+      const wsList = names
+        .map((name, i) => ({
+          i,
+          ws: createWorkspace(
+            typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : `Workspace ${i + 1}`,
+            rowTree(groups.filter((g) => g.ws === i))
+          ),
+        }))
+        .filter(({ i }) => groups.some((g) => g.ws === i) || i === saved.activeWorkspace);
+      let wsState: WorkspacesState;
+      let tree: DockNode;
+      if (wsList.length > 1) {
+        const active = (wsList.find(({ i }) => i === saved.activeWorkspace) || wsList[0]).ws;
+        wsState = { list: wsList.map(({ ws }) => ws), activeId: active.id };
+        tree = active.tree;
+      } else {
+        tree = rowTree(groups);
+        wsState = initialWorkspaces();
+      }
+      workspacesRef.current = wsState;
+      setWorkspaces(wsState);
       setDockTree(tree);
       setFocusedLeafId(collectLeaves(tree)[0]?.id || '');
       setZoomedLeafId(null);
@@ -1214,17 +1289,27 @@ export default function App() {
       if (existing.length > 0 || extraTabIds.length > 0) {
         // Sessions still alive in main (window reload / second window). A reload of this window
         // gets its pane groups back from sessionStorage; otherwise all become tabs of one group.
-        const restored = readSessionDockLayout([...existing.map((s) => s.id), ...extraTabIds]);
+        const liveIds = [...existing.map((s) => s.id), ...extraTabIds];
+        const savedWs = readSessionWorkspaces();
+        const liveSet = new Set(liveIds);
+        const elsewhere = savedWs ? tabsOfOtherWorkspaces(savedWs) : new Set<string>();
+        const restored = readSessionDockLayout(liveIds, elsewhere);
+        if (savedWs && savedWs.list.length > 1) {
+          const ws: WorkspacesState = {
+            ...savedWs,
+            list: savedWs.list.map((w) => (w.id === savedWs.activeId ? w : pruneWorkspace(w, liveSet))),
+          };
+          workspacesRef.current = ws;
+          setWorkspaces(ws);
+        }
         if (restored) {
           hiddenTabIdsRef.current = restored.hidden;
           setHiddenTabIds(restored.hidden);
           setDockTree(restored.tree);
           setFocusedLeafId(restored.focusedLeafId);
         } else {
-          const initial = createLeaf(
-            [...existing.map((s) => s.id), ...extraTabIds],
-            existing[0]?.id ?? extraTabIds[0]
-          );
+          const own = liveIds.filter((id) => !elsewhere.has(id));
+          const initial = createLeaf(own, own[0]);
           setDockTree(initial);
           setFocusedLeafId(initial.id);
         }
@@ -1249,7 +1334,15 @@ export default function App() {
       const persistSessions = sessions.filter((s) => !hiddenTabIds.has(s.id));
       const idToIdx = new Map<string, number>();
       persistSessions.forEach((s, idx) => idToIdx.set(s.id, idx));
-      const groupLeaves = collectLeaves(dockTree);
+      // Panes of every workspace, in workspace order (the active one's layout is the live tree)
+      const wsList = workspaces.list;
+      const paneWorkspaces: number[] = [];
+      const groupLeaves = wsList.flatMap((w, wi) => {
+        const ls = collectLeaves(w.id === workspaces.activeId ? dockTree : w.tree);
+        for (let k = 0; k < ls.length; k++) paneWorkspaces.push(wi);
+        return ls;
+      });
+      const multiWs = wsList.length > 1;
 
       const snapshot: SavedWorkspaceState = {
         layoutVersion: 4,
@@ -1272,6 +1365,13 @@ export default function App() {
         paneGroups: groupLeaves.map((l) =>
           l.tabs.filter((id) => idToIdx.has(id)).map((id) => idToIdx.get(id)!)
         ),
+        ...(multiWs
+          ? {
+              paneWorkspaces,
+              workspaceNames: wsList.map((w) => w.name),
+              activeWorkspace: Math.max(0, wsList.findIndex((w) => w.id === workspaces.activeId)),
+            }
+          : {}),
       };
       window.termdesk.updateSettings({ savedWorkspace: snapshot }).catch(() => {});
     }, 600);
@@ -1284,6 +1384,7 @@ export default function App() {
     sessions,
     hiddenTabIds,
     dockTree,
+    workspaces,
     settings,
     pendingRestore,
     restoringWorkspace,
@@ -1467,11 +1568,177 @@ export default function App() {
     return () => window.removeEventListener('wheel', onWheel);
   }, [handleAdjustFontSize]);
 
+  // ---------------------------------------------------------------- workspaces
+  const commitWorkspaces = useCallback((next: WorkspacesState) => {
+    workspacesRef.current = next;
+    setWorkspaces(next);
+  }, []);
+
+  /** The list with the active entry refreshed from the live layout. */
+  const snapshotWorkspaces = useCallback((): DockWorkspace[] => {
+    const st = workspacesRef.current;
+    return st.list.map((w) =>
+      w.id === st.activeId
+        ? {
+            ...w,
+            tree: dockTreeRef.current,
+            focusedLeafId: focusedLeafIdRef.current,
+            zoomedLeafId: zoomedLeafIdRef.current,
+          }
+        : w
+    );
+  }, []);
+
+  /** Makes `ws` the live layout (refs updated in the same tick for callers that continue). */
+  const loadWorkspaceLayout = useCallback((ws: DockWorkspace) => {
+    const focus = findLeafById(ws.tree, ws.focusedLeafId) ? ws.focusedLeafId : collectLeaves(ws.tree)[0]?.id || '';
+    dockTreeRef.current = ws.tree;
+    focusedLeafIdRef.current = focus;
+    zoomedLeafIdRef.current = ws.zoomedLeafId;
+    setDockTree(ws.tree);
+    setFocusedLeafId(focus);
+    setZoomedLeafId(ws.zoomedLeafId);
+  }, []);
+
+  const switchWorkspace = useCallback(
+    (id: string) => {
+      const st = workspacesRef.current;
+      if (id === st.activeId) return;
+      const list = snapshotWorkspaces();
+      const target = list.find((w) => w.id === id);
+      if (!target) return;
+      commitWorkspaces({ list, activeId: id });
+      loadWorkspaceLayout(target);
+    },
+    [commitWorkspaces, loadWorkspaceLayout, snapshotWorkspaces]
+  );
+
+  /** Ctrl+PageUp / PageDown: previous / next workspace (wraps). */
+  const cycleWorkspace = useCallback(
+    (delta: number) => {
+      const { list, activeId } = workspacesRef.current;
+      if (list.length < 2) return false;
+      const i = list.findIndex((w) => w.id === activeId);
+      switchWorkspace(list[(i + delta + list.length) % list.length].id);
+      return true;
+    },
+    [switchWorkspace]
+  );
+
+  /** A new workspace (optionally taking `moveTabId` with it) becomes the active one. */
+  const newWorkspace = useCallback(
+    (moveTabId?: string) => {
+      let list = snapshotWorkspaces();
+      const activeId = workspacesRef.current.activeId;
+      if (moveTabId) {
+        list = list.map((w) => (w.id === activeId ? removeTabFromWorkspace(w, moveTabId) : w));
+        unhideTabRef.current(moveTabId);
+      }
+      const ws = createWorkspace(
+        nextWorkspaceName(list),
+        moveTabId ? createLeaf([moveTabId], moveTabId) : createEmptyDock()
+      );
+      list.push(ws);
+      commitWorkspaces({ list, activeId: ws.id });
+      loadWorkspaceLayout(ws);
+    },
+    [commitWorkspaces, loadWorkspaceLayout, snapshotWorkspaces]
+  );
+
+  /** Moves a tab of the current workspace into another one and follows it there. */
+  const moveTabToWorkspace = useCallback(
+    (tabId: string, targetId: string) => {
+      const st = workspacesRef.current;
+      if (targetId === st.activeId) return;
+      const owner = inactiveWorkspaceOfTab(st, tabId);
+      let list = snapshotWorkspaces().map((w) =>
+        w.id === st.activeId || w.id === owner?.id ? removeTabFromWorkspace(w, tabId) : w
+      );
+      unhideTabRef.current(tabId);
+      list = list.map((w) => {
+        if (w.id !== targetId) return w;
+        const res = placeTabInDock(w.tree, tabId, { focusedLeafId: w.focusedLeafId });
+        return { ...w, tree: res.tree, focusedLeafId: res.focusedLeafId, zoomedLeafId: null };
+      });
+      const target = list.find((w) => w.id === targetId);
+      if (!target) return;
+      commitWorkspaces({ list, activeId: targetId });
+      loadWorkspaceLayout(target);
+    },
+    [commitWorkspaces, loadWorkspaceLayout, snapshotWorkspaces]
+  );
+
+  /** Closes a workspace: nothing is terminated, its tabs move into the neighboring workspace. */
+  const closeWorkspace = useCallback(
+    (id: string) => {
+      const st = workspacesRef.current;
+      if (st.list.length < 2) return;
+      const list = snapshotWorkspaces();
+      const idx = list.findIndex((w) => w.id === id);
+      if (idx < 0) return;
+      const victim = list[idx];
+      const heirIdx = idx > 0 ? idx - 1 : 1;
+      const heir = adoptTabs(list[heirIdx], collectAllTabIds(victim.tree));
+      const next = list.map((w, i) => (i === heirIdx ? heir : w)).filter((w) => w.id !== id);
+      const activeId = st.activeId === id || st.activeId === heir.id ? heir.id : st.activeId;
+      commitWorkspaces({ list: next, activeId });
+      if (activeId === heir.id) loadWorkspaceLayout(heir);
+    },
+    [commitWorkspaces, loadWorkspaceLayout, snapshotWorkspaces]
+  );
+
+  const renameWorkspace = useCallback(
+    (id: string, name: string) => {
+      const clean = name.trim().slice(0, 40);
+      if (!clean) return;
+      const st = workspacesRef.current;
+      commitWorkspaces({ ...st, list: st.list.map((w) => (w.id === id ? { ...w, name: clean } : w)) });
+    },
+    [commitWorkspaces]
+  );
+
+  const reorderWorkspace = useCallback(
+    (id: string, toIndex: number) => {
+      const st = workspacesRef.current;
+      const from = st.list.findIndex((w) => w.id === id);
+      if (from < 0) return;
+      const list = [...st.list];
+      const [w] = list.splice(from, 1);
+      list.splice(Math.max(0, Math.min(list.length, toIndex)), 0, w);
+      commitWorkspaces({ ...st, list });
+    },
+    [commitWorkspaces]
+  );
+
+  /** Takes a tab out of whichever OTHER workspace holds it (it is about to be placed here). */
+  const claimTabForActiveWorkspace = useCallback(
+    (tabId: string) => {
+      const st = workspacesRef.current;
+      const owner = inactiveWorkspaceOfTab(st, tabId);
+      if (!owner) return;
+      commitWorkspaces({
+        ...st,
+        list: st.list.map((w) => (w.id === owner.id ? removeTabFromWorkspace(w, tabId) : w)),
+      });
+    },
+    [commitWorkspaces]
+  );
+
+  // unhideTab is declared below; workspace ops reach it through this ref
+  const unhideTabRef = useRef<(tabId: string) => void>(() => {});
+
   // Show / focus a tab: activates it in its group, or opens it as a new tab in the focused group
   // (`inNewPane`: a new group split to the right; `targetLeafId`: that group). Also reopens a
   // closed-but-running session (hidden tab).
   const showSessionInDock = useCallback(
     (sessionId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+      // A tab of another workspace: an explicit placement ("into this pane", "in a new pane")
+      // brings it here; plain focus goes to its workspace (keeps that layout intact).
+      const owner = inactiveWorkspaceOfTab(workspacesRef.current, sessionId);
+      if (owner) {
+        if (opts?.targetLeafId || opts?.inNewPane) claimTabForActiveWorkspace(sessionId);
+        else switchWorkspace(owner.id);
+      }
       if (hiddenTabIdsRef.current.has(sessionId)) {
         const nextHidden = new Set(hiddenTabIdsRef.current);
         nextHidden.delete(sessionId);
@@ -1494,7 +1761,7 @@ export default function App() {
         setZoomedLeafId(res.focusedLeafId);
       }
     },
-    []
+    [claimTabForActiveWorkspace, switchWorkspace]
   );
 
   const handleApplyTheme = useCallback((themeId: TerminalThemeId) => {
@@ -1522,30 +1789,33 @@ export default function App() {
     hiddenTabIdsRef.current = next;
     setHiddenTabIds(next);
   }, []);
+  unhideTabRef.current = unhideTab;
 
   // Drag-and-drop onto a pane: an edge splits the target group, creating a new group that holds
   // the dragged tab; center moves the tab into the target group. A source group left empty
   // collapses. The only tab of a group dropped on its own edge docks to the outer workspace edge.
   const handleDockDrop = useCallback(
     (draggedSessionId: string, targetLeafId: string, zone: DockDropZone) => {
+      claimTabForActiveWorkspace(draggedSessionId);
       unhideTab(draggedSessionId);
       const res = dockTabAt(dockTreeRef.current, draggedSessionId, targetLeafId, zone);
       commitDock(res.tree, res.focusedLeafId);
       setZoomedLeafId(null);
     },
-    [commitDock, unhideTab]
+    [claimTabForActiveWorkspace, commitDock, unhideTab]
   );
 
   // Drop onto a group's tab strip: reorder (same group) or move into that group at `index`.
   const handleTabStripDrop = useCallback(
     (draggedId: string, targetLeafId: string, index?: number) => {
+      claimTabForActiveWorkspace(draggedId);
       unhideTab(draggedId);
       const res = moveTabToGroup(dockTreeRef.current, draggedId, targetLeafId, index);
       commitDock(res.tree, res.focusedLeafId);
       const curZoom = zoomedLeafIdRef.current;
       if (curZoom && !findLeafById(res.tree, curZoom)) setZoomedLeafId(null);
     },
-    [commitDock, unhideTab]
+    [claimTabForActiveWorkspace, commitDock, unhideTab]
   );
 
   // Activate a tab of a group (click) and focus that group.
@@ -2637,6 +2907,11 @@ export default function App() {
         }
         return;
       }
+      // Ctrl+PageUp / Ctrl+PageDown: previous / next workspace
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
+        if (cycleWorkspace(e.key === 'PageUp' ? -1 : 1)) e.preventDefault();
+        return;
+      }
       if (e.ctrlKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
         e.preventDefault();
         handleAdjustFontSize(e.key === '0' ? 'reset' : e.key === '-' ? -1 : 1);
@@ -2659,6 +2934,7 @@ export default function App() {
   }, [
     handleActivateTab,
     handleAdjustFontSize,
+    cycleWorkspace,
     handleCloseGitDiffTab,
     handleCloseLibrary,
     handleCloseModuleTab,
@@ -2963,19 +3239,37 @@ export default function App() {
       known.add(LIBRARY_TAB_ID);
       order.push(LIBRARY_TAB_ID);
     }
-    const next = reconcileDockTabs(dockTree, known, order, focusedLeafIdRef.current);
+    // Other workspaces: drop their closed tabs; their open tabs are never adopted here
+    const st = workspacesRef.current;
+    let wsChanged = false;
+    const list = st.list.map((w) => {
+      if (w.id === st.activeId) return w;
+      const pruned = pruneWorkspace(w, known);
+      if (pruned !== w) wsChanged = true;
+      return pruned;
+    });
+    if (wsChanged) commitWorkspaces({ ...st, list });
+    const elsewhere = tabsOfOtherWorkspaces({ ...st, list });
+    for (const id of elsewhere) known.delete(id);
+    const next = reconcileDockTabs(
+      dockTree,
+      known,
+      order.filter((id) => !elsewhere.has(id)),
+      focusedLeafIdRef.current
+    );
     if (next !== dockTree) {
       dockTreeRef.current = next;
       setDockTree(next);
     }
-  }, [sessions, hiddenTabIds, previewTabs, gitDiffTabs, moduleTabs, libraryOpen, dockTree]);
+  }, [sessions, hiddenTabIds, previewTabs, gitDiffTabs, moduleTabs, libraryOpen, dockTree, workspaces, commitWorkspaces]);
 
   // Remember this window's pane groups for a renderer reload (never before bootstrap read them).
   const activeLeafIdForStorage = activeLeaf?.id || '';
   useEffect(() => {
     if (!bootstrappedRef.current) return;
     writeSessionDockLayout(dockTree, activeLeafIdForStorage, hiddenTabIds);
-  }, [dockTree, activeLeafIdForStorage, hiddenTabIds]);
+    writeSessionWorkspaces(workspaces);
+  }, [dockTree, activeLeafIdForStorage, hiddenTabIds, workspaces]);
 
   // A maximized group that no longer exists un-zooms the layout.
   useEffect(() => {
@@ -3747,6 +4041,49 @@ export default function App() {
     };
   }, [stripDrop]);
 
+  const workspaceChips = useMemo(() => {
+    const waiting = new Set(sessions.filter((x) => x.status === 'waiting').map((x) => x.id));
+    return workspaces.list.map((w) => {
+      const tabs = collectAllTabIds(w.id === workspaces.activeId ? dockTree : w.tree);
+      return { id: w.id, name: w.name, tabCount: tabs.length, attention: tabs.some((t) => waiting.has(t)) };
+    });
+  }, [workspaces, dockTree, sessions]);
+
+  // Tab menu: move the tab to a new / another workspace
+  const renderWorkspaceMenuItems = (tabId: string) => (
+    <>
+      <div className="dropdown-sep" />
+      <button
+        className="ctx-item"
+        onClick={() => {
+          newWorkspace(tabId);
+          setTabMenu(null);
+        }}
+        title="A new workspace with this tab: give it its own layout (e.g. a terminal + Board side by side)"
+      >
+        <span className="ctx-item-left">
+          <SquarePlus size={13} /> Move to New Workspace
+        </span>
+      </button>
+      {workspaces.list
+        .filter((w) => w.id !== workspaces.activeId)
+        .map((w) => (
+          <button
+            key={w.id}
+            className="ctx-item"
+            onClick={() => {
+              moveTabToWorkspace(tabId, w.id);
+              setTabMenu(null);
+            }}
+          >
+            <span className="ctx-item-left">
+              <ArrowRightToLine size={13} /> Move to {w.name}
+            </span>
+          </button>
+        ))}
+    </>
+  );
+
   const tabMenuSession = tabMenu ? sessionMap.get(tabMenu.sessionId) : undefined;
   const tabMenuPreview = tabMenu ? previewTabMap.get(tabMenu.sessionId) : undefined;
   const tabMenuModule = tabMenu ? moduleTabMap.get(tabMenu.sessionId) : undefined;
@@ -4481,6 +4818,22 @@ export default function App() {
             </div>
           )}
 
+          {/* Workspaces: each holds its own split layout (shown once there are two) */}
+          {workspaces.list.length > 1 && (
+            <WorkspaceBar
+              workspaces={workspaceChips}
+              activeId={workspaces.activeId}
+              onSwitch={switchWorkspace}
+              onNew={() => newWorkspace()}
+              onClose={closeWorkspace}
+              onRename={renameWorkspace}
+              onReorder={reorderWorkspace}
+              onDropTab={(tabId, wsId) => {
+                if (wsId !== workspaces.activeId) moveTabToWorkspace(tabId, wsId);
+              }}
+            />
+          )}
+
           {/* Pane groups: every pane has its own tab strip on top (VS Code editor groups) */}
           <div className="dock-workspace">
             <DockLayout
@@ -4903,6 +5256,8 @@ export default function App() {
             </span>
           </button>
 
+          {renderWorkspaceMenuItems(tabMenu.sessionId)}
+
           <button
             className="ctx-item"
             onClick={() => {
@@ -4981,6 +5336,8 @@ export default function App() {
             </span>
           </button>
 
+          {renderWorkspaceMenuItems(tabMenu.sessionId)}
+
           <div className="dropdown-sep" />
 
           <button
@@ -5057,6 +5414,8 @@ export default function App() {
               <Rows2 size={13} /> Split Down
             </span>
           </button>
+
+          {renderWorkspaceMenuItems(tabMenu.sessionId)}
           {tabMenuModule && (
             <>
               <div className="dropdown-sep" />
@@ -5250,6 +5609,10 @@ export default function App() {
           modules={launchableModules}
           onOpenModule={modulesApi ? (id) => openModuleTab(id) : undefined}
           onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+          workspaces={workspaces.list.map((w) => ({ id: w.id, name: w.name, active: w.id === workspaces.activeId }))}
+          onNewWorkspace={() => newWorkspace()}
+          onSwitchWorkspace={switchWorkspace}
+          onCloseWorkspace={closeWorkspace}
           onRefreshHistory={refreshHistory}
           onSelectTheme={handleApplyTheme}
           onOpenThemeMaker={() => openThemeMaker()}
