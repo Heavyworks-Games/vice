@@ -10,6 +10,7 @@ import {
 import type {
   FeedFileRef,
   FeedMessage,
+  FeedPart,
   FeedToolCall,
   SessionFeedSnapshot,
   TerminalSession,
@@ -129,6 +130,7 @@ interface RawFeedMessage {
   text: string;
   timestamp?: number;
   tools?: FeedToolCall[];
+  parts?: FeedPart[];
 }
 
 interface FeedFileState {
@@ -181,19 +183,26 @@ function feedLine(rawLine: string, s: FeedFileState): void {
   } else if (obj.type === 'assistant') {
     const textParts: string[] = [];
     const tools: FeedToolCall[] = [];
+    const parts: FeedPart[] = [];
 
     if (typeof content === 'string') {
-      textParts.push(content);
+      if (content.trim()) {
+        textParts.push(content);
+        parts.push({ kind: 'text', text: content.trim() });
+      }
     } else if (Array.isArray(content)) {
       for (const blk of content) {
         if (!blk || typeof blk !== 'object') continue;
         const b = blk as Record<string, unknown>;
         if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
           textParts.push(b.text.trim());
+          parts.push({ kind: 'text', text: b.text.trim() });
         } else if (b.type === 'tool_use' && typeof b.name === 'string') {
           const inp =
             b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {};
-          tools.push(summarizeToolUse(b.name, inp));
+          const tool = summarizeToolUse(b.name, inp);
+          tools.push(tool);
+          parts.push({ kind: 'tool', tool });
         }
       }
     }
@@ -211,6 +220,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
       if (tools.length > 0) {
         prev.tools = [...(prev.tools || []), ...tools];
       }
+      prev.parts = [...(prev.parts || []), ...parts];
       prev.timestamp = ts ?? prev.timestamp;
     } else {
       s.messages.push({
@@ -219,6 +229,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
         text: combinedText,
         timestamp: ts,
         tools: tools.length > 0 ? tools : undefined,
+        parts,
       });
     }
   } else {
@@ -287,6 +298,7 @@ function parseClaudeJsonlFeed(
     text: m.text,
     timestamp: m.timestamp,
     tools: m.tools,
+    parts: m.parts,
     files: fileRefsFor(m, baseCwd, forRemote),
   }));
   builtFeedCache.set(cacheKey, stat, messages);

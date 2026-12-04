@@ -447,6 +447,9 @@ export interface ToolAvailability {
 export interface SessionBufferSnapshot {
   buffer: string;
   seq: number;
+  /** PTY size the buffer was rendered at (needed to replay it into an off-screen terminal). */
+  cols?: number;
+  rows?: number;
 }
 
 export interface FeedToolCall {
@@ -463,12 +466,17 @@ export interface FeedFileRef {
   mediaUrl?: string;
 }
 
+/** One piece of an assistant turn, in the order it happened. */
+export type FeedPart = { kind: 'text'; text: string } | { kind: 'tool'; tool: FeedToolCall };
+
 export interface FeedMessage {
   id: string;
   role: 'user' | 'assistant' | 'terminal';
   text: string;
   timestamp?: number;
   tools?: FeedToolCall[];
+  /** Assistant turns: text and tool calls interleaved in their real order (text/tools kept too). */
+  parts?: FeedPart[];
   files?: FeedFileRef[];
 }
 

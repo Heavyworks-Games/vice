@@ -445,9 +445,19 @@ export class PtyManager extends EventEmitter {
 
   getBuffer(sessionId: string): SessionBufferSnapshot {
     const live = this.sessions.get(sessionId);
+    let cols: number | undefined;
+    let rows: number | undefined;
+    try {
+      cols = live?.proc.cols;
+      rows = live?.proc.rows;
+    } catch {
+      // exited pty
+    }
     return {
       buffer: live?.buffer || '',
       seq: live?.seq || 0,
+      cols,
+      rows,
     };
   }
 

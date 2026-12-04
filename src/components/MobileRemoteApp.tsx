@@ -1,30 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebLinksAddon } from '@xterm/addon-web-links';
 import {
-  ArrowDown,
-  BellRing,
-  Check,
-  CornerDownLeft,
-  Folder,
-  Globe,
-  History,
-  ImagePlus,
-  Layers,
-  Loader2,
-  Menu,
-  MessageSquareText,
+  ChevronLeft,
+  Minus,
   Monitor,
+  MoreVertical,
   Plus,
   Power,
-  RefreshCw,
-  Send,
+  RotateCcw,
   Smartphone,
-  Terminal as TerminalIcon,
-  Wifi,
+  SquareTerminal,
+  MessageSquareText,
   WifiOff,
-  X,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -35,46 +21,50 @@ import type {
   WorkspaceFolder,
 } from '../shared/types';
 import { getTerminalTheme, setCustomThemes } from '../shared/themes';
-import { isPathPreviewableByName } from '../shared/filePreview';
 import {
   setRemoteFitToPhone,
   subscribeRemoteClientState,
   type RemoteClientState,
 } from '../remote/webTransport';
-import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
-import { PreviewFileIcon, PreviewPane } from './PreviewPane';
-import { MobileChatView } from './MobileChatView';
-import { ViceLogo } from './ViceLogo';
+import { ToolLogo } from './ToolIcons';
+import { PreviewPane } from './PreviewPane';
+import { ChatView } from './mobile/ChatView';
+import { TerminalView } from './mobile/TerminalView';
+import { Composer } from './mobile/Composer';
+import { ConnDot, HomeScreen } from './mobile/HomeScreen';
+import { NewSessionSheet, Sheet, SheetAction } from './mobile/Sheets';
+import { TOOL_LABEL, folderName, sendPrompt, sessionStatus } from './mobile/mobileUtils';
+import './mobile/mobile.css';
 
 interface MobileRemoteAppProps {
   onSwitchToDesktop: () => void;
 }
 
-function findPathsInLine(lineText: string): Array<{ start: number; end: number; text: string }> {
-  const results: Array<{ start: number; end: number; text: string }> = [];
-  const used: Array<[number, number]> = [];
-  const overlaps = (s: number, e: number) => used.some(([us, ue]) => s < ue && e > us);
-  const add = (s: number, raw: string) => {
-    const trimmed = raw.replace(/[.,;)\]]+$/, '');
-    const e = s + trimmed.length;
-    if (trimmed.length < 4 || overlaps(s, e)) return;
-    used.push([s, e]);
-    results.push({ start: s, end: e, text: trimmed });
-  };
+type Route = { screen: 'home' } | { screen: 'session'; id: string; view: 'chat' | 'terminal' };
+type SheetKind = null | 'new' | 'home-menu' | 'session-menu';
 
-  const quotedRe = /["']([A-Za-z]:[\\/][^"'\r\n<>|*?\t]{2,})["']/g;
-  let m: RegExpExecArray | null;
-  while ((m = quotedRe.exec(lineText)) !== null) {
-    const inner = m[1].trim();
-    add(m.index + m[0].indexOf(inner), inner);
-  }
-  const extRe =
-    /(?:^|[\s([{'"])([A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?)/g;
-  while ((m = extRe.exec(lineText)) !== null) {
-    const cand = m[1].trim();
-    add(m.index + m[0].indexOf(cand), cand);
-  }
-  return results;
+const MONO = "'Cascadia Code', 'JetBrains Mono', ui-monospace, Menlo, monospace";
+
+/** Keeps --mx-vh equal to the visible viewport, so the composer rides above the iOS keyboard. */
+function useVisualViewportHeight(): void {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const apply = () => {
+      const h = vv ? vv.height : window.innerHeight;
+      document.documentElement.style.setProperty('--mx-vh', `${Math.round(h)}px`);
+      // iOS scrolls the layout viewport when the keyboard opens; pin it back.
+      if (vv && vv.offsetTop > 0) window.scrollTo(0, 0);
+    };
+    apply();
+    vv?.addEventListener('resize', apply);
+    vv?.addEventListener('scroll', apply);
+    window.addEventListener('resize', apply);
+    return () => {
+      vv?.removeEventListener('resize', apply);
+      vv?.removeEventListener('scroll', apply);
+      window.removeEventListener('resize', apply);
+    };
+  }, []);
 }
 
 export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesktop }) => {
@@ -86,48 +76,42 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   });
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
-  const [previewTabs, setPreviewTabs] = useState<PreviewTab[]>([]);
   const [folders, setFolders] = useState<WorkspaceFolder[]>([]);
-  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
-  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [route, setRoute] = useState<Route>({ screen: 'home' });
+  const [preview, setPreview] = useState<PreviewTab | null>(null);
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [fontSize, setFontSize] = useState(12);
+  const [pending, setPending] = useState<Record<string, string[]>>({});
+  const previewSeq = useRef(0);
+  const toastTimer = useRef<number | null>(null);
 
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'chat' | 'terminal'>('chat');
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'history' | 'folders' | 'active'>('history');
-  const [promptDraft, setPromptDraft] = useState('');
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [uploadBanner, setUploadBanner] = useState<string | null>(null);
-  const [fontSize, setFontSize] = useState(11);
-  const [scrolledUp, setScrolledUp] = useState(false);
-
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const previewSeqRef = useRef(0);
-  const openFileRef = useRef<(p: string, cwd?: string) => void>(() => {});
-
+  useVisualViewportHeight();
   useEffect(() => subscribeRemoteClientState(setConn), []);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // --- data ---------------------------------------------------------------------------
   const refreshAll = useCallback(async () => {
-    try {
-      const [s, list, hist] = await Promise.all([
-        window.termdesk.getSettings(),
-        window.termdesk.listSessions(),
-        window.termdesk.scanHistory(),
-      ]);
-      setSettings(s);
-      setSessions(list);
-      setFolders(hist.folders);
-      setHistoryItems(hist.items);
-      setActiveId((prev) => {
-        if (prev && (list.some((x) => x.id === prev) || prev.startsWith('preview-'))) return prev;
-        return list[0]?.id || null;
-      });
-    } catch {
-      // ignore while offline
-    }
+    const [s, list] = await Promise.all([
+      window.termdesk.getSettings().catch(() => null),
+      window.termdesk.listSessions().catch(() => null),
+    ]);
+    if (s) setSettings(s);
+    if (list) setSessions(list);
+    // History scans can be slow on big machines; never block the session list on them.
+    window.termdesk
+      .scanHistory()
+      .then((h) => {
+        setHistory(h.items);
+        setFolders(h.folders);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -135,739 +119,407 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   }, [refreshAll, conn.reconnectCount]);
 
   useEffect(() => {
-    const unsubStatus = window.termdesk.onSessionStatus((updated) => {
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === updated.id);
-        return exists ? prev.map((s) => (s.id === updated.id ? { ...s, ...updated } : s)) : [...prev, updated];
-      });
-      setActiveId((prev) => prev || updated.id);
-    });
-    const unsubExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, status: 'exited', exitCode } : s))
-      );
-    });
-    return () => {
-      unsubStatus();
-      unsubExit();
-    };
-  }, []);
-
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeId) || null,
-    [sessions, activeId]
-  );
-  const activePreview = useMemo(
-    () => previewTabs.find((p) => p.id === activeId) || null,
-    [previewTabs, activeId]
-  );
-
-  const handleOpenFileInTab = useCallback(async (rawPath: string, baseCwd?: string) => {
-    const inspected = await window.termdesk.inspectLocalFile(rawPath, baseCwd);
-    if (!inspected.ok || inspected.kind === 'folder' || inspected.kind === 'unsupported') return;
-    setPreviewTabs((prev) => {
-      const existing = prev.find((t) => t.path.toLowerCase() === inspected.path.toLowerCase());
-      if (existing) {
-        setActiveId(existing.id);
-        return prev.map((t) =>
-          t.id === existing.id
-            ? { ...t, line: inspected.line, reloadNonce: t.reloadNonce + 1 }
-            : t
-        );
-      }
-      previewSeqRef.current += 1;
-      const next: PreviewTab = {
-        id: `preview-${previewSeqRef.current}`,
-        path: inspected.path,
-        name: inspected.name,
-        kind: inspected.kind,
-        line: inspected.line,
-        reloadNonce: 1,
-      };
-      setActiveId(next.id);
-      return [...prev, next];
-    });
-  }, []);
-
-  openFileRef.current = handleOpenFileInTab;
-
-  // Mount / hydrate xterm for the currently selected session (only when in raw Terminal view)
-  useEffect(() => {
-    if (viewMode !== 'terminal' || !activeSession || !hostRef.current) return;
-    const container = hostRef.current;
-    setCustomThemes(settings?.customThemes);
-    const preset = getTerminalTheme(settings?.theme || 'obsidian');
-
-    const term = new Terminal({
-      cursorBlink: true,
-      cursorStyle: 'bar',
-      fontSize,
-      fontFamily:
-        settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
-      lineHeight: 1.24,
-      scrollback: 8000,
-      allowProposedApi: true,
-      theme: preset.xterm,
-      windowsPty: { backend: 'conpty' },
-    });
-
-    const fit = new FitAddon();
-    const links = new WebLinksAddon((_e, uri) => {
-      window.termdesk.openExternal(uri).catch(() => {});
-    });
-    term.loadAddon(fit);
-    term.loadAddon(links);
-    term.open(container);
-
-    const pathDisposable = term.registerLinkProvider({
-      provideLinks: (lineNo, cb) => {
-        const line = term.buffer.active.getLine(lineNo - 1);
-        if (!line) return cb(undefined);
-        const hits = findPathsInLine(line.translateToString(true)).filter((h) =>
-          isPathPreviewableByName(h.text)
-        );
-        if (hits.length === 0) return cb(undefined);
-        cb(
-          hits.map((h) => ({
-            text: h.text,
-            range: { start: { x: h.start + 1, y: lineNo }, end: { x: h.end, y: lineNo } },
-            activate: (_ev, uri) => openFileRef.current(uri, activeSession.cwd),
-          }))
-        );
-      },
-    });
-
-    termRef.current = term;
-    fitRef.current = fit;
-
-    const inputDisp = term.onData((data) => {
-      window.termdesk.writeSession(activeSession.id, data);
-    });
-
-    const scrollDisp = term.onScroll(() => {
-      const buf = term.buffer.active;
-      setScrolledUp(buf.baseY - buf.viewportY > 4);
-    });
-
-    const syncFit = () => {
-      try {
-        fit.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          window.termdesk.resizeSession(activeSession.id, term.cols, term.rows);
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    let alive = true;
-    let hydrated = false;
-    let pending: Array<{ data: string; seq: number }> = [];
-
-    const unsubData = window.termdesk.onSessionData(({ sessionId, data, seq }) => {
-      if (sessionId !== activeSession.id) return;
-      if (!hydrated) pending.push({ data, seq });
-      else term.write(data);
-    });
-
-    window.termdesk
-      .getSessionBuffer(activeSession.id)
-      .then((snap) => {
-        if (!alive) return;
-        if (snap.buffer) term.write(snap.buffer);
-        for (const chunk of pending) {
-          if (chunk.seq > snap.seq) term.write(chunk.data);
-        }
-        pending = [];
-        hydrated = true;
-        requestAnimationFrame(syncFit);
-      })
-      .catch(() => {});
-
-    const ro = new ResizeObserver(() => syncFit());
-    ro.observe(container);
-
-    return () => {
-      alive = false;
-      ro.disconnect();
-      unsubData();
-      inputDisp.dispose();
-      scrollDisp.dispose();
-      pathDisposable.dispose();
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
-    };
-  }, [viewMode, activeSession?.id, settings?.theme, conn.reconnectCount]);
-
-  useEffect(() => {
-    const term = termRef.current;
-    if (!term) return;
-    term.options.fontSize = fontSize;
-    try {
-      fitRef.current?.fit();
-      if (activeSession && term.cols > 0 && term.rows > 0) {
-        window.termdesk.resizeSession(activeSession.id, term.cols, term.rows);
-      }
-    } catch {
-      // ignore
-    }
-  }, [fontSize, conn.fitToPhone, activeSession]);
-
-  const sendKey = (seq: string) => {
-    if (!activeSession || conn.readOnly) return;
-    window.termdesk.writeSession(activeSession.id, seq);
-  };
-
-  const handleSendPrompt = () => {
-    if (!activeSession || conn.readOnly || !promptDraft.trim()) return;
-    const text = promptDraft;
-    const isMulti = text.includes('\n');
-    const body = isMulti ? `\x1b[200~${text}\x1b[201~` : text;
-    window.termdesk.writeSession(activeSession.id, body);
-    setTimeout(() => {
-      window.termdesk.writeSession(activeSession.id, '\r');
-    }, isMulti ? 45 : 15);
-    setPromptDraft('');
-  };
-
-  const handleUploadImage = async (file: File) => {
-    if (!activeSession || conn.readOnly || uploadingPhoto) return;
-    setUploadingPhoto(true);
-    setUploadBanner(null);
-    try {
-      const resp = await fetch('/api/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'image/png',
-          'X-File-Name': encodeURIComponent(file.name || 'photo.png'),
-        },
-        body: file,
-      });
-      const json = (await resp.json().catch(() => ({}))) as {
-        ok?: boolean;
-        path?: string;
-        error?: string;
-      };
-      if (!resp.ok || !json.ok || !json.path) {
-        setUploadBanner(json.error || 'Upload failed');
-      } else {
-        const quoted = /\s/.test(json.path) ? `"${json.path}"` : json.path;
-        const token = `[Image: ${quoted}] `;
-        setPromptDraft((prev) => (prev ? `${prev} ${token}` : token));
-        setUploadBanner('Image uploaded to PC — ready to send');
-        window.setTimeout(() => setUploadBanner(null), 3200);
-      }
-    } catch {
-      setUploadBanner('Network error uploading image');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
-  const handleLaunchNew = async (tool: ToolKind) => {
-    if (conn.readOnly) return;
-    const created = await window.termdesk.createSession({
-      tool,
-      cwd: selectedFolder || '',
-    });
-    setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
-    setActiveId(created.id);
-    setDrawerOpen(false);
-  };
-
-  const handleResumeHistory = async (item: HistoryItem) => {
-    if (conn.readOnly) return;
-    const existing = sessions.find(
-      (s) => s.tool === item.tool && s.resumeId === item.id && s.status !== 'exited'
+    const offStatus = window.termdesk.onSessionStatus((u) =>
+      setSessions((prev) => (prev.some((s) => s.id === u.id) ? prev.map((s) => (s.id === u.id ? { ...s, ...u } : s)) : [...prev, u]))
     );
+    const offExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) =>
+      setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, status: 'exited', exitCode } : s)))
+    );
+    return () => {
+      offStatus();
+      offExit();
+    };
+  }, []);
+
+  // --- navigation (wired to the phone's Back button / gesture) -------------------------
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const sheetRef = useRef(sheet);
+  sheetRef.current = sheet;
+
+  useEffect(() => {
+    window.history.replaceState({ mx: 0 }, '');
+    const onPop = () => {
+      if (sheetRef.current) setSheet(null);
+      else if (previewRef.current) setPreview(null);
+      else if (routeRef.current.screen === 'session') setRoute({ screen: 'home' });
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const pushNav = () => window.history.pushState({ mx: 1 }, '');
+  const back = () => window.history.back();
+
+  const openSession = useCallback((id: string, view: 'chat' | 'terminal' = 'chat') => {
+    setSheet(null);
+    setRoute((cur) => {
+      if (cur.screen === 'home') pushNav();
+      return { screen: 'session', id, view };
+    });
+  }, []);
+
+  const openSheet = (k: Exclude<SheetKind, null>) => {
+    pushNav();
+    setSheet(k);
+  };
+  const closeSheet = () => {
+    if (sheetRef.current) back();
+  };
+
+  const openFile = useCallback(
+    async (rawPath: string, baseCwd?: string) => {
+      const info = await window.termdesk.inspectLocalFile(rawPath, baseCwd).catch(() => null);
+      if (!info || !info.ok) {
+        showToast(info?.error || 'Could not open the file');
+        return;
+      }
+      if (info.kind === 'folder' || info.kind === 'unsupported') {
+        showToast(`${info.name} can't be previewed on the phone`);
+        return;
+      }
+      previewSeq.current += 1;
+      if (!previewRef.current) pushNav();
+      setPreview({
+        id: `preview-${previewSeq.current}`,
+        path: info.path,
+        name: info.name,
+        kind: info.kind,
+        line: info.line,
+        reloadNonce: previewSeq.current,
+      });
+    },
+    [showToast]
+  );
+
+  // --- actions ------------------------------------------------------------------------
+  const startSession = async (tool: ToolKind, cwd: string) => {
+    try {
+      const created = await window.termdesk.createSession({ tool, cwd });
+      setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
+      // Replace the sheet's history entry with the session screen.
+      setSheet(null);
+      setRoute({ screen: 'session', id: created.id, view: tool === 'shell' ? 'terminal' : 'chat' });
+    } catch (err) {
+      showToast((err as Error).message || 'Could not start the session');
+    }
+  };
+
+  const resume = async (item: HistoryItem) => {
+    if (conn.readOnly) return;
+    const existing = sessions.find((s) => s.tool === item.tool && s.resumeId === item.id && s.status !== 'exited');
     if (existing) {
-      setActiveId(existing.id);
-      setDrawerOpen(false);
+      openSession(existing.id);
       return;
     }
-    const created = await window.termdesk.createSession({
-      tool: item.tool,
-      cwd: item.cwd || selectedFolder || '',
-      title: item.title,
-      profileId: item.profileId,
-      resumeId: item.id,
-    });
-    setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
-    setActiveId(created.id);
-    setDrawerOpen(false);
+    try {
+      const created = await window.termdesk.createSession({
+        tool: item.tool,
+        cwd: item.cwd,
+        title: item.title,
+        profileId: item.profileId,
+        resumeId: item.id,
+      });
+      setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
+      openSession(created.id);
+    } catch (err) {
+      showToast((err as Error).message || 'Could not resume the chat');
+    }
   };
 
-  const filteredHistory = useMemo(() => {
-    if (!selectedFolder) return historyItems.slice(0, 60);
-    const norm = selectedFolder.toLowerCase();
-    return historyItems.filter((h) => h.cwd.toLowerCase() === norm).slice(0, 60);
-  }, [historyItems, selectedFolder]);
+  const active = route.screen === 'session' ? sessions.find((s) => s.id === route.id) || null : null;
 
+  const send = useCallback(
+    (text: string) => {
+      if (!active) return;
+      sendPrompt(active.id, text);
+      if (active.tool !== 'shell') {
+        setPending((p) => ({ ...p, [active.id]: [...(p[active.id] || []), text] }));
+      }
+    },
+    [active]
+  );
+  const promptsSeen = useCallback(
+    (texts: string[]) => {
+      if (!active) return;
+      setPending((p) => ({ ...p, [active.id]: (p[active.id] || []).filter((t) => !texts.includes(t)) }));
+    },
+    [active]
+  );
+  // A prompt the transcript never shows (e.g. a slash command) should not linger forever.
+  useEffect(() => {
+    if (!active || !(pending[active.id] || []).length) return;
+    const t = window.setTimeout(() => setPending((p) => ({ ...p, [active.id]: [] })), 20000);
+    return () => window.clearTimeout(t);
+  }, [active, pending]);
+
+  // --- theme --------------------------------------------------------------------------
   setCustomThemes(settings?.customThemes);
-  const activeTheme = getTerminalTheme(settings?.theme || 'obsidian');
+  const theme = getTerminalTheme(settings?.theme || 'obsidian');
+  const themeVars = useMemo(
+    () =>
+      ({
+        '--bg-root': theme.ui.bgRoot,
+        '--bg-panel': theme.ui.bgPanel,
+        '--bg-elevated': theme.ui.bgElevated,
+        '--bg-hover': theme.ui.bgHover,
+        '--bg-active': theme.ui.bgActive,
+        '--text-primary': theme.ui.textPrimary,
+        '--text-secondary': theme.ui.textSecondary,
+        '--text-muted': theme.ui.textMuted,
+        '--border-subtle': theme.ui.borderSubtle,
+        '--border-default': theme.ui.borderDefault,
+        '--accent-primary': theme.ui.accentPrimary,
+        '--accent-primary-soft': theme.ui.accentPrimarySoft,
+        '--accent-claude': theme.ui.accentClaude,
+        '--accent-agy': theme.ui.accentAgy,
+        '--accent-shell': theme.ui.accentShell,
+        '--accent-codex': '#2ec49c',
+        '--accent-danger': theme.ui.accentDanger,
+        '--btn-primary-text': theme.ui.btnPrimaryText,
+        colorScheme: theme.ui.isLight ? 'light' : 'dark',
+      }) as React.CSSProperties,
+    [theme]
+  );
+  useEffect(() => {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.ui.bgRoot);
+    document.body.style.background = theme.ui.bgRoot;
+  }, [theme]);
+
+  // --- render -------------------------------------------------------------------------
+  const offline = conn.connState !== 'connected';
+  const st = active ? sessionStatus(active) : null;
+  const extraFolders = Array.from(new Set(sessions.map((s) => s.cwd).filter(Boolean)));
 
   return (
-    <div
-      className="mobile-shell"
-      style={
-        {
-          '--bg-root': activeTheme.ui.bgRoot,
-          '--bg-titlebar': activeTheme.ui.bgTitlebar,
-          '--bg-sidebar': activeTheme.ui.bgSidebar,
-          '--bg-panel': activeTheme.ui.bgPanel,
-          '--bg-elevated': activeTheme.ui.bgElevated,
-          '--bg-hover': activeTheme.ui.bgHover,
-          '--bg-active': activeTheme.ui.bgActive,
-          '--accent-primary': activeTheme.ui.accentPrimary,
-          '--accent-primary-soft': activeTheme.ui.accentPrimarySoft,
-          '--accent-claude': activeTheme.ui.accentClaude,
-          '--accent-agy': activeTheme.ui.accentAgy,
-          '--accent-shell': activeTheme.ui.accentShell,
-          '--accent-danger': activeTheme.ui.accentDanger,
-        } as React.CSSProperties
-      }
-    >
-      {/* Mobile Top Header */}
-      <header className="mobile-header">
-        <div className="mobile-header-left">
-          <button className="icon-btn" onClick={() => setDrawerOpen(true)} title="Menu">
-            <Menu size={18} />
-          </button>
-          <ViceLogo size={20} />
-          <div className="mobile-conn-pill" data-state={conn.connState}>
-            {conn.connState === 'connected' ? <Wifi size={11} /> : <WifiOff size={11} />}
-            <span>
-              {conn.connState === 'connected'
-                ? 'Live'
-                : conn.connState === 'reconnecting'
-                  ? 'Reconnecting...'
-                  : 'Offline'}
-            </span>
-          </div>
-          {conn.readOnly && <span className="mobile-ro-badge">RO</span>}
+    <div className={`mx-app ${theme.ui.isLight ? 'light' : ''}`} style={themeVars}>
+      {offline && (
+        <div className="mx-offline">
+          <WifiOff size={14} />
+          {conn.connState === 'connecting' ? 'Connecting to your PC…' : 'Connection lost. Reconnecting…'}
         </div>
+      )}
 
-        <div className="mobile-header-right">
-          {activeSession && !activePreview && (
-            <div className="mobile-mode-switch" role="group" aria-label="View mode">
+      {route.screen === 'home' || !active ? (
+        <HomeScreen
+          sessions={sessions}
+          history={history}
+          folders={folders}
+          connState={conn.connState}
+          readOnly={conn.readOnly}
+          onOpenSession={(id) => openSession(id)}
+          onResume={resume}
+          onNew={() => openSheet('new')}
+          onMenu={() => openSheet('home-menu')}
+        />
+      ) : (
+        <div className="mx-screen">
+          <header className="mx-appbar session">
+            <button type="button" className="mx-iconbtn" aria-label="Back" onClick={back}>
+              <ChevronLeft size={24} />
+            </button>
+            <div className="mx-appbar-session">
+              <span className="mx-appbar-session-title">
+                <ToolLogo tool={active.tool} size={14} />
+                <span>{active.title}</span>
+              </span>
+              <span className="mx-appbar-session-sub">
+                <span className={`mx-status ${st?.tone}`}>{st?.label}</span>
+                {active.cwd ? ` · ${folderName(active.cwd)}` : ''}
+              </span>
+            </div>
+            <div className="mx-seg" role="tablist" aria-label="View">
               <button
-                className={viewMode === 'chat' ? 'active' : ''}
-                onClick={() => setViewMode('chat')}
-                title="Readable Chat / Reader View"
+                type="button"
+                role="tab"
+                aria-selected={route.view === 'chat'}
+                aria-label="Chat"
+                className={route.view === 'chat' ? 'active' : ''}
+                onClick={() => setRoute({ screen: 'session', id: active.id, view: 'chat' })}
               >
-                <MessageSquareText size={12} /> Chat
+                <MessageSquareText size={17} />
               </button>
               <button
-                className={viewMode === 'terminal' ? 'active' : ''}
-                onClick={() => setViewMode('terminal')}
-                title="Raw xterm Terminal"
+                type="button"
+                role="tab"
+                aria-selected={route.view === 'terminal'}
+                aria-label="Terminal"
+                className={route.view === 'terminal' ? 'active' : ''}
+                onClick={() => setRoute({ screen: 'session', id: active.id, view: 'terminal' })}
               >
-                <TerminalIcon size={12} /> Term
+                <SquareTerminal size={17} />
               </button>
             </div>
+            <button type="button" className="mx-iconbtn" aria-label="Session options" onClick={() => openSheet('session-menu')}>
+              <MoreVertical size={20} />
+            </button>
+          </header>
+
+          {route.view === 'chat' ? (
+            <ChatView
+              session={active}
+              reconnectCount={conn.reconnectCount}
+              readOnly={conn.readOnly}
+              pendingPrompts={pending[active.id] || []}
+              onPromptsSeen={promptsSeen}
+              onOpenFile={openFile}
+              onOpenTerminal={() => setRoute({ screen: 'session', id: active.id, view: 'terminal' })}
+            />
+          ) : (
+            <TerminalView
+              session={active}
+              settings={settings}
+              fontSize={fontSize}
+              fitToPhone={conn.fitToPhone}
+              reconnectCount={conn.reconnectCount}
+              onOpenFile={openFile}
+            />
           )}
 
-          {viewMode === 'terminal' && (
+          {active.status === 'exited' ? (
+            <div className="mx-ended">
+              This session has ended.
+              {!conn.readOnly && (
+                <button
+                  type="button"
+                  className="mx-btn"
+                  onClick={() => window.termdesk.restartSession(active.id).catch((e) => showToast(String(e.message || e)))}
+                >
+                  <RotateCcw size={14} /> Restart
+                </button>
+              )}
+            </div>
+          ) : conn.readOnly ? (
+            <div className="mx-ended">Read-only: you can watch, but not type.</div>
+          ) : (
+            <Composer session={active} terminalMode={route.view === 'terminal'} onSend={send} onToast={showToast} />
+          )}
+        </div>
+      )}
+
+      {preview && (
+        <div className="mx-preview">
+          <header className="mx-appbar">
+            <button type="button" className="mx-iconbtn" aria-label="Back" onClick={back}>
+              <ChevronLeft size={24} />
+            </button>
+            <span className="mx-appbar-title small">{preview.name}</span>
+          </header>
+          <div className="mx-preview-body">
+            <PreviewPane
+              tab={preview}
+              leafId="mobile-preview"
+              focused
+              canZoom={false}
+              isZoomed={false}
+              fontSize={13}
+              fontFamily={settings?.fontFamily || MONO}
+              onFocus={() => {}}
+              onClose={back}
+              onToggleZoom={() => {}}
+              onDockDrop={() => {}}
+            />
+          </div>
+        </div>
+      )}
+
+      {sheet === 'new' && (
+        <NewSessionSheet folders={folders} extraFolders={extraFolders} onClose={closeSheet} onStart={startSession} />
+      )}
+      {sheet === 'home-menu' && (
+        <Sheet onClose={closeSheet}>
+          <div className="mx-sheet-status">
+            <ConnDot state={conn.connState} />
+            <span>{conn.readOnly ? 'Read-only access' : 'Full control'}</span>
+          </div>
+          <SheetAction
+            icon={<Monitor size={18} />}
+            label="Desktop layout"
+            sub="The full Vice window, for tablets and big screens"
+            onClick={() => {
+              setSheet(null);
+              onSwitchToDesktop();
+            }}
+          />
+        </Sheet>
+      )}
+      {sheet === 'session-menu' && active && (
+        <Sheet title={active.title} onClose={closeSheet}>
+          {route.screen === 'session' && route.view === 'terminal' && (
             <>
-              <button
-                className="mini-action-btn"
-                onClick={() => setFontSize((f) => Math.max(8, f - 1))}
-                title="Smaller font"
-              >
-                A−
-              </button>
-              <button
-                className="mini-action-btn"
-                onClick={() => setFontSize((f) => Math.min(20, f + 1))}
-                title="Larger font"
-              >
-                A+
-              </button>
-              <button
-                className={`mini-action-btn ${conn.fitToPhone ? 'active' : ''}`}
-                onClick={() => setRemoteFitToPhone(!conn.fitToPhone)}
-                title={
-                  conn.fitToPhone
-                    ? 'Fit to Phone ON (resizes PC PTY to phone width)'
-                    : 'PC Width Master (keeps PC layout untouched)'
-                }
-              >
-                <Smartphone size={13} />
-              </button>
+              <div className="mx-sheet-row">
+                <span>Text size</span>
+                <div className="mx-stepper">
+                  <button type="button" aria-label="Smaller" onClick={() => setFontSize((f) => Math.max(8, f - 1))}>
+                    <Minus size={16} />
+                  </button>
+                  <span>{fontSize}</span>
+                  <button type="button" aria-label="Larger" onClick={() => setFontSize((f) => Math.min(20, f + 1))}>
+                    <Plus size={16} />
+                  </button>
+                </div>
+              </div>
+              {!conn.readOnly && (
+                <SheetAction
+                  icon={<Smartphone size={18} />}
+                  label={conn.fitToPhone ? 'Stop fitting to phone' : 'Fit terminal to phone'}
+                  sub={
+                    conn.fitToPhone
+                      ? 'The PC terminal keeps the phone’s width until you turn this off'
+                      : 'Resizes the PC terminal to the phone’s width (no wrapped lines)'
+                  }
+                  onClick={() => {
+                    setRemoteFitToPhone(!conn.fitToPhone);
+                    closeSheet();
+                  }}
+                />
+              )}
             </>
           )}
-          <button
-            className="mini-action-btn"
-            onClick={onSwitchToDesktop}
-            title="Switch to Full Desktop Layout"
-          >
-            <Monitor size={13} />
-          </button>
-        </div>
-      </header>
-
-      {/* Reconnecting / PC Offline Banner */}
-      {conn.connState !== 'connected' && (
-        <div className="mobile-offline-banner">
-          <RefreshCw size={12} className="spin" />
-          <span>
-            {conn.connState === 'connecting'
-              ? 'Connecting to Vice on PC...'
-              : 'PC offline or restarting — reconnecting automatically...'}
-          </span>
-        </div>
-      )}
-
-      {/* Horizontal Scrollable Session & Preview Tabs */}
-      <div className="mobile-tabs-strip">
-        {sessions.map((s) => (
-          <button
-            key={s.id}
-            className={`mobile-tab-chip ${activeId === s.id ? 'active' : ''}`}
-            onClick={() => setActiveId(s.id)}
-          >
-            <span className={`status-dot ${s.status}`} />
-            <ToolLogo tool={s.tool} size={12} />
-            <span>{s.title}</span>
-          </button>
-        ))}
-
-        {previewTabs.map((p) => (
-          <div
-            key={p.id}
-            className={`mobile-tab-chip ${activeId === p.id ? 'active' : ''}`}
-            onClick={() => setActiveId(p.id)}
-          >
-            <PreviewFileIcon kind={p.kind} size={12} />
-            <span>{p.name}</span>
-            <button
-              className="tab-close"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewTabs((prev) => prev.filter((x) => x.id !== p.id));
-                if (activeId === p.id) setActiveId(sessions[0]?.id || null);
-              }}
-            >
-              <X size={11} />
-            </button>
-          </div>
-        ))}
-
-        {!conn.readOnly && (
-          <button
-            className="mobile-tab-chip add"
-            onClick={() => {
-              setDrawerTab('history');
-              setDrawerOpen(true);
-            }}
-          >
-            <Plus size={13} /> New
-          </button>
-        )}
-      </div>
-
-      {/* Main Terminal or Preview Viewport */}
-      <main className="mobile-stage">
-        {activePreview ? (
-          <PreviewPane
-            tab={activePreview}
-            leafId="mobile-leaf"
-            focused
-            canZoom={false}
-            isZoomed={false}
-            fontSize={fontSize}
-            fontFamily={
-              settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-            }
-            onFocus={() => {}}
-            onClose={() => {
-              setPreviewTabs((prev) => prev.filter((x) => x.id !== activePreview.id));
-              setActiveId(sessions[0]?.id || null);
-            }}
-            onToggleZoom={() => {}}
-            onDockDrop={() => {}}
+          <SheetAction
+            icon={<ToolLogo tool={active.tool} size={18} />}
+            label={`${TOOL_LABEL[active.tool]} in ${folderName(active.cwd) || 'home folder'}`}
+            sub={active.cwd}
+            disabled
+            onClick={() => {}}
           />
-        ) : activeSession && viewMode === 'chat' ? (
-          <MobileChatView
-            session={activeSession}
-            fontFamily={
-              settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace"
-            }
-            reconnectCount={conn.reconnectCount}
-            onOpenFile={handleOpenFileInTab}
-            onSwitchToTerminal={() => setViewMode('terminal')}
-          />
-        ) : activeSession ? (
-          <div className="mobile-term-wrap">
-            <div className="mobile-term-host" ref={hostRef} />
-            {scrolledUp && (
-              <button
-                className="jump-bottom-btn"
+          {!conn.readOnly && (
+            <>
+              <SheetAction
+                icon={<RotateCcw size={18} />}
+                label="Restart session"
                 onClick={() => {
-                  termRef.current?.scrollToBottom();
-                  setScrolledUp(false);
+                  closeSheet();
+                  window.termdesk.restartSession(active.id).catch((e) => showToast(String(e.message || e)));
                 }}
-              >
-                <ArrowDown size={13} /> Bottom
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="mobile-empty">
-            <ViceLogo size={42} />
-            <div style={{ fontSize: 15, fontWeight: 700 }}>No Active Terminals on PC</div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-              Launch Claude, AGY, or Shell directly on your PC from here.
-            </div>
-            {!conn.readOnly && (
-              <div className="mobile-launch-row">
-                <button className="launch-btn mono-claude" onClick={() => handleLaunchNew('claude')}>
-                  <ClaudeIcon size={13} className="tool-svg-claude" /> Claude
-                </button>
-                <button className="launch-btn mono-agy" onClick={() => handleLaunchNew('agy')}>
-                  <AgyIcon size={13} className="tool-svg-agy" /> AGY
-                </button>
-                <button className="launch-btn" onClick={() => handleLaunchNew('codex')}>
-                  <CodexIcon size={13} className="tool-svg-codex" /> Codex
-                </button>
-                <button className="launch-btn" onClick={() => handleLaunchNew('shell')}>
-                  <ShellIcon size={13} className="tool-svg-shell" /> Shell
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </main>
-
-      {/* Mobile Smart Approval Bar + Touch Quick-Keys & Prompt Composer */}
-      {activeSession && !conn.readOnly && (
-        <div className="mobile-input-dock">
-          {activeSession.status === 'waiting' && (
-            <div className="mobile-approval-bar">
-              <span className="mobile-approval-label">
-                <BellRing size={13} /> Approval needed
-              </span>
-              <div className="mobile-approval-btns">
-                <button className="approve-btn allow" onClick={() => sendKey('y\r')}>
-                  <Check size={13} /> Allow
-                </button>
-                <button className="approve-btn confirm" onClick={() => sendKey('\r')}>
-                  <CornerDownLeft size={12} /> Enter
-                </button>
-                <button className="approve-btn deny" onClick={() => sendKey('n\r')}>
-                  <X size={13} /> Deny
-                </button>
-              </div>
-            </div>
+              />
+              <SheetAction
+                icon={<Power size={18} />}
+                label="End session"
+                sub="Closes it on the PC too"
+                danger
+                onClick={() => {
+                  const id = active.id;
+                  if (!window.confirm(`End “${active.title}” on your PC?`)) return;
+                  // Unwind the sheet's and the session's history entries; popstate returns home.
+                  setSheet(null);
+                  window.history.go(-2);
+                  window.termdesk
+                    .killSession(id)
+                    .then(() => setSessions((prev) => prev.filter((s) => s.id !== id)))
+                    .catch((e) => showToast(String(e.message || e)));
+                }}
+              />
+            </>
           )}
-
-          <div className="mobile-quick-keys">
-            <button onClick={() => sendKey('\x1b')}>Esc</button>
-            <button onClick={() => sendKey('\t')}>Tab</button>
-            <button onClick={() => sendKey('\x03')}>Ctrl+C</button>
-            <button onClick={() => sendKey('\x1b[A')}>↑</button>
-            <button onClick={() => sendKey('\x1b[B')}>↓</button>
-            <button onClick={() => sendKey('y\r')}>y</button>
-            <button onClick={() => sendKey('n\r')}>n</button>
-            <button onClick={() => sendKey('\r')}>
-              <CornerDownLeft size={12} />
-            </button>
-          </div>
-
-          {uploadBanner && <div className="mobile-upload-toast">{uploadBanner}</div>}
-
-          <div className="mobile-prompt-row">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              style={{ display: 'none' }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (file) handleUploadImage(file).catch(() => {});
-              }}
-            />
-            <button
-              className="mobile-attach-btn"
-              disabled={uploadingPhoto}
-              title="Upload photo or screenshot from phone to PC"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploadingPhoto ? <Loader2 size={15} className="spin" /> : <ImagePlus size={15} />}
-            </button>
-            <textarea
-              rows={1}
-              value={promptDraft}
-              onChange={(e) => setPromptDraft(e.target.value)}
-              placeholder={`Message ${activeSession.title}...`}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendPrompt();
-                }
-              }}
-            />
-            <button
-              className="mobile-send-btn"
-              disabled={!promptDraft.trim()}
-              onClick={handleSendPrompt}
-            >
-              <Send size={15} />
-            </button>
-          </div>
-        </div>
+        </Sheet>
       )}
 
-      {/* Slide-Over Navigation Drawer */}
-      {drawerOpen && (
-        <div className="mobile-drawer-backdrop" onClick={() => setDrawerOpen(false)}>
-          <aside className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="mobile-drawer-head">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ViceLogo size={20} />
-                <span style={{ fontWeight: 700 }}>Vice</span>
-              </div>
-              <button className="icon-btn" onClick={() => setDrawerOpen(false)}>
-                <X size={16} />
-              </button>
-            </div>
-
-            {!conn.readOnly && (
-              <div className="mobile-drawer-launch">
-                <button className="launch-btn mono-claude" onClick={() => handleLaunchNew('claude')}>
-                  <ClaudeIcon size={13} className="tool-svg-claude" /> Claude
-                </button>
-                <button className="launch-btn mono-agy" onClick={() => handleLaunchNew('agy')}>
-                  <AgyIcon size={13} className="tool-svg-agy" /> AGY
-                </button>
-                <button className="launch-btn" onClick={() => handleLaunchNew('codex')}>
-                  <CodexIcon size={13} className="tool-svg-codex" /> Codex
-                </button>
-                <button className="launch-btn" onClick={() => handleLaunchNew('shell')}>
-                  <ShellIcon size={13} className="tool-svg-shell" /> Shell
-                </button>
-              </div>
-            )}
-
-            <div className="sidebar-nav-tabs" style={{ margin: '8px 10px' }}>
-              <button
-                className={`sidebar-nav-tab ${drawerTab === 'history' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('history')}
-              >
-                <History size={12} /> History
-              </button>
-              <button
-                className={`sidebar-nav-tab ${drawerTab === 'folders' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('folders')}
-              >
-                <Folder size={12} /> Folders
-              </button>
-              <button
-                className={`sidebar-nav-tab ${drawerTab === 'active' ? 'active' : ''}`}
-                onClick={() => setDrawerTab('active')}
-              >
-                <Layers size={12} /> Active ({sessions.length})
-              </button>
-            </div>
-
-            <div className="mobile-drawer-list">
-              {drawerTab === 'folders' && (
-                <>
-                  <button
-                    className={`folder-card ${selectedFolder === null ? 'selected' : ''}`}
-                    style={{ width: '100%', textAlign: 'left' }}
-                    onClick={() => {
-                      setSelectedFolder(null);
-                      setDrawerTab('history');
-                    }}
-                  >
-                    <div className="folder-card-main">
-                      <Globe size={15} color="var(--accent-primary)" />
-                      <div className="folder-info">
-                        <div className="folder-card-name">Any</div>
-                        <div className="folder-card-meta">All folders ({historyItems.length})</div>
-                      </div>
-                    </div>
-                  </button>
-                  {folders.map((f) => (
-                    <button
-                      key={f.path}
-                      className={`folder-card ${selectedFolder === f.path ? 'selected' : ''}`}
-                      style={{ width: '100%', textAlign: 'left' }}
-                      onClick={() => {
-                        setSelectedFolder(f.path);
-                        setDrawerTab('history');
-                      }}
-                    >
-                      <div className="folder-card-main">
-                        <Folder size={15} color="var(--text-muted)" />
-                        <div className="folder-info">
-                          <div className="folder-card-name">{f.name}</div>
-                          <div className="folder-card-meta">{f.path}</div>
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </>
-              )}
-
-              {drawerTab === 'history' &&
-                filteredHistory.map((h) => (
-                  <button
-                    key={`${h.tool}-${h.id}`}
-                    className="history-card"
-                    style={{ width: '100%', textAlign: 'left' }}
-                    onClick={() => handleResumeHistory(h)}
-                  >
-                    <div className="history-card-top">
-                      <span className="tool-chip-mono">
-                        <ToolLogo tool={h.tool} size={11} /> {h.tool.toUpperCase()}
-                      </span>
-                      {h.cwd && (
-                        <span className="history-folder-chip">{h.cwd.split('\\').pop()}</span>
-                      )}
-                    </div>
-                    <div className="history-card-title">{h.title}</div>
-                  </button>
-                ))}
-
-              {drawerTab === 'active' &&
-                sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`folder-card ${activeId === s.id ? 'selected' : ''}`}
-                    onClick={() => {
-                      setActiveId(s.id);
-                      setDrawerOpen(false);
-                    }}
-                  >
-                    <div className="folder-card-main">
-                      <span className={`status-dot ${s.status}`} />
-                      <ToolLogo tool={s.tool} size={13} />
-                      <div className="folder-info">
-                        <div className="folder-card-name">{s.title}</div>
-                        <div className="folder-card-meta">{s.cwd}</div>
-                      </div>
-                    </div>
-                    {!conn.readOnly && (
-                      <button
-                        className="icon-btn danger"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          window.termdesk.killSession(s.id).then(() => {
-                            setSessions((prev) => prev.filter((x) => x.id !== s.id));
-                          });
-                        }}
-                      >
-                        <Power size={13} />
-                      </button>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </aside>
+      {toast && (
+        <div className="mx-toast" role="status">
+          {toast}
         </div>
       )}
     </div>
