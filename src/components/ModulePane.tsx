@@ -205,6 +205,8 @@ export const ModuleNotice: React.FC<{
 interface ModulePaneProps {
   tabId: string;
   moduleId: string;
+  /** Companion context, passed to the page as ?cwd=…&session=… */
+  context?: { cwd?: string; sessionId?: string };
   module: InstalledModule | undefined;
   /** False until the first modules.list() answered. */
   modulesLoaded: boolean;
@@ -230,6 +232,7 @@ interface ModulePaneProps {
 const ModulePaneInner: React.FC<ModulePaneProps> = ({
   tabId,
   moduleId,
+  context,
   module,
   modulesLoaded,
   leafId,
@@ -278,6 +281,15 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
   const exists = Boolean(module);
   const enabled = Boolean(module?.enabled);
   const name = moduleTitle(module, moduleId);
+  const ctxCwd = context?.cwd || '';
+  const ctxSession = context?.sessionId || '';
+  const withContext = (src: string): string => {
+    if (!ctxCwd && !ctxSession) return src;
+    const q = new URLSearchParams();
+    if (ctxCwd) q.set('cwd', ctxCwd);
+    if (ctxSession) q.set('session', ctxSession);
+    return `${src}${src.includes('?') ? '&' : '?'}${q.toString()}`;
+  };
 
   // Resolve the <webview> src/partition (only main knows them)
   useEffect(() => {
@@ -717,9 +729,9 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
           viewInfo &&
           createElement('webview', {
             // partition can't change after attach: a new src/partition is a new element
-            key: `${viewInfo.partition}|${viewInfo.src}|${mountNonce}`,
+            key: `${viewInfo.partition}|${withContext(viewInfo.src)}|${mountNonce}`,
             ref: attachWebview,
-            src: viewInfo.src,
+            src: withContext(viewInfo.src),
             partition: viewInfo.partition,
             className: 'module-webview',
             tabIndex: 0,

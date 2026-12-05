@@ -1060,6 +1060,14 @@ export class ModuleManager {
         this.sendWorkspaceRequest(line ? { kind: 'preview', path: file, line } : { kind: 'preview', path: file });
         return null;
       }
+      case 'workspace.openBeside': {
+        const sid = str(params.sessionId, 200);
+        const s = this.liveSession(sid);
+        if (!s) throw new Error(`Unknown Vice session: ${sid}`);
+        if (!this.tryManifest(this.store.get(id)!).manifest?.ui) throw new Error('vice.workspace.openBeside needs a module with a "ui".');
+        this.sendWorkspaceRequest({ kind: 'companion', moduleId: id, sessionId: s.id, cwd: s.cwd || '' });
+        return null;
+      }
       case 'workspace.openDiff': {
         const folder = this.resolveWorkspacePath(str(params.folder, 4000), 'folder');
         // Must be inside a git work tree (subfolders of a repo are fine): no empty diff tabs.
@@ -1465,8 +1473,9 @@ export class ModuleManager {
     const raw = ctxRaw && typeof ctxRaw === 'object' ? (ctxRaw as Record<string, unknown>) : {};
     const c = typeof raw.cwd === 'string' ? raw.cwd : '';
     const cwd = c && path.isAbsolute(c) && !c.startsWith('\\\\') && !c.startsWith('//') ? c : '';
+    const sessionId = typeof raw.sessionId === 'string' && /^[\w:.-]{1,100}$/.test(raw.sessionId) ? raw.sessionId : '';
     await this.startBackend(id);
-    this.runtimes.get(id)?.notify({ t: 'launch', cwd });
+    this.runtimes.get(id)?.notify({ t: 'launch', cwd, sessionId });
   }
 
   getRegistry(force: boolean): Promise<ModuleRegistryResult> {

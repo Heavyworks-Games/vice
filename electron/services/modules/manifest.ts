@@ -155,6 +155,24 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
       const title = str(ui.title, 80);
       if (title) uiOut.title = title;
       if (ui.multiInstance === true) uiOut.multiInstance = true;
+      if (ui.companion !== undefined) {
+        const c = ui.companion as Record<string, unknown> | null;
+        const tools = ['claude', 'codex', 'agy', 'shell'] as const;
+        if (!c || typeof c !== 'object' || Array.isArray(c) || !tools.includes(c.tool as (typeof tools)[number])) {
+          problems.push('"ui.companion" must be { "tool": "claude" | "codex" | "agy" | "shell", "args": [ ... ] }.');
+        } else {
+          const args = c.args === undefined ? [] : c.args;
+          if (
+            !Array.isArray(args) ||
+            args.length > 8 ||
+            args.some((a) => typeof a !== 'string' || !a || a.length > 2000 || /[\r\n\0]/.test(a))
+          ) {
+            problems.push('"ui.companion.args" must be at most 8 single-line strings of up to 2000 characters.');
+          } else {
+            uiOut.companion = { tool: c.tool as (typeof tools)[number], ...(args.length ? { args: [...(args as string[])] } : {}) };
+          }
+        }
+      }
       out.ui = uiOut;
     }
   }

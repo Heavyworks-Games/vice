@@ -269,6 +269,12 @@ declare namespace ViceModule {
       /** Open Vice's git diff/review tab for a repository folder (or any folder inside one).
        *  Rejects with "Not a git repository: <folder>" otherwise. */
       openDiff(folder: string): Promise<void>;
+      /**
+       * Move a terminal session into its own workspace with a tab of this module on its right,
+       * bound to it: the tab's URL gets `?cwd=<session folder>&session=<id>`. Focuses the existing
+       * pair if there is one. Needs a "ui".
+       */
+      openBeside(sessionId: string): Promise<void>;
     };
 
     // ---------------------------------------------------------------- agent CLIs
@@ -286,7 +292,7 @@ declare namespace ViceModule {
     on(event: 'theme', cb: (theme: Theme) => void): () => void;
     on(event: 'ui-open' | 'ui-close', cb: (info: { guestId: number }) => void): () => void;
     /** The user opened your module from Vice's New menu; `cwd` is the folder selected there ('' = none). */
-    on(event: 'launch', cb: (info: { cwd: string }) => void): () => void;
+    on(event: 'launch', cb: (info: { cwd: string; sessionId: string }) => void): () => void;
     /** Fired before Vice removes the module (uninstall): undo anything written outside dataDir.
      *  Vice waits up to 5 s for the returned promise. */
     on(event: 'uninstall', cb: () => void | Promise<void>): () => void;

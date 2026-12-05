@@ -105,7 +105,7 @@ export type MainToHost =
       item?: { op: 'toggle' | 'edit' | 'add'; id?: string; text?: string };
     }
   /** The user opened the module from a launcher (New menu) for a folder ('' = none). */
-  | { t: 'launch'; cwd: string }
+  | { t: 'launch'; cwd: string; sessionId: string }
   | { t: 'shutdown' };
 
 /** host -> main */
@@ -144,6 +144,7 @@ export type HostRequestMethod =
   | 'sessions.sendPrompt'
   | 'workspace.openPreview'
   | 'workspace.openDiff'
+  | 'workspace.openBeside'
   | 'agents.claudeConfigDirs'
   | 'activity.show'
   | 'activity.update'

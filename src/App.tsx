@@ -322,6 +322,14 @@ interface ModuleTabState {
   /** From ModuleViewInfo once the pane resolved it. */
   title?: string;
   iconUrl?: string;
+  /** Opened with a companion terminal: passed to the tab as ?cwd=…&session=… */
+  context?: { cwd?: string; sessionId?: string };
+}
+
+/** "Crew · my-project" */
+function companionWorkspaceName(mod: InstalledModule, cwd: string): string {
+  const base = cwd ? cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : '';
+  return base ? `${moduleTitle(mod)} · ${base}` : moduleTitle(mod);
 }
 
 function isModuleTabId(id: string): boolean {
@@ -341,7 +349,17 @@ function readSessionModuleTabs(): { tabs: ModuleTabState[]; library: boolean; se
           isModuleTabId((t as ModuleTabState).id) &&
           typeof (t as ModuleTabState).moduleId === 'string'
       )
-      .map((t) => ({ id: t.id, moduleId: t.moduleId, title: typeof t.title === 'string' ? t.title : undefined }));
+      .map((t) => {
+        const ctx = (t as ModuleTabState).context;
+        const context =
+          ctx && typeof ctx === 'object'
+            ? {
+                ...(typeof ctx.cwd === 'string' ? { cwd: ctx.cwd } : {}),
+                ...(typeof ctx.sessionId === 'string' ? { sessionId: ctx.sessionId } : {}),
+              }
+            : undefined;
+        return { id: t.id, moduleId: t.moduleId, title: typeof t.title === 'string' ? t.title : undefined, ...(context ? { context } : {}) };
+      });
     return { tabs, library: parsed.library === true, seq: Number(parsed.seq) || tabs.length };
   } catch {
     return { tabs: [], library: false, seq: 0 };
@@ -2211,6 +2229,8 @@ export default function App() {
   );
 
   // vice.workspace.openPreview / openDiff from a module backend (main validated the path)
+  // declared below (it needs the workspace helpers); the request listener reaches it through this
+  const openModuleBesideSessionRef = useRef<(moduleId: string, sessionId: string, cwd: string) => void>(() => {});
   useEffect(() => {
     if (!modulesApi?.onWorkspaceRequest) return;
     return modulesApi.onWorkspaceRequest((req) => {
@@ -2220,9 +2240,57 @@ export default function App() {
         handleOpenGitDiffTab(req.folder);
       } else if (req?.kind === 'session' && req.id) {
         if (sessionsRef.current.some((s) => s.id === req.id)) showSessionInDock(req.id);
+      } else if (req?.kind === 'companion' && req.moduleId && req.sessionId) {
+        openModuleBesideSessionRef.current(req.moduleId, req.sessionId, req.cwd || '');
       }
     });
   }, [modulesApi, handleOpenFileInTab, handleOpenGitDiffTab, showSessionInDock]);
+
+  /** A module tab bound to a session (companion), split to the right of the focused group. */
+  const addCompanionTab = useCallback(
+    (mod: InstalledModule, cwd: string, sessionId: string) => {
+      moduleSeqRef.current += 1;
+      const tab: ModuleTabState = {
+        id: `module:${mod.id}:${moduleSeqRef.current}`,
+        moduleId: mod.id,
+        title: moduleTitle(mod),
+        iconUrl: mod.iconUrl,
+        context: { cwd, sessionId },
+      };
+      const next = [...moduleTabsRef.current, tab];
+      moduleTabsRef.current = next;
+      setModuleTabs(next);
+      showSessionInDock(tab.id, { inNewPane: true });
+      showSessionInDock(sessionId); // typing goes to the terminal
+    },
+    [showSessionInDock]
+  );
+
+  /** vice.workspace.openBeside: the session moves into its own workspace, the module on its right. */
+  const openModuleBesideSession = useCallback(
+    (moduleId: string, sessionId: string, cwd: string) => {
+      const mod = installedModulesRef.current.find((m) => m.id === moduleId);
+      if (!mod || !sessionsRef.current.some((s) => s.id === sessionId)) return;
+      const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId && t.context?.sessionId === sessionId);
+      if (existing) {
+        showSessionInDock(existing.id);
+        showSessionInDock(sessionId);
+        return;
+      }
+      // from wherever the chat is (another workspace, hidden) into a new workspace of its own
+      const owner = inactiveWorkspaceOfTab(workspacesRef.current, sessionId);
+      if (owner) switchWorkspace(owner.id);
+      const fromId = workspacesRef.current.activeId;
+      newWorkspace(sessionId);
+      renameWorkspace(workspacesRef.current.activeId, companionWorkspaceName(mod, cwd));
+      addCompanionTab(mod, cwd, sessionId);
+      // the workspace it left is closed when nothing is left in it
+      const left = workspacesRef.current.list.find((w) => w.id === fromId);
+      if (left && collectAllTabIds(left.tree).length === 0) closeWorkspace(fromId);
+    },
+    [addCompanionTab, closeWorkspace, newWorkspace, renameWorkspace, showSessionInDock, switchWorkspace]
+  );
+  openModuleBesideSessionRef.current = openModuleBesideSession;
 
   // Uninstalled modules close their tabs (only once main has answered at least once)
   useEffect(() => {
@@ -2379,6 +2447,42 @@ export default function App() {
       }
     },
     [activeProfile.id, createAndShowSession, pushToast, handleRelocateFolder]
+  );
+
+  /**
+   * New menu -> a module with a `ui.companion`: a new workspace with the companion terminal on the
+   * left (in the folder) and a tab of the module bound to that terminal on the right.
+   */
+  const launchModuleWithCompanion = useCallback(
+    async (moduleId: string, cwdIn: string) => {
+      const mod = installedModulesRef.current.find((m) => m.id === moduleId);
+      const comp = mod?.manifest.ui?.companion;
+      if (!mod || !comp) return;
+      let cwd = cwdIn;
+      if (!cwd) {
+        const focused = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
+        cwd = focused?.cwd || '';
+      }
+      newWorkspace();
+      renameWorkspace(workspacesRef.current.activeId, companionWorkspaceName(mod, cwd));
+      let created: { id: string };
+      try {
+        created = await createAndShowSession({
+          tool: comp.tool,
+          cwd,
+          strictCwd: true,
+          profileId: comp.tool === 'claude' ? activeProfile.id : undefined,
+          extraArgs: comp.args,
+        });
+      } catch (err) {
+        const msg = String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+        pushToast('Could not start session', msg, 7000);
+        return;
+      }
+      addCompanionTab(mod, cwd, created.id);
+      modulesApi?.launch?.(moduleId, { cwd, sessionId: created.id }).catch(() => {});
+    },
+    [activeProfile.id, addCompanionTab, createAndShowSession, modulesApi, newWorkspace, pushToast, renameWorkspace]
   );
 
   // Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell": main queues the request; we pull it
@@ -3472,6 +3576,7 @@ export default function App() {
       <ModulePane
         tabId={tab.id}
         moduleId={tab.moduleId}
+        context={tab.context}
         module={moduleMap.get(tab.moduleId)}
         modulesLoaded={modulesLoaded}
         leafId={leafId}
@@ -4788,7 +4893,15 @@ export default function App() {
               onTerminateSession={handleTerminateSession}
               onTerminateIdleSessions={handleTerminateIdleSessions}
               modules={launchableModules}
-              onOpenModule={modulesApi ? (id, opts) => openModuleTab(id, opts) : undefined}
+              onOpenModule={
+                modulesApi
+                  ? (id, opts) => {
+                      const mod = installedModules.find((m) => m.id === id);
+                      if (opts?.cwd !== undefined && mod?.manifest.ui?.companion) void launchModuleWithCompanion(id, opts.cwd);
+                      else openModuleTab(id, opts);
+                    }
+                  : undefined
+              }
               onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
               onRelocateFolder={(from, to) => {
                 void handleRelocateFolder(from, to);

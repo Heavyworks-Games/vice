@@ -565,6 +565,10 @@ export interface ViceModuleManifest {
     title?: string;
     /** Allow several tabs of this module at once (default false: focus the existing one). */
     multiInstance?: boolean;
+    /** Opened from the sidebar's New menu, Vice makes a workspace with this terminal on the left
+     *  (in the selected folder, started with `args`) and a new tab of the module on the right. The
+     *  tab's URL carries `?cwd=…&session=…` (the terminal's session id). */
+    companion?: { tool: 'claude' | 'codex' | 'agy' | 'shell'; args?: string[] };
   };
   permissions?: ViceModulePermission[];
   /** Other module ids this module can work with (optional / soft dependencies), e.g. ["agent-tools"].
@@ -806,7 +810,10 @@ export type ModuleWorkspaceRequest =
   | { kind: 'preview'; path: string; line?: number }
   | { kind: 'diff'; folder: string }
   /** vice.sessions.focus(): bring that terminal session's tab to front. */
-  | { kind: 'session'; id: string };
+  | { kind: 'session'; id: string }
+  /** vice.workspace.openBeside(): the session moves into its own workspace with a tab of the
+   *  module on its right, bound to it (?cwd=…&session=…). */
+  | { kind: 'companion'; moduleId: string; sessionId: string; cwd: string };
 
 /** vice.activity.*: card / item states (sdk/vice-module.d.ts ActivityStatus). */
 export type ActivityStatus = 'running' | 'waiting' | 'done' | 'error' | 'stopped' | 'idle';
@@ -934,7 +941,7 @@ export interface ModulesAPI {
   activityAction?: (cardKey: string, payload: ActivityActionPayload) => Promise<void>;
   /** Optional (additive): the user opened the module from a launcher (New menu) for a folder;
    *  its backend gets vice.on('launch', { cwd }). */
-  launch?: (id: string, ctx: { cwd?: string }) => Promise<void>;
+  launch?: (id: string, ctx: { cwd?: string; sessionId?: string }) => Promise<void>;
 }
 
 export interface TermDeskAPI {

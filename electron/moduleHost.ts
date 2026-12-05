@@ -869,9 +869,10 @@ const powerSaveBlocker = inert('powerSaveBlocker', {
 // ---------------------------------------------------------------------------
 
 const viceEvents = new EventEmitter();
-let pendingLaunch: { cwd: string } | null = null;
-function emitLaunch(ev: { cwd: string }): void {
-  for (const cb of viceEvents.listeners('launch') as Array<(e: { cwd: string }) => unknown>) {
+type LaunchEvent = { cwd: string; sessionId: string };
+let pendingLaunch: LaunchEvent | null = null;
+function emitLaunch(ev: LaunchEvent): void {
+  for (const cb of viceEvents.listeners('launch') as Array<(e: LaunchEvent) => unknown>) {
     try {
       const r = cb({ ...ev });
       if (r && typeof (r as Promise<unknown>).catch === 'function') {
@@ -1106,6 +1107,8 @@ function buildViceApi(): any {
         }).then(() => undefined),
       openDiff: (folder: string) =>
         request<void>('workspace.openDiff', { folder: String(folder ?? '') }).then(() => undefined),
+      openBeside: (sessionId: string) =>
+        request<void>('workspace.openBeside', { sessionId: String(sessionId ?? '') }).then(() => undefined),
     },
     activity: {
       /** Card features this Vice draws (modules feature-detect, e.g. the header pin). */
@@ -1536,7 +1539,7 @@ parentPort.on('message', (e: { data: MainToHost }) => {
       break;
     }
     case 'launch': {
-      const ev = { cwd: typeof msg.cwd === 'string' ? msg.cwd : '' };
+      const ev = { cwd: typeof msg.cwd === 'string' ? msg.cwd : '', sessionId: typeof msg.sessionId === 'string' ? msg.sessionId : '' };
       if (viceEvents.listenerCount('launch')) emitLaunch(ev);
       else pendingLaunch = ev;
       break;
