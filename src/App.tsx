@@ -2170,7 +2170,8 @@ export default function App() {
   const openModuleTab = useCallback(
     (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string; cwd?: string }) => {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
-      const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId);
+      // a companion tab (bound to one chat) is not "the" tab of the module: reuse the free one
+      const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId && !t.context?.sessionId);
       // Opened from a launcher for a folder: tell the module (vice.on('launch', { cwd }))
       if (opts?.cwd !== undefined) modulesApi?.launch?.(moduleId, { cwd: opts.cwd }).catch(() => {});
       if (existing && !mod?.manifest.ui?.multiInstance) {
@@ -2314,7 +2315,10 @@ export default function App() {
     [showSessionInDock]
   );
 
-  /** vice.workspace.openBeside: the session moves into its own workspace, the module on its right. */
+  /**
+   * vice.workspace.openBeside: the module opens to the right of the chat, splitting the chat's own
+   * pane group where it is (its workspace stays; nothing moves to a new workspace).
+   */
   const openModuleBesideSession = useCallback(
     (moduleId: string, sessionId: string, cwd: string) => {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
@@ -2325,18 +2329,13 @@ export default function App() {
         showSessionInDock(sessionId);
         return;
       }
-      // from wherever the chat is (another workspace, hidden) into a new workspace of its own
+      // go to the chat (its workspace, its group), then split its group to the right
       const owner = inactiveWorkspaceOfTab(workspacesRef.current, sessionId);
       if (owner) switchWorkspace(owner.id);
-      const fromId = workspacesRef.current.activeId;
-      newWorkspace(sessionId);
-      renameWorkspace(workspacesRef.current.activeId, companionWorkspaceName(mod, cwd));
+      showSessionInDock(sessionId);
       addCompanionTab(mod, cwd, sessionId);
-      // the workspace it left is closed when nothing is left in it
-      const left = workspacesRef.current.list.find((w) => w.id === fromId);
-      if (left && collectAllTabIds(left.tree).length === 0) closeWorkspace(fromId);
     },
-    [addCompanionTab, closeWorkspace, newWorkspace, renameWorkspace, showSessionInDock, switchWorkspace]
+    [addCompanionTab, showSessionInDock, switchWorkspace]
   );
   openModuleBesideSessionRef.current = openModuleBesideSession;
 
@@ -4803,7 +4802,17 @@ export default function App() {
           modules={launchableModules}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
-          onOpenModule={openModuleFromSidebar ? (id) => openModuleFromSidebar(id, { cwd: selectedFolder || '' }) : undefined}
+          onOpenModule={
+            openModuleFromSidebar
+              ? (id) => {
+                  // A module that pairs with a chat (Crew): the rail opens (or focuses) its one tab,
+                  // where all its work is; starting a new pair stays in the New menu.
+                  const mod = installedModules.find((m) => m.id === id);
+                  if (mod?.manifest.ui?.companion) openModuleTab(id);
+                  else openModuleFromSidebar(id, { cwd: selectedFolder || '' });
+                }
+              : undefined
+          }
           onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
         />
         {sidebarShown && (

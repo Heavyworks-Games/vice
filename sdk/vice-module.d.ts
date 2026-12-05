@@ -271,7 +271,7 @@ declare namespace ViceModule {
        *  Rejects with "Not a git repository: <folder>" otherwise. */
       openDiff(folder: string): Promise<void>;
       /**
-       * Move a terminal session into its own workspace with a tab of this module on its right,
+       * Open a tab of this module to the right of a terminal session (splitting its pane group where it is),
        * bound to it: the tab's URL gets `?cwd=<session folder>&session=<id>`. Focuses the existing
        * pair if there is one. Needs a "ui".
        */

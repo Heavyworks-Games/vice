@@ -167,7 +167,7 @@ await vice.activity.show({ id: 'job', sessionId, title: 'Steam Pipe', status: 'r
 await vice.workspace.openPreview('C:\\code\\game\\README.md', 12); // preview tab (line highlighted)
 await vice.workspace.openPreview(file, undefined, { sessionId: meta.sessionId }); // beside the agent's chat
 await vice.workspace.openDiff('C:\\code\\game');                     // git diff / review tab
-await vice.workspace.openBeside(sessionId);  // that chat in its own workspace, this module's tab on its right
+await vice.workspace.openBeside(sessionId);  // this module's tab split to the right of that chat, where it is
 
 // Agent CLIs
 vice.agents.viceExecutable;             // Vice's exe (with ELECTRON_RUN_AS_NODE=1 it is a plain Node)
