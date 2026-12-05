@@ -3,6 +3,34 @@ import { ArrowUp, Keyboard, Loader2, Plus, Square } from 'lucide-react';
 import type { TerminalSession } from '../../shared/types';
 import { KEYS, TOOL_LABEL } from './mobileUtils';
 
+// Unsent text per session. Kept outside the component (it unmounts when you go back to the list)
+// and in localStorage, so a draft survives switching chats and reloading the page.
+const DRAFTS_KEY = 'vice.mobile.drafts.v1';
+const drafts: Map<string, string> = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DRAFTS_KEY) || '{}') as Record<string, unknown>;
+    return new Map(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return new Map<string, string>();
+  }
+})();
+let saveTimer: number | null = null;
+function saveDraft(id: string, text: string): void {
+  if (text) drafts.set(id, text);
+  else drafts.delete(id);
+  if (saveTimer) window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    try {
+      // newest 30 only
+      const entries = [...drafts.entries()].slice(-30);
+      localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      /* storage full or off */
+    }
+  }, 300);
+}
+
 interface ComposerProps {
   session: TerminalSession;
   /** Terminal view: the key row is always shown. */
@@ -31,15 +59,14 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
   const working = session.status === 'running' && session.tool !== 'shell';
 
   // Drafts are kept per session; the state remembers which session its text belongs to.
-  const drafts = useRef(new Map<string, string>());
-  const [draftState, setDraftState] = useState({ id: session.id, text: '' });
-  const draft = draftState.id === session.id ? draftState.text : drafts.current.get(session.id) || '';
+  const [draftState, setDraftState] = useState(() => ({ id: session.id, text: drafts.get(session.id) || '' }));
+  const draft = draftState.id === session.id ? draftState.text : drafts.get(session.id) || '';
   const setDraft = (next: string | ((prev: string) => string)) => {
     const id = session.id;
     setDraftState((prev) => {
-      const base = prev.id === id ? prev.text : drafts.current.get(id) || '';
+      const base = prev.id === id ? prev.text : drafts.get(id) || '';
       const text = typeof next === 'function' ? next(base) : next;
-      drafts.current.set(id, text);
+      saveDraft(id, text);
       return { id, text };
     });
   };

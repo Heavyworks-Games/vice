@@ -29,6 +29,25 @@ function stripInjectedTags(raw: string): string {
     .trim();
 }
 
+/**
+ * Claude Code puts background-task events into the chat as a user message:
+ * <task-notification>…<status>completed</status><summary>Background command "x" completed</summary>…
+ * followed by a hint for the model. They are shown as short notices, never as raw XML.
+ */
+function taskNotices(raw: string): string[] | null {
+  if (!/<task-notification>/i.test(raw)) return null;
+  const out: string[] = [];
+  const re = /<task-notification>([\s\S]*?)<\/task-notification>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    const body = m[1];
+    const summary = /<summary>([\s\S]*?)<\/summary>/i.exec(body)?.[1]?.trim();
+    const status = /<status>([\s\S]*?)<\/status>/i.exec(body)?.[1]?.trim();
+    out.push(summary || (status ? `Background task ${status}` : 'Background task update'));
+  }
+  return out;
+}
+
 function extractFileRefsFromText(text: string, baseCwd: string, forRemote: boolean): FeedFileRef[] {
   const seen = new Set<string>();
   const refs: FeedFileRef[] = [];
@@ -126,7 +145,7 @@ function summarizeToolUse(name: string, input: Record<string, unknown>): FeedToo
 
 interface RawFeedMessage {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'assistant' | 'notice';
   text: string;
   timestamp?: number;
   tools?: FeedToolCall[];
@@ -160,6 +179,32 @@ function feedLine(rawLine: string, s: FeedFileState): void {
   const msg = obj.message as Record<string, unknown> | undefined;
   const content = msg?.content;
 
+  // A message typed while Claude was working is delivered into the running turn and stored as an
+  // attachment, not as a user message: show it like one (task notifications become notices).
+  if (obj.type === 'attachment') {
+    const att = obj.attachment as Record<string, unknown> | undefined;
+    if (!att || att.type !== 'queued_command') return;
+    const prompt = att.prompt;
+    let raw = '';
+    if (typeof prompt === 'string') raw = prompt;
+    else if (Array.isArray(prompt)) {
+      raw = prompt
+        .map((b) => (b && typeof b === 'object' && (b as Record<string, unknown>).type === 'text' ? String((b as Record<string, unknown>).text || '') : ''))
+        .join('\n');
+    }
+    const notices = taskNotices(raw);
+    if (notices) {
+      notices.forEach((n, k) => s.messages.push({ id: `${String(obj.uuid || `q-${i}`)}-n${k}`, role: 'notice', text: n, timestamp: ts }));
+      return;
+    }
+    const text = stripInjectedTags(raw);
+    if (!text) return;
+    const last = s.messages[s.messages.length - 1];
+    if (last && last.role === 'user' && last.text === text) return;
+    s.messages.push({ id: String(obj.uuid || `q-${i}`), role: 'user', text, timestamp: ts });
+    return;
+  }
+
   if (obj.type === 'user') {
     let text = '';
     if (typeof content === 'string') {
@@ -177,6 +222,11 @@ function feedLine(rawLine: string, s: FeedFileState): void {
         }
       }
       text = stripInjectedTags(parts.join('\n'));
+    }
+    const notices = taskNotices(text);
+    if (notices) {
+      notices.forEach((n, k) => s.messages.push({ id: `${String(obj.uuid || `u-${i}`)}-n${k}`, role: 'notice', text: n, timestamp: ts }));
+      return;
     }
     if (!text) return;
     s.messages.push({ id: String(obj.uuid || `u-${i}`), role: 'user', text, timestamp: ts });

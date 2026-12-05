@@ -49,6 +49,9 @@ interface ClaudeFileCandidate {
   mtime: number;
 }
 
+/** Claude Code's working spinner: "Warping… (3m 27s · ↓ 4.8k tokens)" / "Thinking… (12s · esc to interrupt)". */
+const CLAUDE_WORKING_RE = /…\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*·/;
+
 const MAX_BUFFER_CHARS = 260_000;
 // Absolute fallback; a bare 'powershell.exe' could be resolved from the (untrusted) project cwd
 const WINDOWS_POWERSHELL = systemExe('WindowsPowerShell\\v1.0\\powershell.exe');
@@ -769,7 +772,21 @@ export class PtyManager extends EventEmitter {
         }
       }
 
-      // Only transition back to 'running' if a user-submitted turn is actively armed
+      // Claude working on a turn the user did not start (a background task finished and woke it
+      // up, a scheduled wake-up): its spinner line "✻ Warping… (3m 27s · ↓ 4.8k tokens)" arms it.
+      if (
+        live.meta.tool === 'claude' &&
+        live.meta.status !== 'running' &&
+        live.meta.status !== 'starting' &&
+        !live.turnArmed &&
+        CLAUDE_WORKING_RE.test(stripped)
+      ) {
+        live.turnArmed = true;
+        live.runningSince = Date.now();
+        live.notifiedForTurn = false;
+      }
+
+      // Only transition back to 'running' if a turn is actively armed
       // (prevents TUI status bar redraws / cursor repaints / resizes from spamming notifications!)
       if (live.meta.status !== 'running' && stripped.trim().length > 0) {
         if (live.meta.status === 'starting' || live.turnArmed) {

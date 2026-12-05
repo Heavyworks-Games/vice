@@ -341,6 +341,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
         out.push(<UserBubble key={msg.id} text={msg.text} />);
         return;
       }
+      if (msg.role === 'notice') {
+        const bad = /(failed|error|killed|timed out)/i.test(msg.text) && !/exit code 0/.test(msg.text);
+        out.push(
+          <div key={msg.id} className={`mx-notice${bad ? ' bad' : ''}`}>
+            <span className="mx-notice-dot" aria-hidden />
+            {msg.text}
+          </div>
+        );
+        return;
+      }
       // Terminal-read replies (Codex…) are split into prose and steps; output with no
       // agent bullets (plain shell output) stays a monospace block.
       const termParts = msg.role === 'terminal' ? parseTerminalReply(msg.text) : null;

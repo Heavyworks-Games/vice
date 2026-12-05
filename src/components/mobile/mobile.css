@@ -494,6 +494,28 @@
   color: var(--text-muted);
   margin: 8px 0 14px;
 }
+/* automated events (a background task finished): one quiet centered line */
+.mx-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 6px 12px 12px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  text-align: center;
+}
+.mx-notice-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--success, #3fb950);
+}
+.mx-notice.bad .mx-notice-dot {
+  background: var(--danger, #f85149);
+}
 .mx-user {
   display: flex;
   flex-direction: column;

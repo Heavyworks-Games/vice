@@ -474,7 +474,8 @@ export type FeedPart = { kind: 'text'; text: string } | { kind: 'tool'; tool: Fe
 
 export interface FeedMessage {
   id: string;
-  role: 'user' | 'assistant' | 'terminal';
+  /** notice: an automated event shown as a small line (e.g. a background task finished). */
+  role: 'user' | 'assistant' | 'terminal' | 'notice';
   text: string;
   timestamp?: number;
   tools?: FeedToolCall[];
