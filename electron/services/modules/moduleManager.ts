@@ -1452,6 +1452,21 @@ export class ModuleManager {
     h('modules:activityAction', (cardKey: unknown, payload: unknown) => {
       this.activity.action(cardKey, payload);
     });
+    h('modules:launch', (id: unknown, ctx: unknown) => this.launch(String(id), ctx));
+  }
+
+  /** The user opened a module from a launcher (the sidebar's New menu) for a folder: start its
+   *  backend and tell it (vice.on('launch', { cwd })). Only a local, absolute folder is passed. */
+  async launch(id: string, ctxRaw: unknown): Promise<void> {
+    const entry = this.store.get(id);
+    if (!entry || !entry.enabled) return;
+    const manifest = this.tryManifest(entry).manifest;
+    if (!manifest?.backend) return;
+    const raw = ctxRaw && typeof ctxRaw === 'object' ? (ctxRaw as Record<string, unknown>) : {};
+    const c = typeof raw.cwd === 'string' ? raw.cwd : '';
+    const cwd = c && path.isAbsolute(c) && !c.startsWith('\\\\') && !c.startsWith('//') ? c : '';
+    await this.startBackend(id);
+    this.runtimes.get(id)?.notify({ t: 'launch', cwd });
   }
 
   getRegistry(force: boolean): Promise<ModuleRegistryResult> {

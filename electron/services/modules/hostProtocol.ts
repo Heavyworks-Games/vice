@@ -104,6 +104,8 @@ export type MainToHost =
       answer?: string;
       item?: { op: 'toggle' | 'edit' | 'add'; id?: string; text?: string };
     }
+  /** The user opened the module from a launcher (New menu) for a folder ('' = none). */
+  | { t: 'launch'; cwd: string }
   | { t: 'shutdown' };
 
 /** host -> main */

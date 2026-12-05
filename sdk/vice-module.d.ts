@@ -285,6 +285,8 @@ declare namespace ViceModule {
 
     on(event: 'theme', cb: (theme: Theme) => void): () => void;
     on(event: 'ui-open' | 'ui-close', cb: (info: { guestId: number }) => void): () => void;
+    /** The user opened your module from Vice's New menu; `cwd` is the folder selected there ('' = none). */
+    on(event: 'launch', cb: (info: { cwd: string }) => void): () => void;
     /** Fired before Vice removes the module (uninstall): undo anything written outside dataDir.
      *  Vice waits up to 5 s for the returned promise. */
     on(event: 'uninstall', cb: () => void | Promise<void>): () => void;

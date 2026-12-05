@@ -2102,9 +2102,11 @@ export default function App() {
    * (focused group, `inNewPane` split, or an explicit group).
    */
   const openModuleTab = useCallback(
-    (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string }) => {
+    (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string; cwd?: string }) => {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
       const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId);
+      // Opened from a launcher for a folder: tell the module (vice.on('launch', { cwd }))
+      if (opts?.cwd !== undefined) modulesApi?.launch?.(moduleId, { cwd: opts.cwd }).catch(() => {});
       if (existing && !mod?.manifest.ui?.multiInstance) {
         showSessionInDock(existing.id, opts);
         return;
@@ -2121,7 +2123,7 @@ export default function App() {
       setModuleTabs(next);
       showSessionInDock(tab.id, opts);
     },
-    [showSessionInDock]
+    [showSessionInDock, modulesApi]
   );
 
   const handleCloseModuleTab = useCallback(

@@ -99,7 +99,8 @@ interface SidebarProps {
   onTerminateIdleSessions: () => void;
   /** Enabled modules that have a tab UI (New -> Modules). */
   modules?: InstalledModule[];
-  onOpenModule?: (moduleId: string, opts?: { inNewPane?: boolean }) => void;
+  /** `cwd`: the folder the New menu launches in (the module gets vice.on('launch', { cwd })). */
+  onOpenModule?: (moduleId: string, opts?: { inNewPane?: boolean; cwd?: string }) => void;
   onOpenModuleLibrary?: () => void;
   /** Selected folder no longer exists: switch to `to` (moving the pin when the old one was pinned). */
   onRelocateFolder?: (fromPath: string, to: WorkspaceFolder) => void;
@@ -1236,7 +1237,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           title={m.manifest.description || m.manifest.name}
                           onClick={() => {
                             setNewMenuOpen(false);
-                            onOpenModule?.(m.id);
+                            onOpenModule?.(m.id, { cwd: launchCwd });
                           }}
                         >
                           <span className="sb-new-item-left">
@@ -1250,7 +1251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           title={`Open ${m.manifest.name} in split pane`}
                           onClick={() => {
                             setNewMenuOpen(false);
-                            onOpenModule?.(m.id, { inNewPane: true });
+                            onOpenModule?.(m.id, { inNewPane: true, cwd: launchCwd });
                           }}
                         >
                           <Columns2 size={11} />

@@ -869,6 +869,19 @@ const powerSaveBlocker = inert('powerSaveBlocker', {
 // ---------------------------------------------------------------------------
 
 const viceEvents = new EventEmitter();
+let pendingLaunch: { cwd: string } | null = null;
+function emitLaunch(ev: { cwd: string }): void {
+  for (const cb of viceEvents.listeners('launch') as Array<(e: { cwd: string }) => unknown>) {
+    try {
+      const r = cb({ ...ev });
+      if (r && typeof (r as Promise<unknown>).catch === 'function') {
+        (r as Promise<unknown>).catch((err) => console.error("[vice] vice.on('launch') handler failed:", err));
+      }
+    } catch (err) {
+      console.error("[vice] vice.on('launch') listener threw:", err);
+    }
+  }
+}
 viceEvents.setMaxListeners(100);
 
 /** JSON round-trip (structured-clone safe; undefined stays undefined). Throws on cycles/BigInt. */
@@ -1139,10 +1152,16 @@ function buildViceApi(): any {
       },
     },
     on: (
-      event: 'theme' | 'ui-open' | 'ui-close' | 'uninstall' | 'modules-change' | 'activity-action',
+      event: 'theme' | 'ui-open' | 'ui-close' | 'uninstall' | 'modules-change' | 'activity-action' | 'launch',
       cb: (...args: any[]) => void
     ) => {
       viceEvents.on(event, cb);
+      // A launch that arrived before the module listened (its backend was just started for it)
+      if (event === 'launch' && pendingLaunch) {
+        const ev = pendingLaunch;
+        pendingLaunch = null;
+        setImmediate(() => emitLaunch(ev));
+      }
       return () => viceEvents.off(event, cb);
     },
     off: (event: string, cb: (...args: any[]) => void) => viceEvents.off(event, cb),
@@ -1514,6 +1533,12 @@ parentPort.on('message', (e: { data: MainToHost }) => {
           console.error("[vice] vice.on('activity-action') listener threw:", err);
         }
       }
+      break;
+    }
+    case 'launch': {
+      const ev = { cwd: typeof msg.cwd === 'string' ? msg.cwd : '' };
+      if (viceEvents.listenerCount('launch')) emitLaunch(ev);
+      else pendingLaunch = ev;
       break;
     }
     case 'uninstall':

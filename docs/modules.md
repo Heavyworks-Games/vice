@@ -158,6 +158,7 @@ await vice.terminal.open({ tool: 'claude', cwd: 'C:\\code\\game' }); // 'claude'
 vice.theme.get();                       // { id, name, isLight, dark, colors: { bg, panel, text, accent, ... } }
 vice.on('theme', (theme) => {});
 vice.on('ui-open' | 'ui-close', ({ guestId }) => {});
+vice.on('launch', ({ cwd }) => {});      // opened from Vice's New menu for a folder ('' = none)
 vice.on('uninstall', async () => {});   // clean up outside dataDir (max 5 s)
 vice.on('modules-change', () => {});    // a module was installed / removed / enabled / disabled
 

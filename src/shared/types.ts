@@ -932,6 +932,9 @@ export interface ModulesAPI {
   onActivity?: (cb: (ev: ActivityEvent) => void) => () => void;
   /** Optional (additive): the user clicked a card button / answered its question / closed it. */
   activityAction?: (cardKey: string, payload: ActivityActionPayload) => Promise<void>;
+  /** Optional (additive): the user opened the module from a launcher (New menu) for a folder;
+   *  its backend gets vice.on('launch', { cwd }). */
+  launch?: (id: string, ctx: { cwd?: string }) => Promise<void>;
 }
 
 export interface TermDeskAPI {

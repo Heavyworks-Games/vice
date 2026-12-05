@@ -201,6 +201,7 @@ const api: TermDeskAPI = {
       return () => ipcRenderer.removeListener('modules:activity', handler);
     },
     activityAction: (cardKey, payload) => ipcRenderer.invoke('modules:activityAction', cardKey, payload),
+    launch: (id, ctx) => ipcRenderer.invoke('modules:launch', id, ctx),
   },
 };
 
