@@ -1032,15 +1032,20 @@ export default function App() {
     }
   }, [isRemoteBrowser]);
 
-  const handleCheckUpdates = useCallback(async () => {
+  const lastUpdateCheckRef = useRef(0);
+  /** `silent`: a background check (no spinner; a failed one keeps the last good answer). */
+  const handleCheckUpdates = useCallback(async (silent = false) => {
     if (isRemoteBrowser) return;
-    setUpdateChecking(true);
-    setUpdateApplyMessage(null);
+    lastUpdateCheckRef.current = Date.now();
+    if (!silent) {
+      setUpdateChecking(true);
+      setUpdateApplyMessage(null);
+    }
     try {
       const res = await window.termdesk.checkForUpdates();
-      setUpdateInfo(res);
+      if (!silent || res.ok) setUpdateInfo(res);
     } finally {
-      setUpdateChecking(false);
+      if (!silent) setUpdateChecking(false);
     }
   }, [isRemoteBrowser]);
 
@@ -1062,13 +1067,22 @@ export default function App() {
     }
   }, [isRemoteBrowser, updateApplying, updateInfo?.latestSha]);
 
-  // Silent background update check 4s after startup + close update popover on outside click
+  // Silent background update checks: 4s after startup, every 30 min, and when the window comes
+  // back after 10+ min (one small GitHub API call each; the Update button appears by itself)
   useEffect(() => {
     if (isRemoteBrowser) return;
-    const t = window.setTimeout(() => {
-      handleCheckUpdates().catch(() => {});
-    }, 4000);
-    return () => window.clearTimeout(t);
+    const check = () => handleCheckUpdates(true).catch(() => {});
+    const t = window.setTimeout(check, 4000);
+    const every = window.setInterval(check, 30 * 60 * 1000);
+    const onFocus = () => {
+      if (Date.now() - lastUpdateCheckRef.current > 10 * 60 * 1000) check();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(every);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [isRemoteBrowser, handleCheckUpdates]);
 
   useEffect(() => {
@@ -4480,46 +4494,117 @@ export default function App() {
         </div>
 
         <div className="titlebar-right">
-          {/* Quiet Remote Access Control */}
-          {!isRemoteBrowser && (
-            <button
-              className={
-                remoteStatus?.running || remoteStatus?.starting
-                  ? `remote-access-btn ${remoteLive ? 'live' : 'starting'}`
-                  : 'icon-btn'
-              }
-              onClick={() => {
-                refreshSettings().catch(() => {});
-                refreshRemoteStatus().catch(() => {});
-                setRemoteModalOpen(true);
-              }}
-              title={
-                remoteReconnecting
-                  ? 'Remote Access: connection dropped, reconnecting automatically'
-                  : remoteStatus?.running
-                    ? `Remote Access Live (${remoteStatus.devices.length} connected)`
-                    : 'Remote Access (Phone)'
-              }
-            >
-              {remoteStatus?.running || remoteStatus?.starting ? (
+          {/* Modules: pinned ones sit in the title bar as one-click buttons; the Modules menu always
+              lists every module (pinned or not) with a pin toggle, so nothing is ever out of reach. */}
+          {!isRemoteBrowser &&
+            (() => {
+              const launchable = installedModules.filter((m) => m.enabled && m.titlebar);
+              const pinned = launchable.filter((m) => !m.titlebar!.hidden);
+              const anyCrashed = launchable.some((m) => m.state === 'crashed' && m.titlebar!.hidden);
+              const setPinned = (m: (typeof launchable)[number], pin: boolean) =>
+                window.termdesk.modules?.setTitlebarHidden(m.id, !pin).catch(() => {});
+              const modIcon = (m: (typeof launchable)[number], cls: string) =>
+                m.titlebar!.iconUrl ? (
+                  <img src={m.titlebar!.iconUrl} alt="" className={cls} draggable={false} />
+                ) : (
+                  <Blocks size={14} />
+                );
+              return (
                 <>
-                  <span className={`remote-btn-dot ${remoteLive ? 'live' : 'starting'}`} />
-                  <Smartphone size={13} />
-                  <span>
-                    {remoteReconnecting
-                      ? 'Reconnecting'
-                      : remoteStatus.running
-                        ? remoteStatus.devices.length > 0
-                          ? `${remoteStatus.devices.length} live`
-                          : 'Live'
-                        : 'Starting'}
-                  </span>
+                  {pinned.map((m) => (
+                    <button
+                      key={`tb-mod-${m.id}`}
+                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
+                      title={`${m.titlebar!.title}\nRight-click to unpin (it stays in the Modules menu)`}
+                      aria-label={m.titlebar!.title}
+                      onClick={() => openModuleTab(m.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setPinned(m, false);
+                        pushToast(`${m.titlebar!.title} unpinned`, 'It is still in the Modules menu next to it; pin it there to bring the button back.', 4000);
+                      }}
+                    >
+                      {modIcon(m, 'titlebar-module-icon')}
+                      {(m.state === 'running' || m.state === 'crashed') && (
+                        <span className={`titlebar-module-dot ${m.state}`} />
+                      )}
+                    </button>
+                  ))}
+                  <div className="modules-menu-wrap" ref={modulesMenuRef}>
+                    <button
+                      className={`icon-btn ${
+                        modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
+                      }`}
+                      title="Modules"
+                      aria-label="Modules"
+                      aria-haspopup={launchable.length > 0 ? 'menu' : undefined}
+                      aria-expanded={launchable.length > 0 ? modulesMenuOpen : undefined}
+                      onClick={() => {
+                        if (launchable.length === 0) openModuleLibrary();
+                        else setModulesMenuOpen((v) => !v);
+                      }}
+                    >
+                      <Blocks size={14} />
+                      {anyCrashed && <span className="titlebar-module-dot crashed" />}
+                    </button>
+                    {modulesMenuOpen && (
+                      <div className="dropdown-menu modules-popover" role="menu">
+                        <div className="dropdown-header">Modules</div>
+                        {launchable.map((m) => {
+                          const isPinned = !m.titlebar!.hidden;
+                          return (
+                            <div key={`tb-mod-${m.id}`} className="modules-pop-row">
+                              <button
+                                role="menuitem"
+                                className="dropdown-item modules-pop-item"
+                                onClick={() => {
+                                  setModulesMenuOpen(false);
+                                  openModuleTab(m.id);
+                                }}
+                              >
+                                <span className="ctx-item-left">
+                                  {modIcon(m, 'modules-pop-icon')}
+                                  <span>{m.titlebar!.title}</span>
+                                </span>
+                                {(m.state === 'running' || m.state === 'crashed') && (
+                                  <span className={`modules-pop-state ${m.state}`}>
+                                    {m.state === 'crashed' ? 'crashed' : 'running'}
+                                  </span>
+                                )}
+                              </button>
+                              <button
+                                className={`modules-pin ${isPinned ? 'on' : ''}`}
+                                title={isPinned ? 'Unpin from the title bar' : 'Pin to the title bar'}
+                                aria-label={isPinned ? `Unpin ${m.titlebar!.title}` : `Pin ${m.titlebar!.title}`}
+                                aria-pressed={isPinned}
+                                onClick={() => setPinned(m, !isPinned)}
+                              >
+                                <Pin size={13} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                        <div className="dropdown-sep" />
+                        <button
+                          role="menuitem"
+                          className="dropdown-item"
+                          onClick={() => {
+                            setModulesMenuOpen(false);
+                            openModuleLibrary();
+                          }}
+                        >
+                          <span className="ctx-item-left">
+                            <Blocks size={13} /> All modules…
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
-              ) : (
-                <Smartphone size={14} />
-              )}
-            </button>
-          )}
+              );
+            })()}
+
+          {!isRemoteBrowser && <span className="titlebar-divider" aria-hidden />}
 
           {/* Quiet Update Control (only expands when an update is available) */}
           {!isRemoteBrowser && (
@@ -4637,115 +4722,46 @@ export default function App() {
             </div>
           )}
 
-          {/* Modules: pinned ones sit in the title bar as one-click buttons; the Modules menu always
-              lists every module (pinned or not) with a pin toggle, so nothing is ever out of reach. */}
-          {!isRemoteBrowser &&
-            (() => {
-              const launchable = installedModules.filter((m) => m.enabled && m.titlebar);
-              const pinned = launchable.filter((m) => !m.titlebar!.hidden);
-              const anyCrashed = launchable.some((m) => m.state === 'crashed' && m.titlebar!.hidden);
-              const setPinned = (m: (typeof launchable)[number], pin: boolean) =>
-                window.termdesk.modules?.setTitlebarHidden(m.id, !pin).catch(() => {});
-              const modIcon = (m: (typeof launchable)[number], cls: string) =>
-                m.titlebar!.iconUrl ? (
-                  <img src={m.titlebar!.iconUrl} alt="" className={cls} draggable={false} />
-                ) : (
-                  <Blocks size={14} />
-                );
-              return (
+          {/* Quiet Remote Access Control */}
+          {!isRemoteBrowser && (
+            <button
+              className={
+                remoteStatus?.running || remoteStatus?.starting
+                  ? `remote-access-btn ${remoteLive ? 'live' : 'starting'}`
+                  : 'icon-btn'
+              }
+              onClick={() => {
+                refreshSettings().catch(() => {});
+                refreshRemoteStatus().catch(() => {});
+                setRemoteModalOpen(true);
+              }}
+              title={
+                remoteReconnecting
+                  ? 'Remote Access: connection dropped, reconnecting automatically'
+                  : remoteStatus?.running
+                    ? `Remote Access Live (${remoteStatus.devices.length} connected)`
+                    : 'Remote Access (Phone)'
+              }
+            >
+              {remoteStatus?.running || remoteStatus?.starting ? (
                 <>
-                  {pinned.map((m) => (
-                    <button
-                      key={`tb-mod-${m.id}`}
-                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
-                      title={`${m.titlebar!.title}\nRight-click to unpin (it stays in the Modules menu)`}
-                      aria-label={m.titlebar!.title}
-                      onClick={() => openModuleTab(m.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setPinned(m, false);
-                        pushToast(`${m.titlebar!.title} unpinned`, 'It is still in the Modules menu next to it; pin it there to bring the button back.', 4000);
-                      }}
-                    >
-                      {modIcon(m, 'titlebar-module-icon')}
-                      {(m.state === 'running' || m.state === 'crashed') && (
-                        <span className={`titlebar-module-dot ${m.state}`} />
-                      )}
-                    </button>
-                  ))}
-                  <div className="modules-menu-wrap" ref={modulesMenuRef}>
-                    <button
-                      className={`icon-btn ${
-                        modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
-                      }`}
-                      title="Modules"
-                      aria-label="Modules"
-                      aria-haspopup={launchable.length > 0 ? 'menu' : undefined}
-                      aria-expanded={launchable.length > 0 ? modulesMenuOpen : undefined}
-                      onClick={() => {
-                        if (launchable.length === 0) openModuleLibrary();
-                        else setModulesMenuOpen((v) => !v);
-                      }}
-                    >
-                      <Blocks size={14} />
-                      {anyCrashed && <span className="titlebar-module-dot crashed" />}
-                    </button>
-                    {modulesMenuOpen && (
-                      <div className="dropdown-menu modules-popover" role="menu">
-                        <div className="dropdown-header">Modules</div>
-                        {launchable.map((m) => {
-                          const isPinned = !m.titlebar!.hidden;
-                          return (
-                            <div key={`tb-mod-${m.id}`} className="modules-pop-row">
-                              <button
-                                role="menuitem"
-                                className="dropdown-item modules-pop-item"
-                                onClick={() => {
-                                  setModulesMenuOpen(false);
-                                  openModuleTab(m.id);
-                                }}
-                              >
-                                <span className="ctx-item-left">
-                                  {modIcon(m, 'modules-pop-icon')}
-                                  <span>{m.titlebar!.title}</span>
-                                </span>
-                                {(m.state === 'running' || m.state === 'crashed') && (
-                                  <span className={`modules-pop-state ${m.state}`}>
-                                    {m.state === 'crashed' ? 'crashed' : 'running'}
-                                  </span>
-                                )}
-                              </button>
-                              <button
-                                className={`modules-pin ${isPinned ? 'on' : ''}`}
-                                title={isPinned ? 'Unpin from the title bar' : 'Pin to the title bar'}
-                                aria-label={isPinned ? `Unpin ${m.titlebar!.title}` : `Pin ${m.titlebar!.title}`}
-                                aria-pressed={isPinned}
-                                onClick={() => setPinned(m, !isPinned)}
-                              >
-                                <Pin size={13} />
-                              </button>
-                            </div>
-                          );
-                        })}
-                        <div className="dropdown-sep" />
-                        <button
-                          role="menuitem"
-                          className="dropdown-item"
-                          onClick={() => {
-                            setModulesMenuOpen(false);
-                            openModuleLibrary();
-                          }}
-                        >
-                          <span className="ctx-item-left">
-                            <Blocks size={13} /> All modules…
-                          </span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <span className={`remote-btn-dot ${remoteLive ? 'live' : 'starting'}`} />
+                  <Smartphone size={13} />
+                  <span>
+                    {remoteReconnecting
+                      ? 'Reconnecting'
+                      : remoteStatus.running
+                        ? remoteStatus.devices.length > 0
+                          ? `${remoteStatus.devices.length} live`
+                          : 'Live'
+                        : 'Starting'}
+                  </span>
                 </>
-              );
-            })()}
+              ) : (
+                <Smartphone size={14} />
+              )}
+            </button>
+          )}
 
           {/* Live Theme Switcher */}
           <div className="theme-menu-wrap" ref={themeMenuRef}>

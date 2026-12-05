@@ -283,7 +283,8 @@ const ModuleLibraryInner: React.FC<ModuleLibraryProps> = ({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const gitUrlRef = useRef<HTMLInputElement | null>(null);
 
-  const [view, setView] = useState<LibraryView>('installed');
+  // Opens on Browse (find something new); a link to one module (focusModuleId) opens Installed.
+  const [view, setView] = useState<LibraryView>(() => (focusModuleId ? 'installed' : 'browse'));
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<Selection>(null);
 
