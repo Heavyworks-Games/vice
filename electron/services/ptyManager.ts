@@ -800,6 +800,17 @@ export class PtyManager extends EventEmitter {
   private setSessionStatus(live: LiveSession, next: SessionStatus): void {
     if (live.meta.status === next) return;
     live.meta.status = next;
+    // A Claude turn ended: note which chat it is on, so a restore resumes that chat and not a
+    // blank one (new chats have no resume id; /clear and /resume switch chats). Once per turn.
+    if (live.meta.tool === 'claude' && (next === 'idle' || next === 'waiting')) {
+      try {
+        this.resolveClaudeSessionFile(live.meta.id);
+        const id = live.claudeSessionFile ? path.basename(live.claudeSessionFile, '.jsonl') : '';
+        if (id && CLAUDE_SESSION_ID_RE.test(id)) live.meta.chatId = id;
+      } catch {
+        // attribution is best effort
+      }
+    }
     this.emit('status', { ...live.meta });
   }
 

@@ -1394,7 +1394,8 @@ export default function App() {
           cwd: s.cwd,
           title: s.title,
           profileId: s.profileId,
-          resumeId: s.resumeId,
+          // the chat it is on now (fresh / switched chats), else the one it was opened with
+          resumeId: (s.tool === 'claude' && s.chatId) || s.resumeId,
           extraArgs: s.extraArgs,
         })),
         // One entry per pane (tab group), in leaf order: its active tab ...

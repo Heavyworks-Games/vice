@@ -107,6 +107,9 @@ export interface TerminalSession {
   profileName?: string;
   profileColor?: string;
   resumeId?: string;
+  /** Claude: the chat (transcript id) this terminal is on now, once Vice attributed it — also
+   *  for chats started fresh or switched with /clear or /resume. Restore resumes this one. */
+  chatId?: string;
   status: SessionStatus;
   exitCode?: number;
   createdAt: number;
