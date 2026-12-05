@@ -90,6 +90,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
     <div className="ws-bar" role="tablist" aria-label="Workspaces">
       {workspaces.map((ws, index) => {
         const active = ws.id === activeId;
+        const isDefault = index === 0; // never closed, never moved
         return (
           <div
             key={ws.id}
@@ -100,7 +101,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             title={`${ws.name} · ${ws.tabCount} tab${ws.tabCount === 1 ? '' : 's'}${
               active ? '' : ' (Ctrl+PageUp / PageDown)'
             }`}
-            draggable={editing !== ws.id}
+            draggable={editing !== ws.id && !isDefault}
             onClick={() => onSwitch(ws.id)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -115,7 +116,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             onAuxClick={(e) => {
               if (e.button !== 1) return;
               e.preventDefault();
-              onClose(ws.id);
+              if (!isDefault) onClose(ws.id);
             }}
             onMouseDown={(e) => {
               if (e.button === 1) e.preventDefault(); // no autoscroll on middle click
@@ -156,7 +157,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
                 return;
               }
               const wsId = e.dataTransfer.getData(WS_MIME);
-              if (wsId && wsId !== ws.id) onReorder(wsId, index);
+              if (wsId && wsId !== ws.id) onReorder(wsId, Math.max(1, index));
             }}
           >
             {ws.attention && !active && <span className="ws-attention" aria-label="An agent is waiting" />}
@@ -182,7 +183,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             )}
             <span className="ws-end">
               <span className="ws-count">{ws.tabCount}</span>
-              {editing !== ws.id && (
+              {editing !== ws.id && !isDefault && (
                 <button
                   type="button"
                   className="ws-close"
@@ -231,18 +232,21 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             </span>
             <span className="ctx-kbd">F2</span>
           </button>
-          <button
-            className="ctx-item"
-            onClick={() => {
-              setMenu(null);
-              onClose(menuWs.id);
-            }}
-          >
-            <span className="ctx-item-left">
-              <X size={13} /> Close workspace
-            </span>
-          </button>
-          {heir && menuWs.tabCount > 0 && (
+          {menuIdx > 0 && (
+            <button
+              className="ctx-item"
+              onClick={() => {
+                setMenu(null);
+                onClose(menuWs.id);
+              }}
+            >
+              <span className="ctx-item-left">
+                <X size={13} /> Close workspace
+              </span>
+            </button>
+          )}
+          {menuIdx === 0 && <div className="ws-menu-note">The Default workspace is always here; it cannot be closed.</div>}
+          {menuIdx > 0 && heir && menuWs.tabCount > 0 && (
             <div className="ws-menu-note">
               Its {menuWs.tabCount} tab{menuWs.tabCount === 1 ? '' : 's'} move to {heir.name}. Nothing is stopped.
             </div>

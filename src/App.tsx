@@ -108,7 +108,9 @@ import {
   removeTabFromWorkspace,
   sanitizeWorkspaces,
   tabsOfOtherWorkspaces,
+  withDefaultWorkspace,
   workspaceShortcuts,
+  DEFAULT_WORKSPACE_NAME,
   type DockWorkspace,
   type WorkspacesState,
 } from './shared/workspaces';
@@ -1278,7 +1280,7 @@ export default function App() {
         .map((name, i) => ({
           i,
           ws: createWorkspace(
-            typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : `Workspace ${i + 1}`,
+            typeof name === 'string' && name.trim() ? name.trim().slice(0, 40) : i === 0 ? DEFAULT_WORKSPACE_NAME : `Workspace ${i}`,
             rowTree(groups.filter((g) => g.ws === i))
           ),
         }))
@@ -1287,7 +1289,7 @@ export default function App() {
       let tree: DockNode;
       if (wsList.length > 1) {
         const active = (wsList.find(({ i }) => i === saved.activeWorkspace) || wsList[0]).ws;
-        wsState = { list: wsList.map(({ ws }) => ws), activeId: active.id };
+        wsState = withDefaultWorkspace({ list: wsList.map(({ ws }) => ws), activeId: active.id });
         tree = active.tree;
       } else {
         tree = rowTree(groups);
@@ -1736,7 +1738,7 @@ export default function App() {
       if (st.list.length < 2) return;
       const list = snapshotWorkspaces();
       const idx = list.findIndex((w) => w.id === id);
-      if (idx < 0) return;
+      if (idx <= 0) return; // the Default workspace (first) never closes
       const victim = list[idx];
       const heirIdx = idx > 0 ? idx - 1 : 1;
       const heir = adoptTabs(list[heirIdx], collectAllTabIds(victim.tree));
@@ -1762,10 +1764,10 @@ export default function App() {
     (id: string, toIndex: number) => {
       const st = workspacesRef.current;
       const from = st.list.findIndex((w) => w.id === id);
-      if (from < 0) return;
+      if (from <= 0) return; // Default stays first
       const list = [...st.list];
       const [w] = list.splice(from, 1);
-      list.splice(Math.max(0, Math.min(list.length, toIndex)), 0, w);
+      list.splice(Math.max(1, Math.min(list.length, toIndex)), 0, w);
       commitWorkspaces({ ...st, list });
     },
     [commitWorkspaces]
@@ -4892,8 +4894,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Workspaces: each holds its own split layout (shown once there are two) */}
-          {workspaces.list.length > 1 && (
+          {/* Workspaces: each holds its own split layout; always shown, Default is always there */}
+          {(
             <WorkspaceBar
               workspaces={workspaceChips}
               activeId={workspaces.activeId}

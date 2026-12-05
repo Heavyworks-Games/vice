@@ -56,9 +56,22 @@ export function createWorkspace(name: string, tree: DockNode = createEmptyDock()
   };
 }
 
+/**
+ * The first workspace is the Default one: always there, always first, never closed (the
+ * workspace row is always shown, so there is always somewhere for tabs to live).
+ */
+export const DEFAULT_WORKSPACE_NAME = 'Default';
+
 export function initialWorkspaces(): WorkspacesState {
-  const first = createWorkspace('Workspace 1');
+  const first = createWorkspace(DEFAULT_WORKSPACE_NAME);
   return { list: [first], activeId: first.id };
+}
+
+/** Older saves called the first workspace "Workspace 1": it becomes "Default" (a name the user gave stays). */
+export function withDefaultWorkspace(state: WorkspacesState): WorkspacesState {
+  const first = state.list[0];
+  if (!first || !/^workspace \d+$/i.test(first.name.trim())) return state;
+  return { ...state, list: [{ ...first, name: DEFAULT_WORKSPACE_NAME }, ...state.list.slice(1)] };
 }
 
 /** Tab ids held by every workspace except `exceptId` (the active one, whose tree is live). */
@@ -135,5 +148,5 @@ export function sanitizeWorkspaces(raw: unknown): WorkspacesState | null {
   }
   if (list.length === 0) return null;
   const activeId = typeof r.activeId === 'string' && list.some((w) => w.id === r.activeId) ? r.activeId : list[0].id;
-  return { list, activeId };
+  return withDefaultWorkspace({ list, activeId });
 }
