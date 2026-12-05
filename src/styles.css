@@ -2571,6 +2571,28 @@ button {
   justify-content: center;
   padding: 20px;
 }
+/* Fit: the whole picture inside the pane (wide screenshots on a phone too) */
+.preview-img-fit {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+/* zoomed: its own size, scaled/panned by transform around the center */
+.preview-img-free {
+  display: block;
+  flex-shrink: 0;
+  max-width: none;
+  transform-origin: center center;
+  will-change: transform;
+}
+.preview-image-stage {
+  touch-action: none; /* pinch and drag go to the viewer, not the page */
+}
+.preview-image-stage.pannable {
+  overflow: hidden;
+  cursor: grab;
+}
 .preview-image-stage.bg-checker {
   background-image: linear-gradient(45deg, rgba(128, 128, 128, 0.12) 25%, transparent 25%),
     linear-gradient(-45deg, rgba(128, 128, 128, 0.12) 25%, transparent 25%),

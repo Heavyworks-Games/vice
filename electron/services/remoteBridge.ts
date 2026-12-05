@@ -20,7 +20,7 @@ import {
 } from './gitService';
 import { getDailyUsageSummary, getSessionContextUsage } from './usageStats';
 import { listProjectDir, searchProjectFiles } from './fileExplorer';
-import { isSecretPath, pathPolicy } from './pathPolicy';
+import { isSecretPath, pathPolicy, resolveClaudeScratchImage } from './pathPolicy';
 import { systemExe } from './fsUtil';
 import {
   disableServe,
@@ -2298,7 +2298,9 @@ export class RemoteBridge extends EventEmitter {
     // Authenticated media streaming for mobile Preview Tabs (images, video, audio, PDF).
     // Only paths inside the shared roots (session cwds, pinned folders, screenshot dir).
     if (pathname === '/api/media') {
-      const target = pathPolicy.resolveAllowed(urlObj.searchParams.get('path') || '');
+      const wanted = urlObj.searchParams.get('path') || '';
+      // shared folders, or a picture Claude made in its scratch folder (shown in the chat)
+      const target = pathPolicy.resolveAllowed(wanted) || resolveClaudeScratchImage(wanted);
       let stat: fs.Stats | undefined;
       try {
         stat = target ? fs.statSync(target) : undefined;

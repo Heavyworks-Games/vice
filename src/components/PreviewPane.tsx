@@ -409,6 +409,9 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  // touch: two fingers pinch-zoom, one finger pans a zoomed image
+  const touchRef = useRef<{ dist: number; zoom: number; x: number; y: number; panX: number; panY: number } | null>(null);
 
   // Code / text / markdown state
   const [wordWrap, setWordWrap] = useState(true);
@@ -454,9 +457,48 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
     ? `${info.mediaUrl}&r=${tab.reloadNonce}-${localReloadNonce}`
     : '';
 
+  /** Scale the image is shown at in Fit mode (zooming from Fit starts there, not at 100%). */
+  const fitScale = () => {
+    const el = imgRef.current;
+    if (!el || !el.naturalWidth) return 1;
+    const r = el.getBoundingClientRect();
+    return Math.max(r.width, r.height) / Math.max(el.naturalWidth, el.naturalHeight);
+  };
+  const clampZoom = (z: number) => Math.max(0.05, Math.min(8, Number(z.toFixed(3))));
+
   const adjustImageZoom = (factor: number) => {
+    const from = fitMode ? fitScale() : null;
     setFitMode(false);
-    setZoom((prev) => Math.max(0.1, Math.min(8, Number((prev * factor).toFixed(3)))));
+    setZoom((prev) => clampZoom((from ?? prev) * factor));
+  };
+
+  const touchDist = (t: React.TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const handleImageTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      touchRef.current = { dist: touchDist(e.touches), zoom: fitMode ? fitScale() : zoom, x: 0, y: 0, panX: pan.x, panY: pan.y };
+    } else if (e.touches.length === 1 && !fitMode) {
+      const t = e.touches[0];
+      touchRef.current = { dist: 0, zoom, x: t.clientX, y: t.clientY, panX: pan.x, panY: pan.y };
+    }
+  };
+  const handleImageTouchMove = (e: React.TouchEvent) => {
+    const st = touchRef.current;
+    if (!st) return;
+    if (e.touches.length === 2 && st.dist > 0) {
+      setFitMode(false);
+      setZoom(clampZoom((st.zoom * touchDist(e.touches)) / st.dist));
+    } else if (e.touches.length === 1 && st.dist === 0) {
+      const t = e.touches[0];
+      setPan({ x: st.panX + (t.clientX - st.x), y: st.panY + (t.clientY - st.y) });
+    }
+  };
+  const handleImageTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length === 0) touchRef.current = null;
+    else if (e.touches.length === 1) {
+      // lifted one finger of a pinch: keep panning with the other
+      const t = e.touches[0];
+      touchRef.current = { dist: 0, zoom, x: t.clientX, y: t.clientY, panX: pan.x, panY: pan.y };
+    }
   };
 
   const resetImageView = (toFit: boolean) => {
@@ -703,10 +745,15 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
               className={`preview-image-stage bg-${imgBg} ${!fitMode ? 'pannable' : ''}`}
               onWheel={handleImageWheel}
               onMouseDown={handleImageMouseDown}
+              onTouchStart={handleImageTouchStart}
+              onTouchMove={handleImageTouchMove}
+              onTouchEnd={handleImageTouchEnd}
+              onTouchCancel={handleImageTouchEnd}
               onDoubleClick={() => resetImageView(!fitMode)}
               title="Scroll to zoom · Double-click to toggle Fit / 100% · Drag to pan when zoomed"
             >
               <img
+                ref={imgRef}
                 src={mediaSrc}
                 alt={info.name}
                 draggable={false}

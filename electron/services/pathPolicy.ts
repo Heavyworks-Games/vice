@@ -70,6 +70,26 @@ export function isSecretPath(p: string): boolean {
   return segments.some((seg) => SECRET_DIR_SEGMENTS.has(seg));
 }
 
+/**
+ * A picture Claude Code made or sent from its own scratch folder (%TEMP%\claude): the phone chat
+ * may show it. Images only (png/jpg/gif/webp), never other files of that folder.
+ */
+export function resolveClaudeScratchImage(raw: string | undefined | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('\0') || isUncOrDevicePath(trimmed) || !path.isAbsolute(trimmed)) return null;
+  if (!/\.(png|jpe?g|gif|webp)$/i.test(trimmed)) return null;
+  try {
+    const real = fs.realpathSync.native(path.resolve(trimmed));
+    if (isUncOrDevicePath(real) || isSecretPath(real)) return null;
+    if (!/\.(png|jpe?g|gif|webp)$/i.test(real)) return null;
+    const root = path.join(os.tmpdir(), 'claude');
+    return isStrictChildOf(real, root) && fs.statSync(real).isFile() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getScreenshotDir(): string {
   return path.join(os.tmpdir(), 'vice-screenshots');
 }
