@@ -114,6 +114,10 @@ export function describeToolCall(t: FeedToolCall): { icon: LucideIcon; verb: str
 
 /** Sends text to a session as one prompt (bracketed paste when multi-line) followed by Enter. */
 export function sendPrompt(sessionId: string, text: string): void {
+  if (window.termdesk.submitPrompt) {
+    window.termdesk.submitPrompt(sessionId, text);
+    return;
+  }
   const isMulti = text.includes('\n');
   const body = isMulti ? `\x1b[200~${text}\x1b[201~` : text;
   window.termdesk.writeSession(sessionId, body);

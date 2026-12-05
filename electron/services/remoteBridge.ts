@@ -2037,6 +2037,27 @@ export class RemoteBridge extends EventEmitter {
           }
           return;
         }
+        if (msg.type === 'pty:prompt') {
+          // A prompt from the phone: paste it (bracketed when multi-line), then Enter a moment
+          // later from here, so the agent CLI never sees "text\r" as one chunk (it would take it
+          // for a paste and add a newline instead of sending). Same timing as modules' prompts.
+          if (curCfg.readOnly) return;
+          if (typeof msg.sessionId === 'string' && typeof msg.text === 'string') {
+            const sid = msg.sessionId;
+            const text = msg.text.replace(/\r\n?/g, '\n').slice(0, 100_000);
+            if (!text.trim()) return;
+            const multi = text.includes('\n');
+            this.ptyManager.write(sid, multi ? `\x1b[200~${text}\x1b[201~` : text);
+            setTimeout(() => {
+              try {
+                this.ptyManager.write(sid, '\r');
+              } catch {
+                /* session gone */
+              }
+            }, multi ? 120 : 60);
+          }
+          return;
+        }
         if (msg.type === 'pty:resize') {
           if (curCfg.readOnly || msg.force !== true) return;
           if (

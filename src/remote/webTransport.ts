@@ -335,6 +335,12 @@ export function installRemoteBrowserTransport(): void {
 
     createSession: (req) => callRpc('createSession', req),
     listSessions: () => callRpc('listSessions'),
+    submitPrompt: (sessionId, text) => {
+      if (clientState.readOnly) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'pty:prompt', sessionId, text }));
+      }
+    },
     writeSession: (sessionId, data) => {
       if (clientState.readOnly) return;
       if (ws && ws.readyState === WebSocket.OPEN) {

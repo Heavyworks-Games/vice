@@ -989,6 +989,12 @@ export interface TermDeskAPI {
   createSession: (req: CreateSessionRequest) => Promise<TerminalSession>;
   listSessions: () => Promise<TerminalSession[]>;
   writeSession: (sessionId: string, data: string) => void;
+  /**
+   * Phone only: type a prompt and press Enter, with the Enter timed on the PC. Sent from the
+   * phone as two writes, text and Enter often reach the PC together over the network, and the
+   * agent CLI takes "text\r" in one chunk for a paste (a newline, not a submit).
+   */
+  submitPrompt?: (sessionId: string, text: string) => void;
   resizeSession: (sessionId: string, cols: number, rows: number) => void;
   renameSession: (sessionId: string, title: string) => Promise<TerminalSession | null>;
   killSession: (sessionId: string) => Promise<void>;
