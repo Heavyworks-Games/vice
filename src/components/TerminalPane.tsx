@@ -647,6 +647,8 @@ function alignReplayBuffer(buffer: string): string {
 type XtermCoreAccess = {
   _core?: {
     coreService?: { isCursorHidden?: boolean };
+    /** xterm 5's DOM scroll area: re-applies the buffer's scroll position to the element. */
+    viewport?: { syncScrollArea?: (immediate?: boolean) => void };
     _renderService?: {
       dimensions?: {
         css?: { cell?: { width: number; height: number } };
@@ -727,6 +729,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [ctxUsage, setCtxUsage] = useState<SessionContextUsage | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  /** Scroll position the last time the pane was visible (restored when it shows again). */
+  const visibleScrollRef = useRef<{ atBottom: boolean; y: number }>({ atBottom: true, y: 0 });
   // Activity cards share this corner; let them move above the "Jump to Bottom" button.
   useEffect(() => {
     window.dispatchEvent(new Event('vice:jump-bottom-visibility'));
@@ -1115,20 +1119,21 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       caretRaf = requestAnimationFrame(() => updateSmoothCaret(typing));
     };
 
+    // While hidden (a background tab), the pane's scroll element can be reset to the top by the
+    // browser (re-layout of the hidden slot) and xterm follows it. Only a visible pane's position
+    // counts: it is remembered here and put back when the pane shows again.
     const updateScrollState = () => {
+      if (hiddenRef.current) return;
       const buf = term.buffer.active;
       const distanceFromBottom = buf.baseY - buf.viewportY;
+      visibleScrollRef.current = { atBottom: distanceFromBottom <= 4, y: buf.viewportY };
       setScrolledUp(distanceFromBottom > 4);
       scheduleCaret(false);
     };
 
     const cursorDisposable = term.onCursorMove(() => scheduleCaret(true));
     const scrollDisposable = term.onScroll(updateScrollState);
-    const writeParsedDisposable = term.onWriteParsed(() => {
-      const buf = term.buffer.active;
-      setScrolledUp(buf.baseY - buf.viewportY > 4);
-      scheduleCaret(false);
-    });
+    const writeParsedDisposable = term.onWriteParsed(updateScrollState);
     const resizeDisposable = term.onResize(() => scheduleCaret(false));
 
     let active = true;
@@ -1302,12 +1307,36 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   // Becoming visible again (tab switch / unzoom / un-hide): refit + resize the pty if needed
   useEffect(() => {
     if (hidden) return;
+    // Put the scroll position back where it was when the pane was last visible (at the bottom, it
+    // follows the output that came meanwhile), and make the scroll element match the buffer again.
+    const restoreScroll = () => {
+      const term = termRef.current;
+      if (!term) return;
+      const pos = visibleScrollRef.current;
+      const buf = term.buffer.active;
+      if (pos.atBottom) term.scrollToBottom();
+      else term.scrollToLine(Math.min(pos.y, buf.baseY));
+      try {
+        (term as unknown as XtermCoreAccess)._core?.viewport?.syncScrollArea?.(true);
+      } catch {
+        /* internal API moved: the scrollToLine above still placed the buffer */
+      }
+      const now = term.buffer.active;
+      setScrolledUp(now.baseY - now.viewportY > 4);
+    };
+    let raf2 = 0;
     const raf = requestAnimationFrame(() => {
       // Never sent a size (mounted hidden & replayed) -> nudge so full-screen TUIs repaint
       syncFitRef.current?.(lastSentSizeRef.current === null);
+      restoreScroll();
       updateSmoothCaret(false);
+      // once more after the revealed slot's layout settles
+      raf2 = requestAnimationFrame(restoreScroll);
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      cancelAnimationFrame(raf2);
+    };
   }, [hidden, updateSmoothCaret]);
 
   useEffect(() => {
