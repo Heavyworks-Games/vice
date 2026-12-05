@@ -547,6 +547,76 @@ function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
   return results;
 }
 
+/** Minimal view of an xterm buffer (for the multi-line path finder below). */
+interface LinkBufferLike {
+  getLine(y: number): { isWrapped: boolean; translateToString(trimRight?: boolean): string } | undefined;
+}
+
+/** A piece of a logical line: buffer row `y` (0-based), from cell `col`, at `at` in the joined text. */
+interface LogicalSegment {
+  y: number;
+  col: number;
+  at: number;
+  len: number;
+}
+
+/**
+ * How row y+1 continues row y: '' when the terminal wrapped it, ' ' when the program word-wrapped
+ * it (Claude Code breaks a long line at a space and indents the rest: row y is too full for the
+ * next row's first word), null when it is a new line.
+ */
+function rowJoin(buf: LinkBufferLike, y: number, cols: number): '' | ' ' | null {
+  const next = buf.getLine(y + 1);
+  const cur = buf.getLine(y);
+  if (!next || !cur) return null;
+  if (next.isWrapped) return '';
+  const a = cur.translateToString(true);
+  const b = next.translateToString(true);
+  if (!a.trim() || !/^\s+\S/.test(b)) return null;
+  const firstWord = b.trim().split(/\s/)[0];
+  return a.length + 1 + firstWord.length > cols - 4 ? ' ' : null;
+}
+
+/**
+ * The logical line around buffer row `y` (0-based), up to `span` rows either way, joined back
+ * into one string, with where each piece sits so matches can be mapped to cells.
+ */
+function logicalLineAt(buf: LinkBufferLike, y: number, cols: number, span = 4): { text: string; segs: LogicalSegment[] } {
+  let top = y;
+  while (top > 0 && y - top < span && rowJoin(buf, top - 1, cols) !== null) top -= 1;
+  let bottom = y;
+  while (bottom - y < span && rowJoin(buf, bottom, cols) !== null) bottom += 1;
+  let text = '';
+  const segs: LogicalSegment[] = [];
+  for (let r = top; r <= bottom; r++) {
+    const raw = buf.getLine(r)?.translateToString(true) ?? '';
+    let col = 0;
+    let piece = raw;
+    if (r > top) {
+      const join = rowJoin(buf, r - 1, cols);
+      if (join === ' ') {
+        col = raw.length - raw.trimStart().length;
+        piece = raw.trimStart();
+        text = text.replace(/\s+$/, '') + ' ';
+      }
+    }
+    segs.push({ y: r, col, at: text.length, len: piece.length });
+    text += piece;
+  }
+  return { text, segs };
+}
+
+/** Joined-text index -> buffer cell (1-based x, 1-based y), for xterm link ranges. */
+function cellAt(segs: LogicalSegment[], index: number, isEnd: boolean): { x: number; y: number } {
+  let seg = segs[0];
+  for (const s of segs) {
+    if (isEnd ? s.at < index : s.at <= index) seg = s;
+  }
+  // an end that falls on a joining space belongs to the end of the row before it
+  const off = Math.min(index - seg.at, seg.len);
+  return { x: seg.col + off + (isEnd ? 0 : 1), y: seg.y + 1 };
+}
+
 /**
  * The main process keeps only the last MAX_BUFFER_CHARS of pty output, cut at an arbitrary char.
  * Replaying from that point can start inside an ANSI escape sequence (garbling colours / cursor
@@ -950,24 +1020,24 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     // Custom link provider for Windows file/folder paths (with 1-click Open + Reveal/Copy hover pill)
     const pathLinkDisposable = term.registerLinkProvider({
       provideLinks: (bufferLineNumber, callback) => {
-        const line = term.buffer.active.getLine(bufferLineNumber - 1);
-        if (!line) {
+        const buf = term.buffer.active;
+        if (!buf.getLine(bufferLineNumber - 1)) {
           callback(undefined);
           return;
         }
-        const text = line.translateToString(true);
-        const matches = findWindowsPathsInLine(text);
+        // A path the program wrapped over several rows is found on its joined logical line
+        const { text, segs } = logicalLineAt(buf, bufferLineNumber - 1, term.cols);
+        const matches = findWindowsPathsInLine(text)
+          .map((hit) => ({ hit, start: cellAt(segs, hit.startIndex, false), end: cellAt(segs, hit.endIndex, true) }))
+          .filter(({ start, end }) => start.y <= bufferLineNumber && end.y >= bufferLineNumber);
         if (matches.length === 0) {
           callback(undefined);
           return;
         }
         callback(
-          matches.map((hit) => ({
+          matches.map(({ hit, start, end }) => ({
             text: hit.text,
-            range: {
-              start: { x: hit.startIndex + 1, y: bufferLineNumber },
-              end: { x: hit.endIndex, y: bufferLineNumber },
-            },
+            range: { start, end },
             activate: (event, uri) => {
               if (term.hasSelection()) return;
               event.preventDefault();
