@@ -516,6 +516,14 @@
 .mx-notice.bad .mx-notice-dot {
   background: var(--danger, #f85149);
 }
+.mx-user-media {
+  display: flex;
+  justify-content: flex-end;
+  margin: -6px 0 14px;
+}
+.mx-user-media .mx-attach {
+  max-width: 78%;
+}
 .mx-user {
   display: flex;
   flex-direction: column;

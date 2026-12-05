@@ -150,6 +150,23 @@ interface RawFeedMessage {
   timestamp?: number;
   tools?: FeedToolCall[];
   parts?: FeedPart[];
+  /** Images the assistant looked at or sent (Read / SendUserFile), shown under its reply. */
+  media?: string[];
+}
+
+const IMAGE_PATH_RE = /^[A-Za-z]:[\\/].+\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+
+/** Image files an assistant tool call opened or sent to the user. */
+function toolMedia(name: string, input: Record<string, unknown>): string[] {
+  if (!/^(Read|SendUserFile)$/.test(name)) return [];
+  const out: string[] = [];
+  for (const k of ['file_path', 'path', 'file']) {
+    const v = input[k];
+    if (typeof v === 'string' && IMAGE_PATH_RE.test(v.trim())) out.push(v.trim());
+  }
+  const files = input.files;
+  if (Array.isArray(files)) for (const f of files) if (typeof f === 'string' && IMAGE_PATH_RE.test(f.trim())) out.push(f.trim());
+  return out;
 }
 
 interface FeedFileState {
@@ -234,6 +251,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
     const textParts: string[] = [];
     const tools: FeedToolCall[] = [];
     const parts: FeedPart[] = [];
+    const media: string[] = [];
 
     if (typeof content === 'string') {
       if (content.trim()) {
@@ -251,6 +269,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
           const inp =
             b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {};
           const tool = summarizeToolUse(b.name, inp);
+          media.push(...toolMedia(b.name, inp));
           tools.push(tool);
           parts.push({ kind: 'tool', tool });
         }
@@ -271,6 +290,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
         prev.tools = [...(prev.tools || []), ...tools];
       }
       prev.parts = [...(prev.parts || []), ...parts];
+      if (media.length) prev.media = [...(prev.media || []), ...media].slice(-6);
       prev.timestamp = ts ?? prev.timestamp;
     } else {
       s.messages.push({
@@ -278,6 +298,7 @@ function feedLine(rawLine: string, s: FeedFileState): void {
         role: 'assistant',
         text: combinedText,
         timestamp: ts,
+        media: media.length ? media.slice(-6) : undefined,
         tools: tools.length > 0 ? tools : undefined,
         parts,
       });
@@ -310,11 +331,13 @@ const fileRefsMemo = new Map<string, { refs: FeedFileRef[]; at: number }>();
 const FILE_REFS_TTL_MS = 20_000;
 
 function fileRefsFor(msg: RawFeedMessage, baseCwd: string, forRemote: boolean): FeedFileRef[] {
-  const key = `${forRemote ? 'r' : 'l'}|${msg.id}|${msg.text.length}`;
+  const key = `${forRemote ? 'r' : 'l'}|${msg.id}|${msg.text.length}|${msg.media?.length || 0}`;
   const now = Date.now();
   const hit = fileRefsMemo.get(key);
   if (hit && now - hit.at < FILE_REFS_TTL_MS) return hit.refs;
-  const refs = extractFileRefsFromText(msg.text, baseCwd, forRemote);
+  // images the assistant opened/sent go first (quoted, so paths with spaces resolve)
+  const scan = msg.media?.length ? [...msg.media.map((m) => `"${m}"`), msg.text].join('\n') : msg.text;
+  const refs = extractFileRefsFromText(scan, baseCwd, forRemote);
   fileRefsMemo.delete(key);
   fileRefsMemo.set(key, { refs, at: now });
   while (fileRefsMemo.size > 1500) {

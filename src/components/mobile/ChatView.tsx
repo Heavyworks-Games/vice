@@ -338,7 +338,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (msg.timestamp) lastTs = msg.timestamp;
 
       if (msg.role === 'user') {
-        out.push(<UserBubble key={msg.id} text={msg.text} />);
+        // a pasted screenshot shows as the picture, not as an "[Image: path]" line
+        const imgs = (msg.files || []).filter((f) => f.kind === 'image' && f.mediaUrl);
+        const text = imgs.length ? msg.text.replace(/\[Image(?: #\d+)?:\s*[^\]]+\]/g, '').trim() : msg.text;
+        if (text) out.push(<UserBubble key={msg.id} text={text} />);
+        if (imgs.length)
+          out.push(
+            <div key={`${msg.id}-img`} className="mx-user-media">
+              <Attachments files={imgs} cwd={session.cwd} onOpenFile={onOpenFile} />
+            </div>
+          );
         return;
       }
       if (msg.role === 'notice') {
