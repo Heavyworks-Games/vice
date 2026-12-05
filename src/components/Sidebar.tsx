@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Blocks,
+  PanelLeftClose,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -102,11 +103,13 @@ interface SidebarProps {
   /** `cwd`: the folder the New menu launches in (the module gets vice.on('launch', { cwd })). */
   onOpenModule?: (moduleId: string, opts?: { inNewPane?: boolean; cwd?: string }) => void;
   onOpenModuleLibrary?: () => void;
+  /** Collapse the sidebar to its thin rail (the button sits at the header's right). */
+  onCollapse?: () => void;
   /** Selected folder no longer exists: switch to `to` (moving the pin when the old one was pinned). */
   onRelocateFolder?: (fromPath: string, to: WorkspaceFolder) => void;
 }
 
-type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
+type SidebarView = 'history' | 'sessions' | 'trash' | 'folders' | 'modules';
 type ToolFilter = 'all' | 'claude' | 'agy' | 'codex';
 type RecencyBucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'earlier';
 
@@ -354,6 +357,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   modules,
   onOpenModule,
   onOpenModuleLibrary,
+  onCollapse,
   onRelocateFolder,
 }) => {
   const [activeView, setActiveView] = useState<SidebarView>('history');
@@ -1120,6 +1124,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <ChevronsUpDown size={14} className="sb-proj-caret" />
           </div>
+          {onCollapse && (
+            <button className="icon-btn sm sb-collapse-btn" title="Collapse sidebar (Ctrl+\)" onClick={onCollapse}>
+              <PanelLeftClose size={14} />
+            </button>
+          )}
         </div>
 
         <div className="sb-header-row sb-new-row">
@@ -1440,6 +1449,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
           </button>
+          {onOpenModule && (
+            <button
+              role="tab"
+              aria-selected={activeView === 'modules'}
+              className={`sb-seg-btn ${activeView === 'modules' ? 'active' : ''}`}
+              onClick={() => setActiveView('modules')}
+            >
+              <Blocks size={12} />
+              <span className="sb-seg-label">Modules</span>
+              {(modules || []).length > 0 && <span className="sb-seg-count">{(modules || []).length}</span>}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1793,6 +1814,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* VIEW: Modules (open one in the selected project; the split icon opens it beside) */}
+      {activeView === 'modules' && onOpenModule && (
+        <div className="sidebar-panel-body">
+          <div className="sb-modules">
+            {(modules || []).length === 0 && (
+              <div className="sb-modules-empty">No modules with a tab yet.</div>
+            )}
+            {(modules || []).map((m) => (
+              <div key={m.id} className="sb-module-row">
+                <button
+                  className="sb-module-open"
+                  title={m.manifest.description || m.manifest.name}
+                  onClick={() => onOpenModule(m.id, { cwd: launchCwd })}
+                >
+                  <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={30} />
+                  <span className="sb-module-text">
+                    <span className="sb-module-name">{m.manifest.ui?.title || m.manifest.name}</span>
+                    <span className="sb-module-desc">
+                      {m.state === 'crashed' ? 'Crashed · click to restart' : m.manifest.description || ''}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  className="mini-action-btn"
+                  title={`Open ${m.manifest.name} in split pane`}
+                  onClick={() => onOpenModule(m.id, { inNewPane: true, cwd: launchCwd })}
+                >
+                  <Columns2 size={12} />
+                </button>
+              </div>
+            ))}
+            {onOpenModuleLibrary && (
+              <button className="sb-module-browse" onClick={onOpenModuleLibrary}>
+                <Blocks size={13} /> Browse modules…
+              </button>
+            )}
           </div>
         </div>
       )}

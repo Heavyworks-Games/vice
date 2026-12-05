@@ -1585,3 +1585,165 @@
 .sb-back-btn:hover {
   background: var(--bg-hover);
 }
+
+/* ---------------------------------------------------------------- collapse button */
+
+.sb-v2 .sb-proj-row .sb-collapse-btn {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+.sb-v2 .sb-proj-row .sb-collapse-btn:hover {
+  color: var(--text-primary);
+}
+
+/* ---------------------------------------------------------------- Modules view */
+
+.sb-modules {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sb-modules-empty {
+  padding: 18px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+.sb-module-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 8px;
+}
+.sb-module-row:hover {
+  background: var(--bg-hover);
+}
+.sb-module-row > .mini-action-btn {
+  flex-shrink: 0;
+  margin-right: 4px;
+  opacity: 0;
+}
+.sb-module-row:hover > .mini-action-btn,
+.sb-module-row > .mini-action-btn:focus-visible {
+  opacity: 1;
+}
+.sb-module-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sb-module-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sb-module-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-module-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-module-browse {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-default);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.sb-module-browse:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+}
+
+/* ---------------------------------------------------------------- collapsed rail */
+
+.sb-rail {
+  position: relative;
+  z-index: 6; /* hover labels float over the panes */
+  flex-shrink: 0;
+  width: 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0 10px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+}
+.sb-rail-sep {
+  width: 22px;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border-subtle);
+}
+.sb-rail-fill {
+  flex: 1;
+}
+.sb-rail-btn {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.sb-rail-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.sb-rail-btn.crashed {
+  opacity: 0.55;
+}
+.sb-rail-btn[data-tip]:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}

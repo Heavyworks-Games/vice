@@ -28,8 +28,6 @@ import {
   Palette,
   Pencil,
   Pin,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   Power,
   Radio,
@@ -94,6 +92,7 @@ import {
   type DockNode,
 } from './shared/dockTree';
 import { findRelocationCandidate, Sidebar } from './components/Sidebar';
+import { SidebarRail } from './components/SidebarRail';
 import { STATUSBAR_PANE_SLOT_ID, TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
@@ -2511,6 +2510,19 @@ export default function App() {
     [activeProfile.id, addCompanionTab, createAndShowSession, modulesApi, newWorkspace, pushToast, renameWorkspace]
   );
 
+  /** Sidebar / rail: open a module in the selected project (a companion module gets its chat). */
+  const openModuleFromSidebar = useMemo(
+    () =>
+      modulesApi
+        ? (id: string, opts?: { inNewPane?: boolean; cwd?: string }) => {
+            const mod = installedModules.find((m) => m.id === id);
+            if (opts?.cwd !== undefined && mod?.manifest.ui?.companion) void launchModuleWithCompanion(id, opts.cwd);
+            else openModuleTab(id, opts);
+          }
+        : undefined,
+    [modulesApi, installedModules, launchModuleWithCompanion, openModuleTab]
+  );
+
   // Explorer right-click "Vice ▸ Claude / Codex / AGY / Shell": main queues the request; we pull it
   // once bootstrapped (fresh launch) and whenever main notifies (running / tray instance).
   launchNewRef.current = handleLaunchNew;
@@ -4397,14 +4409,6 @@ export default function App() {
             )}
           </div>
 
-          <button
-            className="icon-btn"
-            title="Toggle Sidebar (Ctrl+\)"
-            onClick={() => setSidebarOpen((v) => !v)}
-          >
-            {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
-          </button>
-
           {/* Compact Claude Account Switcher */}
           {settings && (
             <div className="account-switcher" ref={accountMenuRef}>
@@ -4883,9 +4887,18 @@ export default function App() {
 
       {/* Main Content */}
       <div className="workspace-body">
+        {!sidebarOpen && (
+          <SidebarRail
+            modules={launchableModules}
+            onExpand={() => setSidebarOpen(true)}
+            onOpenModule={openModuleFromSidebar ? (id) => openModuleFromSidebar(id, { cwd: selectedFolder || '' }) : undefined}
+            onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+          />
+        )}
         {sidebarOpen && (
           <>
             <Sidebar
+              onCollapse={() => setSidebarOpen(false)}
               width={sidebarWidth}
               folders={folders}
               selectedFolder={selectedFolder}
@@ -4921,15 +4934,7 @@ export default function App() {
               onTerminateSession={handleTerminateSession}
               onTerminateIdleSessions={handleTerminateIdleSessions}
               modules={launchableModules}
-              onOpenModule={
-                modulesApi
-                  ? (id, opts) => {
-                      const mod = installedModules.find((m) => m.id === id);
-                      if (opts?.cwd !== undefined && mod?.manifest.ui?.companion) void launchModuleWithCompanion(id, opts.cwd);
-                      else openModuleTab(id, opts);
-                    }
-                  : undefined
-              }
+              onOpenModule={openModuleFromSidebar}
               onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
               onRelocateFolder={(from, to) => {
                 void handleRelocateFolder(from, to);
