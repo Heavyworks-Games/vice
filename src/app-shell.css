@@ -1568,6 +1568,44 @@
 .ws-chip.active .ws-count {
   color: var(--text-secondary);
 }
+/* The count and the close button share one slot: × shows on hover (and keyboard focus). */
+.ws-end {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+}
+.ws-end > * {
+  grid-area: 1 / 1;
+}
+.ws-close {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 99px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+.ws-chip:hover .ws-close,
+.ws-chip:focus-within .ws-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ws-chip:hover .ws-count,
+.ws-chip:focus-within .ws-count {
+  opacity: 0;
+}
+.ws-close:hover {
+  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+  color: var(--text-primary);
+}
 .ws-attention {
   position: relative;
   width: 7px;

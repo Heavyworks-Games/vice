@@ -28,7 +28,8 @@ interface WorkspaceBarProps {
 /**
  * Workspaces row above the panes: one chip per workspace (each holds its own split layout).
  * Click to switch, double-click to rename, drop a tab on a chip to move it there, drag chips to
- * reorder; the context menu renames / closes (a closed workspace's tabs move to its neighbor).
+ * reorder; × on hover, a middle click or the context menu closes one (its tabs move to its
+ * neighbor, nothing is stopped).
  */
 export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
   workspaces,
@@ -111,6 +112,14 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
               }
             }}
             onDoubleClick={() => startRename(ws.id)}
+            onAuxClick={(e) => {
+              if (e.button !== 1) return;
+              e.preventDefault();
+              onClose(ws.id);
+            }}
+            onMouseDown={(e) => {
+              if (e.button === 1) e.preventDefault(); // no autoscroll on middle click
+            }}
             onContextMenu={(e) => {
               e.preventDefault();
               setMenu({ id: ws.id, x: e.clientX, y: e.clientY });
@@ -171,7 +180,32 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             ) : (
               <span className="ws-name">{ws.name}</span>
             )}
-            <span className="ws-count">{ws.tabCount}</span>
+            <span className="ws-end">
+              <span className="ws-count">{ws.tabCount}</span>
+              {editing !== ws.id && (
+                <button
+                  type="button"
+                  className="ws-close"
+                  tabIndex={-1}
+                  draggable={false}
+                  aria-label={`Close workspace ${ws.name}`}
+                  title={
+                    ws.tabCount > 0
+                      ? `Close workspace — its ${ws.tabCount} tab${ws.tabCount === 1 ? '' : 's'} move to ${
+                          workspaces[index > 0 ? index - 1 : 1]?.name ?? 'the next workspace'
+                        } (middle click works too)`
+                      : 'Close workspace (middle click works too)'
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose(ws.id);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </span>
           </div>
         );
       })}
