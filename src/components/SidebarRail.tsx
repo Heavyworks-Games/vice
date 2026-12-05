@@ -1,23 +1,32 @@
 import React from 'react';
-import { Blocks, PanelLeftOpen } from 'lucide-react';
+import { Blocks, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import type { InstalledModule } from '../shared/types';
 import { ModuleIcon } from './ModulePane';
 
 interface SidebarRailProps {
   modules: InstalledModule[];
-  onExpand: () => void;
+  /** Whether the chat panel next to the rail is open. */
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onOpenModule?: (moduleId: string) => void;
   onOpenModuleLibrary?: () => void;
 }
 
 /**
- * The collapsed sidebar: a thin rail with the expand button and one icon per module
- * (its name shows on hover). Opening a module here uses the sidebar's selected project.
+ * The module rail, always at the far left: the chat panel toggle and one icon per module (its
+ * name shows on hover). Collapsing the sidebar hides only the chat panel; the rail stays.
+ * Opening a module here uses the sidebar's selected project.
  */
-export const SidebarRail: React.FC<SidebarRailProps> = ({ modules, onExpand, onOpenModule, onOpenModuleLibrary }) => (
-  <nav className="sb-rail" aria-label="Sidebar (collapsed)">
-    <button className="sb-rail-btn" data-tip="Expand sidebar (Ctrl+\)" aria-label="Expand sidebar" onClick={onExpand}>
-      <PanelLeftOpen size={16} />
+export const SidebarRail: React.FC<SidebarRailProps> = ({ modules, sidebarOpen, onToggleSidebar, onOpenModule, onOpenModuleLibrary }) => (
+  <nav className="sb-rail" aria-label="Modules">
+    <button
+      className={`sb-rail-btn ${sidebarOpen ? 'on' : ''}`}
+      data-tip={sidebarOpen ? 'Hide chats (Ctrl+\\)' : 'Show chats (Ctrl+\\)'}
+      aria-label={sidebarOpen ? 'Hide the chat panel' : 'Show the chat panel'}
+      aria-expanded={sidebarOpen}
+      onClick={onToggleSidebar}
+    >
+      {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
     </button>
     {onOpenModule && modules.length > 0 && <div className="sb-rail-sep" />}
     {onOpenModule &&

@@ -1588,7 +1588,9 @@ export default function App() {
   useEffect(() => {
     if (!isResizingSidebar) return;
     const onMove = (e: MouseEvent) => {
-      const next = Math.max(236, Math.min(440, e.clientX));
+      // the panel starts after the module rail at the far left
+      const rail = document.querySelector('.sb-rail')?.getBoundingClientRect().right || 0;
+      const next = Math.max(236, Math.min(440, e.clientX - rail));
       setSidebarWidth(next);
     };
     const onUp = () => setIsResizingSidebar(false);
@@ -4795,14 +4797,13 @@ export default function App() {
 
       {/* Main Content */}
       <div className="workspace-body">
-        {!sidebarShown && (
-          <SidebarRail
-            modules={launchableModules}
-            onExpand={() => setSidebarOpen(true)}
-            onOpenModule={openModuleFromSidebar ? (id) => openModuleFromSidebar(id, { cwd: selectedFolder || '' }) : undefined}
-            onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
-          />
-        )}
+        <SidebarRail
+          modules={launchableModules}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
+          onOpenModule={openModuleFromSidebar ? (id) => openModuleFromSidebar(id, { cwd: selectedFolder || '' }) : undefined}
+          onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+        />
         {sidebarShown && (
           <>
             <div className={`sb-motion ${sidebarMotion ? `sb-${sidebarMotion}` : ''}`}>

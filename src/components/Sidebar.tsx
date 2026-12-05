@@ -109,7 +109,7 @@ interface SidebarProps {
   onRelocateFolder?: (fromPath: string, to: WorkspaceFolder) => void;
 }
 
-type SidebarView = 'history' | 'sessions' | 'trash' | 'folders' | 'modules';
+type SidebarView = 'history' | 'sessions' | 'trash' | 'folders';
 type ToolFilter = 'all' | 'claude' | 'agy' | 'codex';
 type RecencyBucket = 'pinned' | 'today' | 'yesterday' | 'week' | 'earlier';
 
@@ -1449,18 +1449,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
             )}
           </button>
-          {onOpenModule && (
-            <button
-              role="tab"
-              aria-selected={activeView === 'modules'}
-              className={`sb-seg-btn ${activeView === 'modules' ? 'active' : ''}`}
-              onClick={() => setActiveView('modules')}
-            >
-              <Blocks size={12} />
-              <span className="sb-seg-label">Modules</span>
-              {(modules || []).length > 0 && <span className="sb-seg-count">{(modules || []).length}</span>}
-            </button>
-          )}
         </div>
       </div>
 
@@ -1814,46 +1802,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               );
             })}
-          </div>
-        </div>
-      )}
-
-      {/* VIEW: Modules (open one in the selected project; the split icon opens it beside) */}
-      {activeView === 'modules' && onOpenModule && (
-        <div className="sidebar-panel-body">
-          <div className="sb-modules">
-            {(modules || []).length === 0 && (
-              <div className="sb-modules-empty">No modules with a tab yet.</div>
-            )}
-            {(modules || []).map((m) => (
-              <div key={m.id} className="sb-module-row">
-                <button
-                  className="sb-module-open"
-                  title={m.manifest.description || m.manifest.name}
-                  onClick={() => onOpenModule(m.id, { cwd: launchCwd })}
-                >
-                  <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={30} />
-                  <span className="sb-module-text">
-                    <span className="sb-module-name">{m.manifest.ui?.title || m.manifest.name}</span>
-                    <span className="sb-module-desc">
-                      {m.state === 'crashed' ? 'Crashed · click to restart' : m.manifest.description || ''}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  className="mini-action-btn"
-                  title={`Open ${m.manifest.name} in split pane`}
-                  onClick={() => onOpenModule(m.id, { inNewPane: true, cwd: launchCwd })}
-                >
-                  <Columns2 size={12} />
-                </button>
-              </div>
-            ))}
-            {onOpenModuleLibrary && (
-              <button className="sb-module-browse" onClick={onOpenModuleLibrary}>
-                <Blocks size={13} /> Browse modules…
-              </button>
-            )}
           </div>
         </div>
       )}
