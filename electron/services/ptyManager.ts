@@ -41,6 +41,61 @@ interface LiveSession {
   claudeSuccessorCheckAt: number;
   /** Timestamps of submitted turns (anchors to attribute newly created Claude transcripts). */
   submitTimes: number[];
+  /** Last read of the transcript's tail (re-read only when the file changed). */
+  claudeTurnCache?: { file: string; mtime: number; size: number; state: ClaudeTurnState };
+}
+
+/**
+ * Where Claude's current turn is, from the end of its transcript: `ended` (the last reply ended the
+ * turn, the user interrupted, or a local slash command ran), `working` (a tool call or tool result
+ * is the last word, or a reply is still streaming), `prompt` (a prompt nobody answered yet).
+ */
+type ClaudeTurnState = 'ended' | 'working' | 'prompt' | 'unknown';
+
+function readClaudeTurnState(file: string): ClaudeTurnState {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const len = Math.min(size, 256 * 1024);
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString('utf8').split('\n');
+    if (len < size) lines.shift(); // a partial first line
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const raw = lines[i].trim();
+      if (!raw || (!raw.includes('"type":"assistant"') && !raw.includes('"type":"user"'))) continue;
+      let entry: { type?: string; isSidechain?: boolean; isMeta?: boolean; message?: { stop_reason?: string | null; content?: unknown } };
+      try {
+        entry = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (entry.isSidechain || entry.isMeta) continue;
+      if (entry.type === 'assistant') {
+        const stop = entry.message?.stop_reason;
+        return !stop || stop === 'tool_use' ? 'working' : 'ended';
+      }
+      if (entry.type !== 'user') continue;
+      const content = entry.message?.content;
+      const parts = Array.isArray(content) ? (content as Array<{ type?: string; text?: string }>) : [];
+      if (parts.some((p) => p?.type === 'tool_result')) return 'working';
+      const text = typeof content === 'string' ? content : parts.map((p) => (p?.type === 'text' ? p.text || '' : '')).join('\n');
+      if (/\[Request interrupted|<command-name>|<local-command-std(out|err)>/.test(text)) return 'ended';
+      return 'prompt';
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 interface ClaudeFileCandidate {
@@ -831,10 +886,37 @@ export class PtyManager extends EventEmitter {
     this.emit('status', { ...live.meta });
   }
 
-  private scheduleIdleCheck(live: LiveSession): void {
+  /**
+   * Claude went quiet but its transcript says the turn goes on (a long tool call, a stopped spinner
+   * in an unfocused pane, a slow reply): not "finished". Only the transcript latched to this pty
+   * counts; without one the old silence rule stands. A prompt left unanswered for a minute (a slash
+   * command that writes nothing) and a turn quiet for 30 minutes end the wait.
+   */
+  private claudeStillWorking(live: LiveSession, now: number): boolean {
+    if (live.meta.tool !== 'claude' || !live.turnArmed) return false;
+    this.resolveClaudeSessionFile(live.meta.id);
+    const file = live.claudeSessionFile;
+    if (!file) return false;
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      return false;
+    }
+    const c = live.claudeTurnCache;
+    const state =
+      c && c.file === file && c.mtime === st.mtimeMs && c.size === st.size ? c.state : readClaudeTurnState(file);
+    live.claudeTurnCache = { file, mtime: st.mtimeMs, size: st.size, state };
+    const quiet = now - Math.max(st.mtimeMs, live.meta.lastActivityAt || 0);
+    if (state === 'working') return quiet < 30 * 60_000;
+    if (state === 'prompt') return now - st.mtimeMs < 60_000;
+    return false;
+  }
+
+  private scheduleIdleCheck(live: LiveSession, delayMs = 2400): void {
     if (live.idleTimer) clearTimeout(live.idleTimer);
 
-    // After 2.2s of silence, classify whether the tool is waiting for approval or idle
+    // After 2.4s of silence, classify whether the tool is waiting for approval or idle
     live.idleTimer = setTimeout(() => {
       if (live.disposed || live.meta.status === 'exited') return;
 
@@ -858,6 +940,10 @@ export class PtyManager extends EventEmitter {
             body: 'A permission prompt or user input is waiting in this terminal.',
           });
         }
+      } else if (this.claudeStillWorking(live, now)) {
+        // quiet, not done: stays "running", looked at again (a stat; the tail is read on change)
+        this.setSessionStatus(live, 'running');
+        this.scheduleIdleCheck(live, 4000);
       } else {
         this.setSessionStatus(live, 'idle');
         if (
@@ -878,7 +964,7 @@ export class PtyManager extends EventEmitter {
           });
         }
       }
-    }, 2400);
+    }, delayMs);
   }
 
   write(sessionId: string, data: string): void {
