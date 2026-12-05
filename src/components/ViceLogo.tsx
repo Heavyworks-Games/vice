@@ -6,8 +6,8 @@ interface ViceLogoProps {
 }
 
 /**
- * Geometric split-chevron "V" emblem for Vice Terminal.
- * Minimal, razor-sharp, Rider-inspired precision mark.
+ * The Vice "Crew" mark: a V of three linked agents, the lead at the bottom.
+ * Same drawing as assets/icon.svg (the app icon), at 1/8 scale.
  */
 export const ViceLogo: React.FC<ViceLogoProps> = ({ size = 22, className }) => {
   const uid = React.useId().replace(/:/g, '');
@@ -22,46 +22,46 @@ export const ViceLogo: React.FC<ViceLogoProps> = ({ size = 22, className }) => {
       aria-label="Vice Logo"
     >
       <defs>
-        <linearGradient id={`vice-bg-${uid}`} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#262930" />
-          <stop offset="100%" stopColor="#141519" />
+        <linearGradient id={`vice-bg-${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1f2530" />
+          <stop offset="100%" stopColor="#0e1116" />
         </linearGradient>
-        <linearGradient id={`vice-left-${uid}`} x1="14" y1="14" x2="34" y2="50" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#7aa8ff" />
-          <stop offset="100%" stopColor="#3d74e8" />
+        <linearGradient id={`vice-blue-${uid}`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#9dbcff" />
+          <stop offset="100%" stopColor="#4f7df0" />
         </linearGradient>
-        <linearGradient id={`vice-right-${uid}`} x1="50" y1="14" x2="32" y2="50" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#e2a874" />
-          <stop offset="100%" stopColor="#b87846" />
+        <linearGradient id={`vice-amber-${uid}`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stopColor="#f5c196" />
+          <stop offset="100%" stopColor="#d4874f" />
+        </linearGradient>
+        <linearGradient id={`vice-link-${uid}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#58667f" />
+          <stop offset="100%" stopColor="#3b4558" />
         </linearGradient>
       </defs>
 
-      {/* Rounded dark chassis */}
+      <rect x="2" y="2" width="60" height="60" rx="14" fill={`url(#vice-bg-${uid})`} />
       <rect
-        x="2"
-        y="2"
-        width="60"
-        height="60"
-        rx="14"
-        fill={`url(#vice-bg-${uid})`}
-        stroke="rgba(255,255,255,0.14)"
-        strokeWidth="2"
+        x="2.25"
+        y="2.25"
+        width="59.5"
+        height="59.5"
+        rx="13.75"
+        stroke="#ffffff"
+        strokeOpacity="0.16"
+        strokeWidth="0.5"
       />
-
-      {/* Left chevron arm (AGY / Primary cool steel-blue) */}
       <path
-        d="M14.5 16H24.2L32.8 40.5L28 49.5L14.5 16Z"
-        fill={`url(#vice-left-${uid})`}
+        d="M18.5 19.75 L32 44 L45.5 19.75"
+        stroke={`url(#vice-link-${uid})`}
+        strokeWidth="5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
-
-      {/* Right chevron arm (Claude warm bronze-sand) */}
-      <path
-        d="M49.5 16H39.8L31.4 39.8L35.4 49.5L49.5 16Z"
-        fill={`url(#vice-right-${uid})`}
-      />
-
-      {/* Subtle terminal prompt underscore */}
-      <rect x="26" y="52.5" width="12" height="2.8" rx="1.4" fill="rgba(226, 232, 240, 0.55)" />
+      <circle cx="18.5" cy="19.75" r="7.25" fill={`url(#vice-blue-${uid})`} />
+      <circle cx="45.5" cy="19.75" r="7.25" fill={`url(#vice-amber-${uid})`} />
+      <circle cx="32" cy="44" r="8.75" fill="#e8eef5" />
+      <circle cx="32" cy="44" r="3" fill="#10141a" />
     </svg>
   );
 };

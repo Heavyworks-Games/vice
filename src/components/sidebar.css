@@ -1747,3 +1747,43 @@
   white-space: nowrap;
   pointer-events: none;
 }
+
+/* ---------------------------------------------------------------- open / close motion */
+
+.sb-motion {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+}
+.sb-motion.sb-enter > .sidebar-shell {
+  animation: sb-slide-in 190ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sb-motion.sb-leave > .sidebar-shell {
+  animation: sb-slide-out 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.sb-rail {
+  animation: sb-rail-in 160ms ease-out;
+}
+@keyframes sb-slide-in {
+  from {
+    transform: translateX(-28px);
+    opacity: 0;
+  }
+}
+@keyframes sb-slide-out {
+  to {
+    transform: translateX(-28px);
+    opacity: 0;
+  }
+}
+@keyframes sb-rail-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-motion > .sidebar-shell,
+  .sb-rail {
+    animation: none !important;
+  }
+}

@@ -877,6 +877,31 @@ export default function App() {
   const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  // Open/close motion: the sidebar slides and fades (compositor only). The panes resize once,
+  // not every frame (a width animation would resize every terminal ~10 times).
+  const [sidebarShown, setSidebarShown] = useState(true);
+  const [sidebarMotion, setSidebarMotion] = useState<'enter' | 'leave' | null>(null);
+  const sidebarMountedAtRef = useRef(Date.now());
+  useEffect(() => {
+    // startup (the saved open/closed state arriving): no motion
+    if (Date.now() - sidebarMountedAtRef.current < 1500) {
+      setSidebarShown(sidebarOpen);
+      setSidebarMotion(null);
+      return;
+    }
+    if (sidebarOpen) {
+      setSidebarShown(true);
+      setSidebarMotion('enter');
+      const t = window.setTimeout(() => setSidebarMotion(null), 200);
+      return () => window.clearTimeout(t);
+    }
+    setSidebarMotion('leave');
+    const t = window.setTimeout(() => {
+      setSidebarShown(false);
+      setSidebarMotion(null);
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [sidebarOpen]);
   const [sidebarWidth, setSidebarWidth] = useState(280);
   const [isResizingSidebar, setIsResizingSidebar] = useState(false);
 
@@ -889,8 +914,6 @@ export default function App() {
   const [accountDropdownOpen, setAccountDropdownOpen] = useState(false);
   const [themePopoverOpen, setThemePopoverOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
-  const [modulesMenuOpen, setModulesMenuOpen] = useState(false);
-  const modulesMenuRef = useRef<HTMLDivElement | null>(null);
   /** Theme Maker drawer: edit a custom theme (editingId) or start a new one from baseId. */
   const [themeMaker, setThemeMaker] = useState<{ editingId?: string; baseId: string; key: number } | null>(null);
   const [themeDraft, setThemeDraftState] = useState<TerminalThemePreset | null>(null);
@@ -1538,9 +1561,6 @@ export default function App() {
       if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
         setThemePopoverOpen(false);
       }
-      if (modulesMenuRef.current && !modulesMenuRef.current.contains(e.target as Node)) {
-        setModulesMenuOpen(false);
-      }
       if (usageMenuRef.current && !usageMenuRef.current.contains(e.target as Node)) {
         setUsagePopoverOpen(false);
       }
@@ -1553,7 +1573,6 @@ export default function App() {
         setBrandMenuOpen(false);
         setTabMenu(null);
         setThemePopoverOpen(false);
-        setModulesMenuOpen(false);
         setUsagePopoverOpen(false);
       }
     };
@@ -4510,118 +4529,7 @@ export default function App() {
         </div>
 
         <div className="titlebar-right">
-          {/* Modules: pinned ones sit in the title bar as one-click buttons; the Modules menu always
-              lists every module (pinned or not) with a pin toggle, so nothing is ever out of reach. */}
-          {!isRemoteBrowser &&
-            (() => {
-              const launchable = installedModules.filter((m) => m.enabled && m.titlebar);
-              const pinned = launchable.filter((m) => !m.titlebar!.hidden);
-              const anyCrashed = launchable.some((m) => m.state === 'crashed' && m.titlebar!.hidden);
-              const setPinned = (m: (typeof launchable)[number], pin: boolean) =>
-                window.termdesk.modules?.setTitlebarHidden(m.id, !pin).catch(() => {});
-              const modIcon = (m: (typeof launchable)[number], cls: string) =>
-                m.titlebar!.iconUrl ? (
-                  <img src={m.titlebar!.iconUrl} alt="" className={cls} draggable={false} />
-                ) : (
-                  <Blocks size={14} />
-                );
-              return (
-                <>
-                  {pinned.map((m) => (
-                    <button
-                      key={`tb-mod-${m.id}`}
-                      className={`icon-btn titlebar-module-btn mod-tb-${m.state}`}
-                      title={`${m.titlebar!.title}\nRight-click to unpin (it stays in the Modules menu)`}
-                      aria-label={m.titlebar!.title}
-                      onClick={() => openModuleTab(m.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setPinned(m, false);
-                        pushToast(`${m.titlebar!.title} unpinned`, 'It is still in the Modules menu next to it; pin it there to bring the button back.', 4000);
-                      }}
-                    >
-                      {modIcon(m, 'titlebar-module-icon')}
-                      {(m.state === 'running' || m.state === 'crashed') && (
-                        <span className={`titlebar-module-dot ${m.state}`} />
-                      )}
-                    </button>
-                  ))}
-                  <div className="modules-menu-wrap" ref={modulesMenuRef}>
-                    <button
-                      className={`icon-btn ${
-                        modulesMenuOpen || (libraryOpen && focusedSessionId === LIBRARY_TAB_ID) ? 'active' : ''
-                      }`}
-                      title="Modules"
-                      aria-label="Modules"
-                      aria-haspopup={launchable.length > 0 ? 'menu' : undefined}
-                      aria-expanded={launchable.length > 0 ? modulesMenuOpen : undefined}
-                      onClick={() => {
-                        if (launchable.length === 0) openModuleLibrary();
-                        else setModulesMenuOpen((v) => !v);
-                      }}
-                    >
-                      <Blocks size={14} />
-                      {anyCrashed && <span className="titlebar-module-dot crashed" />}
-                    </button>
-                    {modulesMenuOpen && (
-                      <div className="dropdown-menu modules-popover" role="menu">
-                        <div className="dropdown-header">Modules</div>
-                        {launchable.map((m) => {
-                          const isPinned = !m.titlebar!.hidden;
-                          return (
-                            <div key={`tb-mod-${m.id}`} className="modules-pop-row">
-                              <button
-                                role="menuitem"
-                                className="dropdown-item modules-pop-item"
-                                onClick={() => {
-                                  setModulesMenuOpen(false);
-                                  openModuleTab(m.id);
-                                }}
-                              >
-                                <span className="ctx-item-left">
-                                  {modIcon(m, 'modules-pop-icon')}
-                                  <span>{m.titlebar!.title}</span>
-                                </span>
-                                {(m.state === 'running' || m.state === 'crashed') && (
-                                  <span className={`modules-pop-state ${m.state}`}>
-                                    {m.state === 'crashed' ? 'crashed' : 'running'}
-                                  </span>
-                                )}
-                              </button>
-                              <button
-                                className={`modules-pin ${isPinned ? 'on' : ''}`}
-                                title={isPinned ? 'Unpin from the title bar' : 'Pin to the title bar'}
-                                aria-label={isPinned ? `Unpin ${m.titlebar!.title}` : `Pin ${m.titlebar!.title}`}
-                                aria-pressed={isPinned}
-                                onClick={() => setPinned(m, !isPinned)}
-                              >
-                                <Pin size={13} />
-                              </button>
-                            </div>
-                          );
-                        })}
-                        <div className="dropdown-sep" />
-                        <button
-                          role="menuitem"
-                          className="dropdown-item"
-                          onClick={() => {
-                            setModulesMenuOpen(false);
-                            openModuleLibrary();
-                          }}
-                        >
-                          <span className="ctx-item-left">
-                            <Blocks size={13} /> All modules…
-                          </span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </>
-              );
-            })()}
-
-          {!isRemoteBrowser && <span className="titlebar-divider" aria-hidden />}
-
+          {/* Modules live in the sidebar (Modules tab, and the rail when it is collapsed). */}
           {/* Quiet Update Control (only expands when an update is available) */}
           {!isRemoteBrowser && (
             <div className="update-menu-wrap" ref={updateMenuRef}>
@@ -4887,7 +4795,7 @@ export default function App() {
 
       {/* Main Content */}
       <div className="workspace-body">
-        {!sidebarOpen && (
+        {!sidebarShown && (
           <SidebarRail
             modules={launchableModules}
             onExpand={() => setSidebarOpen(true)}
@@ -4895,8 +4803,9 @@ export default function App() {
             onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
           />
         )}
-        {sidebarOpen && (
+        {sidebarShown && (
           <>
+            <div className={`sb-motion ${sidebarMotion ? `sb-${sidebarMotion}` : ''}`}>
             <Sidebar
               onCollapse={() => setSidebarOpen(false)}
               width={sidebarWidth}
@@ -4940,6 +4849,8 @@ export default function App() {
                 void handleRelocateFolder(from, to);
               }}
             />
+            </div>
+            {sidebarOpen && (
             <div
               className="sidebar-resizer"
               onMouseDown={(e) => {
@@ -4948,6 +4859,7 @@ export default function App() {
               }}
               title="Drag to resize sidebar"
             />
+            )}
           </>
         )}
 
