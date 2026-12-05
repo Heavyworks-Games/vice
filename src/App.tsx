@@ -1973,7 +1973,7 @@ export default function App() {
 
   // Open a local file (image, video, audio, PDF, markdown, code, text) inside a Vice dockable Preview Tab
   const handleOpenFileInTab = useCallback(
-    async (rawPath: string, baseCwd?: string) => {
+    async (rawPath: string, baseCwd?: string, nearSessionId?: string) => {
       let inspected: Awaited<ReturnType<typeof window.termdesk.inspectLocalFile>>;
       try {
         inspected = await window.termdesk.inspectLocalFile(rawPath, baseCwd);
@@ -1996,8 +1996,19 @@ export default function App() {
         return;
       }
 
+      // Next to a given terminal (the agent that asked): go to its workspace and pane first, so
+      // the preview opens beside that chat and not in whatever workspace is showing.
+      const near = nearSessionId && sessionsRef.current.some((s) => s.id === nearSessionId) ? nearSessionId : null;
+      if (near) showSessionInDock(near);
+
       const normLower = inspected.path.toLowerCase();
       const existing = previewTabsRef.current.find((t) => t.path.toLowerCase() === normLower);
+      if (existing && near && inactiveWorkspaceOfTab(workspacesRef.current, existing.id)) {
+        // already open in another workspace: bring it here, beside the chat
+        setPreviewTabs((prev) => prev.map((t) => (t.id === existing.id ? { ...t, line: inspected.line, reloadNonce: t.reloadNonce + 1 } : t)));
+        showSessionInDock(existing.id, { inNewPane: true });
+        return;
+      }
       if (existing) {
         setPreviewTabs((prev) =>
           prev.map((t) =>
@@ -2250,7 +2261,7 @@ export default function App() {
     if (!modulesApi?.onWorkspaceRequest) return;
     return modulesApi.onWorkspaceRequest((req) => {
       if (req?.kind === 'preview' && req.path) {
-        void handleOpenFileInTab(req.line ? `${req.path}:${req.line}` : req.path);
+        void handleOpenFileInTab(req.line ? `${req.path}:${req.line}` : req.path, undefined, req.sessionId);
       } else if (req?.kind === 'diff' && req.folder) {
         handleOpenGitDiffTab(req.folder);
       } else if (req?.kind === 'session' && req.id) {

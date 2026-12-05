@@ -165,6 +165,7 @@ vice.on('modules-change', () => {});    // a module was installed / removed / en
 // Vice UI
 await vice.activity.show({ id: 'job', sessionId, title: 'Steam Pipe', status: 'running' }); // see "Activity cards"
 await vice.workspace.openPreview('C:\\code\\game\\README.md', 12); // preview tab (line highlighted)
+await vice.workspace.openPreview(file, undefined, { sessionId: meta.sessionId }); // beside the agent's chat
 await vice.workspace.openDiff('C:\\code\\game');                     // git diff / review tab
 await vice.workspace.openBeside(sessionId);  // that chat in its own workspace, this module's tab on its right
 

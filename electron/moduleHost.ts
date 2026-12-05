@@ -1100,10 +1100,11 @@ function buildViceApi(): any {
       },
     },
     workspace: {
-      openPreview: (filePath: string, line?: number) =>
+      openPreview: (filePath: string, line?: number, opts?: { sessionId?: string }) =>
         request<void>('workspace.openPreview', {
           path: String(filePath ?? ''),
           line: typeof line === 'number' && Number.isFinite(line) ? Math.floor(line) : undefined,
+          sessionId: opts && typeof opts.sessionId === 'string' ? opts.sessionId : undefined,
         }).then(() => undefined),
       openDiff: (folder: string) =>
         request<void>('workspace.openDiff', { folder: String(folder ?? '') }).then(() => undefined),

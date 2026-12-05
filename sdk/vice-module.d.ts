@@ -264,8 +264,9 @@ declare namespace ViceModule {
       close(id: string): Promise<void>;
     };
     workspace: {
-      /** Open a file in a Vice preview tab (image/video/pdf/markdown/code; `line` highlights). */
-      openPreview(path: string, line?: number): Promise<void>;
+      /** Open a file in a Vice preview tab (image/video/pdf/markdown/code; `line` highlights).
+       *  `sessionId`: open it next to that terminal, in its workspace (e.g. the agent that asked). */
+      openPreview(path: string, line?: number, options?: { sessionId?: string }): Promise<void>;
       /** Open Vice's git diff/review tab for a repository folder (or any folder inside one).
        *  Rejects with "Not a git repository: <folder>" otherwise. */
       openDiff(folder: string): Promise<void>;

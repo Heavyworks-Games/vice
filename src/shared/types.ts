@@ -811,7 +811,8 @@ export interface ModuleViewInfo {
 
 /** A module backend asked Vice to show a file preview / git diff tab (vice.workspace.*). */
 export type ModuleWorkspaceRequest =
-  | { kind: 'preview'; path: string; line?: number }
+  /** sessionId: open it next to that terminal (in its workspace), e.g. the agent that asked. */
+  | { kind: 'preview'; path: string; line?: number; sessionId?: string }
   | { kind: 'diff'; folder: string }
   /** vice.sessions.focus(): bring that terminal session's tab to front. */
   | { kind: 'session'; id: string }

@@ -1057,7 +1057,14 @@ export class ModuleManager {
         const file = this.resolveWorkspacePath(str(params.path, 4000), 'file');
         const line = typeof params.line === 'number' && Number.isInteger(params.line) && params.line > 0 ? params.line : undefined;
         pathPolicy.addRoot(file);
-        this.sendWorkspaceRequest(line ? { kind: 'preview', path: file, line } : { kind: 'preview', path: file });
+        // next to a terminal (the agent that asked), when it is still open
+        const near = typeof params.sessionId === 'string' ? this.liveSession(str(params.sessionId, 200)) : null;
+        this.sendWorkspaceRequest({
+          kind: 'preview',
+          path: file,
+          ...(line ? { line } : {}),
+          ...(near ? { sessionId: near.id } : {}),
+        });
         return null;
       }
       case 'workspace.openBeside': {
