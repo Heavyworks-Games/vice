@@ -80,6 +80,12 @@ MSIX with a per-user certificate. It needs [Rust](https://rustup.rs) and the Win
 local certificate. Installing a release over it removes the package again; Vice then falls back to
 the classic menu.
 
+## Screenshots
+
+Arrange Vice the way the picture should look, then run `npm run screenshot -- <name>`: it saves
+the Vice window (even when covered) as `docs/images/<name>.png`, 1920 px wide. The repository is
+public, so check every capture for private chats, paths and account details before committing it.
+
 ## Modules
 
 Module Library → **Load local folder** runs a module from its folder with live reload; **New

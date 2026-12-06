@@ -18,7 +18,8 @@
     "dist": "npm run gen:icon && npm run build && electron-builder --win nsis zip",
     "typecheck": "tsc --noEmit",
     "install:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-dev.ps1",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "screenshot": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/screenshot.ps1"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
