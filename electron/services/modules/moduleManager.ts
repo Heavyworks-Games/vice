@@ -29,7 +29,7 @@ import {
 import { ModuleStateStore, type ModuleStateEntry } from './store';
 import { ModuleRegistry, isValidGitRef, isValidRepoUrl, normalizeRepoUrl } from './registry';
 import {
-  gitClone,
+  fetchModuleSource,
   gitLsRemote,
   hasNpmDependencies,
   npmInstallProduction,
@@ -1698,7 +1698,7 @@ export class ModuleManager {
     const staging = fs.mkdtempSync(path.join(this.stagingRoot, 'i-'));
     try {
       const cloneDir = path.join(staging, 'src');
-      const commit = await gitClone(repo, ref, cloneDir);
+      const commit = await fetchModuleSource(repo, ref, cloneDir);
       const manifest = readManifest(cloneDir);
       return { staging, cloneDir, commit, manifest, repo, ref };
     } catch (err) {

@@ -1,17 +1,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { execFile, execFileSync } from 'node:child_process';
+import { app, net } from 'electron';
 import { resolveGitExecutable } from '../gitService';
 import { systemExe } from '../fsUtil';
 import { isUncOrDevicePath } from '../pathPolicy';
-import { MANIFEST_FILE } from './manifest';
+import { isInsideDir, MANIFEST_FILE } from './manifest';
+import { parseGithubRepo } from './registry';
 
 /**
- * Install helpers for Vice modules: git clone / ls-remote, npm dependency install targeting
+ * Install helpers for Vice modules: fetching a module's source, npm dependency install targeting
  * Electron's ABI, and the "Create module" scaffold. Everything runs async (never blocks main)
  * with absolute executable paths (never resolved from a module/project cwd).
+ *
+ * Nothing here needs Git or Node.js on the PC for GitHub modules: refs are read from GitHub's
+ * smart-HTTP ref advertisement, sources come as a tarball, and npm (bundled in resources\npm)
+ * runs on Vice's own Node (ELECTRON_RUN_AS_NODE). Git is only used for other https hosts and
+ * local file:// repos (developer registry).
  */
+
+const gunzip = promisify(zlib.gunzip);
 
 interface RunResult {
   stdout: string;
@@ -77,6 +88,222 @@ function requireGit(): string {
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
 
+// ---------------------------------------------------------------------------
+// GitHub without git: smart-HTTP refs + tarballs
+// ---------------------------------------------------------------------------
+
+const MAX_REFS_BYTES = 8 * 1024 * 1024;
+const MAX_TARBALL_BYTES = 200 * 1024 * 1024;
+const MAX_UNPACKED_BYTES = 800 * 1024 * 1024;
+
+async function fetchBuffer(url: string, timeoutMs: number, maxBytes: number, accept: string): Promise<Buffer> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await net.fetch(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+      headers: { Accept: accept, 'User-Agent': 'Vice-Modules' },
+    } as RequestInit);
+    if (res.status === 404 || res.status === 401) {
+      throw Object.assign(new Error('Repository not found. Private repositories need Git for Windows (https://git-scm.com).'), {
+        code: 'REPO_NOT_FOUND',
+      });
+    }
+    if (!res.ok || !res.body) throw new Error(`GitHub returned HTTP ${res.status}.`);
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > maxBytes) throw new Error('Download is too large.');
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw new Error('Download is too large.');
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw new Error('GitHub did not answer in time.');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Parses a git smart-HTTP v0 ref advertisement (`info/refs?service=git-upload-pack`) into
+ * ref name -> commit. HEAD is included; annotated tags also appear peeled as `refs/tags/x^{}`.
+ */
+export function parseRefAdvertisement(body: Buffer): Map<string, string> {
+  const refs = new Map<string, string>();
+  let off = 0;
+  while (off + 4 <= body.length) {
+    const len = parseInt(body.toString('ascii', off, off + 4), 16);
+    if (!Number.isFinite(len)) throw new Error('Unexpected reply from GitHub.');
+    if (len === 0) {
+      off += 4; // flush-pkt
+      continue;
+    }
+    if (len < 4 || off + len > body.length) throw new Error('Unexpected reply from GitHub.');
+    let line = body.toString('utf8', off + 4, off + len);
+    off += len;
+    if (line.startsWith('#')) continue; // "# service=git-upload-pack"
+    const nul = line.indexOf('\0');
+    if (nul >= 0) line = line.slice(0, nul);
+    const m = /^([0-9a-f]{40}) (\S+)\s*$/.exec(line);
+    if (m) refs.set(m[2], m[1]);
+  }
+  return refs;
+}
+
+/** Commit for `ref` (branch / tag; default branch when empty) in parsed refs, or null. */
+export function pickRef(refs: Map<string, string>, ref?: string): string | null {
+  if (!ref) return refs.get('HEAD') || null;
+  return (
+    refs.get(`refs/heads/${ref}`) ||
+    refs.get(`refs/tags/${ref}^{}`) ||
+    refs.get(`refs/tags/${ref}`) ||
+    refs.get(ref) ||
+    null
+  );
+}
+
+async function githubLsRemote(owner: string, name: string, ref?: string): Promise<string | null> {
+  if (ref && FULL_SHA_RE.test(ref)) return ref.toLowerCase();
+  const body = await fetchBuffer(
+    `https://github.com/${owner}/${name}.git/info/refs?service=git-upload-pack`,
+    30_000,
+    MAX_REFS_BYTES,
+    'application/x-git-upload-pack-advertisement'
+  );
+  return pickRef(parseRefAdvertisement(body), ref);
+}
+
+function tarString(h: Buffer, start: number, len: number): string {
+  const raw = h.subarray(start, start + len);
+  const nul = raw.indexOf(0);
+  return raw.subarray(0, nul < 0 ? raw.length : nul).toString('utf8');
+}
+
+function tarOctal(h: Buffer, start: number, len: number): number {
+  if (h[start] & 0x80) throw new Error('Archive entry is too large.');
+  const s = tarString(h, start, len).trim();
+  const n = s ? parseInt(s, 8) : 0;
+  if (!Number.isFinite(n) || n < 0) throw new Error('Corrupt archive.');
+  return n;
+}
+
+function paxPath(data: Buffer): string | null {
+  let off = 0;
+  let found: string | null = null;
+  while (off < data.length) {
+    const sp = data.indexOf(0x20, off);
+    if (sp < 0) break;
+    const len = parseInt(data.toString('ascii', off, sp), 10);
+    if (!Number.isFinite(len) || len <= 0) break;
+    const rec = data.toString('utf8', sp + 1, off + len - 1); // drop trailing \n
+    const eq = rec.indexOf('=');
+    if (eq > 0 && rec.slice(0, eq) === 'path') found = rec.slice(eq + 1);
+    off += len;
+  }
+  return found;
+}
+
+/**
+ * Extracts a (GitHub) tar archive into `dest`, dropping its top-level folder. Only regular files
+ * and folders are written; links and devices are skipped, and every path must stay inside dest.
+ */
+export function extractTarball(tar: Buffer, dest: string): void {
+  const root = path.resolve(dest);
+  fs.mkdirSync(root, { recursive: true });
+  let off = 0;
+  let longName: string | null = null;
+  let pax: string | null = null;
+  let unpacked = 0;
+  while (off + 512 <= tar.length) {
+    const h = tar.subarray(off, off + 512);
+    if (h.every((b) => b === 0)) break;
+    const size = tarOctal(h, 124, 12);
+    const type = h[156] === 0 ? '0' : String.fromCharCode(h[156]);
+    const dataStart = off + 512;
+    if (dataStart + size > tar.length) throw new Error('Corrupt archive (truncated).');
+    const data = tar.subarray(dataStart, dataStart + size);
+    off = dataStart + Math.ceil(size / 512) * 512;
+
+    if (type === 'x') {
+      pax = paxPath(data);
+      continue;
+    }
+    if (type === 'g') continue; // global header (GitHub puts the commit id there)
+    if (type === 'L') {
+      longName = tarString(data, 0, data.length);
+      continue;
+    }
+    const prefix = tarString(h, 345, 155);
+    const name = tarString(h, 0, 100);
+    const full = longName ?? pax ?? (prefix ? `${prefix}/${name}` : name);
+    longName = null;
+    pax = null;
+
+    const parts = full.split('/').filter((p) => p && p !== '.');
+    parts.shift(); // <repo>-<sha>/
+    if (!parts.length) continue;
+    if (parts.some((p) => p === '..' || /[\\:*?"<>|\x00-\x1f]/.test(p))) {
+      throw new Error(`Unsafe path in archive: ${full}`);
+    }
+    const target = path.join(root, ...parts);
+    if (!isInsideDir(target, root) || target === root) throw new Error(`Unsafe path in archive: ${full}`);
+
+    if (type === '5') {
+      fs.mkdirSync(target, { recursive: true });
+    } else if (type === '0' || type === '7') {
+      unpacked += size;
+      if (unpacked > MAX_UNPACKED_BYTES) throw new Error('Module source is too large.');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, data);
+    }
+    // '1' / '2' (hard / symbolic links) and others: skipped, like git with core.symlinks=false
+  }
+}
+
+/**
+ * A private GitHub repo answers 404 without credentials: when git is installed, let it (and the
+ * user's git credentials) handle the repo instead.
+ */
+function privateRepoFallback(err: unknown): boolean {
+  return (err as { code?: string })?.code === 'REPO_NOT_FOUND' && Boolean(resolveGitExecutable());
+}
+
+/**
+ * Puts the module source of `repo` at `ref` into `dest` and returns its commit. GitHub repos are
+ * fetched as a tarball over HTTPS (no git needed); other https hosts, file:// and private GitHub
+ * repos (when git is installed) use git.
+ */
+export async function fetchModuleSource(repo: string, ref: string | undefined, dest: string): Promise<string> {
+  const gh = parseGithubRepo(repo);
+  if (!gh) return gitClone(repo, ref, dest);
+  let commit: string | null;
+  try {
+    commit = await githubLsRemote(gh.owner, gh.name, ref);
+  } catch (err) {
+    if (privateRepoFallback(err)) return gitClone(repo, ref, dest);
+    throw err;
+  }
+  if (!commit) throw new Error(ref ? `Branch or tag "${ref}" was not found in ${repo}.` : `Could not read ${repo}.`);
+  // github.com/<o>/<n>/archive/<sha>.tar.gz follows renames (codeload is the CDN behind it).
+  const tgz = await fetchBuffer(
+    `https://github.com/${gh.owner}/${gh.name}/archive/${commit}.tar.gz`,
+    5 * 60_000,
+    MAX_TARBALL_BYTES,
+    'application/gzip, application/octet-stream'
+  );
+  const tar = await gunzip(tgz, { maxOutputLength: MAX_UNPACKED_BYTES + 64 * 1024 * 1024 });
+  extractTarball(tar, dest);
+  return commit;
+}
+
 /** `git clone --depth 1 [--branch ref] -- repo dest`; supports a full commit SHA as ref. Returns HEAD commit. */
 export async function gitClone(repo: string, ref: string | undefined, dest: string): Promise<string> {
   const git = requireGit();
@@ -116,9 +343,17 @@ function resolveGitDir(repoDir: string): string {
 
 /** Latest commit of `ref` (or the default branch) on the remote, or null when not resolvable. */
 export async function gitLsRemote(repo: string, ref?: string): Promise<string | null> {
+  if (ref && FULL_SHA_RE.test(ref)) return ref.toLowerCase();
+  const gh = parseGithubRepo(repo);
+  if (gh) {
+    try {
+      return await githubLsRemote(gh.owner, gh.name, ref);
+    } catch (err) {
+      if (!privateRepoFallback(err)) throw err;
+    }
+  }
   const git = requireGit();
   const args = [...GIT_SAFE, 'ls-remote', '--', repo];
-  if (ref && FULL_SHA_RE.test(ref)) return ref.toLowerCase();
   args.push(ref || 'HEAD');
   const { stdout } = await run(git, args, { cwd: os.tmpdir(), timeout: 30_000, env: gitEnv() });
   const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -200,8 +435,40 @@ export function hasNpmDependencies(dir: string): boolean {
  * Install production deps so native addons are built/downloaded for Electron's ABI
  * (utilityProcess runs Electron's Node, not the system Node).
  */
+/** npm shipped with Vice (resources\npm; node_modules\npm in development), or null. */
+function bundledNpmCli(): string | null {
+  const cli = app.isPackaged
+    ? path.join(process.resourcesPath, 'npm', 'bin', 'npm-cli.js')
+    : path.join(app.getAppPath(), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  return isLocalExistingFile(cli) ? cli : null;
+}
+
+/**
+ * Folder holding a `node.cmd` that runs Vice's own Node (ELECTRON_RUN_AS_NODE), put first on PATH
+ * so npm lifecycle scripts that call `node` work on PCs without Node.js.
+ */
+function viceNodeShimDir(): string {
+  const dir = path.join(app.getPath('userData'), 'node-shim');
+  const file = path.join(dir, 'node.cmd');
+  const content = `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`;
+  let current = '';
+  try {
+    current = fs.readFileSync(file, 'utf8');
+  } catch {
+    /* first use */
+  }
+  if (current !== content) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, content, 'utf8');
+  }
+  return dir;
+}
+
 export async function npmInstallProduction(dir: string, log?: (line: string) => void): Promise<void> {
-  const { node, npmCli } = resolveNodeAndNpm();
+  // Prefer the bundled npm on Vice's own Node (same everywhere, nothing to install); a system
+  // Node.js is only the fallback for builds without resources\npm.
+  const bundled = bundledNpmCli();
+  const { node, npmCli } = bundled ? { node: process.execPath, npmCli: bundled } : resolveNodeAndNpm();
   const hasLock = fs.existsSync(path.join(dir, 'package-lock.json')) || fs.existsSync(path.join(dir, 'npm-shrinkwrap.json'));
   const args = hasLock
     ? [npmCli, 'ci', '--omit=dev', '--no-audit', '--no-fund']
@@ -211,9 +478,16 @@ export async function npmInstallProduction(dir: string, log?: (line: string) => 
   // Set by Claude Code (inherited when Vice starts from it): cmd then won't run batch files from
   // the current folder, which breaks native builds such as node-pty's GetCommitHash.bat.
   for (const k of Object.keys(env)) if (k.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete env[k];
-  // node.exe's own folder first so npm lifecycle scripts / node-gyp find the same node.
-  env.PATH = `${path.dirname(node)}${path.delimiter}${env.PATH || env.Path || ''}`;
+  const pathVar = env.PATH || env.Path || '';
   delete env.Path;
+  if (bundled) {
+    // Vice.exe acts as node for npm and for everything npm starts (scripts inherit the variable).
+    env.ELECTRON_RUN_AS_NODE = '1';
+    env.PATH = `${viceNodeShimDir()}${path.delimiter}${pathVar}`;
+  } else {
+    // node.exe's own folder first so npm lifecycle scripts / node-gyp find the same node.
+    env.PATH = `${path.dirname(node)}${path.delimiter}${pathVar}`;
+  }
   env.npm_config_runtime = 'electron';
   env.npm_config_target = process.versions.electron;
   env.npm_config_disturl = 'https://electronjs.org/headers';

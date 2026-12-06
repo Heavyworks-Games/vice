@@ -468,8 +468,10 @@ await window.vice.openExternal('https://...')
    code (git modules are replaced on update).
 5. **Dependencies:** keep runtime deps in `dependencies` (dev tools in `devDependencies`). On
    install Vice runs `npm ci --omit=dev` (or `npm install --omit=dev` without a lockfile) with
-   `npm_config_runtime=electron` and Vice's Electron version, so **native modules are built /
-   downloaded for Electron's ABI**. Commit your `package-lock.json`. Remove `electron` itself and
+   `npm_config_runtime=electron` and Vice's Electron version, so **native modules are
+   downloaded for Electron's ABI**. Vice ships its own npm and runs it (and your install scripts)
+   on its own Node.js, so users need neither Node.js nor build tools: depend on packages with
+   prebuilt binaries, since nothing is compiled from source. Commit your `package-lock.json`. Remove `electron` itself and
    Electron build tools (`electron-builder`, `electron-forge`) from `dependencies`.
 6. **Test locally:** Vice → **Modules → Load unpacked** → pick the folder. Edit, then **Reload**
    (restarts the backend and reloads the tab). Open the tab's DevTools to see the UI console and
@@ -507,17 +509,20 @@ at the repository root**. Publishing needs **no approval from anyone**:
 
 For both, Vice fetches `https://raw.githubusercontent.com/<owner>/<name>/<ref or HEAD>/vice-module.json`
 and validates it; broken manifests are shown as not installable with the reason. When a user
-installs, Vice clones the repository (`git clone --depth 1`), **re-validates the manifest from the
-cloned files** (its `id` must match the listed one), resolves its `requires` / `uses`, shows a
+installs, Vice downloads the repository at that commit (a GitHub tarball over HTTPS, so users
+don't need Git; links in the archive are skipped), **re-validates the manifest from the
+downloaded files** (its `id` must match the listed one), resolves its `requires` / `uses`, shows a
 review with the name, author, version, repository, permissions and dependencies, installs the
 required modules, npm dependencies and starts the module.
 
-**Updates:** push to the branch. Vice compares the installed commit with `git ls-remote` and offers
+**Updates:** push to the branch. Vice compares the installed commit with the branch's latest commit
+(read from GitHub's git endpoint, like `git ls-remote`) and offers
 an update; updating reinstalls at the latest commit and keeps the enabled state. New permissions
 require confirmation again. Bump `version` so users see what changed.
 
-**Private repositories** can be installed with *Add from Git URL* (uses your git credentials); they
-can't appear in the registry.
+**Private repositories** can be installed with *Add from Git URL*: that needs
+[Git for Windows](https://git-scm.com) and uses your git credentials. Repositories on other hosts
+than GitHub also go through Git. Neither can appear in the registry.
 
 ## 7. Where things live
 
