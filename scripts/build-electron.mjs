@@ -76,7 +76,7 @@ await Promise.all([
     outfile: 'dist-electron/modulePreload.js',
     format: 'cjs',
   }),
-  // Vice Agent: terminal REPL on the Claude Agent SDK, run in a pty with ELECTRON_RUN_AS_NODE=1
+  // Vice Agent: terminal REPL on the Claude Agent SDK, run in a pty on the user's node.exe
   // for Claude tabs of API-key profiles with "Agent SDK" on. ESM because the SDK is ESM-only;
   // the SDK stays in node_modules (asarUnpack'd) so it can find its own files.
   esbuild.build({

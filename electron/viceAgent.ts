@@ -5,7 +5,7 @@
  * `claude` CLI, so their usage is Agent SDK usage (which API promotional credits can cover) while
  * keeping Claude Code's tools, CLAUDE.md, settings and session files.
  *
- * Runs as a plain Node process (Electron with ELECTRON_RUN_AS_NODE=1) inside a Vice pty.
+ * Runs on the user's node.exe inside a Vice pty (Vice.exe itself is a GUI exe: no console in a pty).
  * Bundled by scripts/build-electron.mjs to dist-electron/viceAgent.mjs; the SDK stays external.
  *
  * Arguments: --resume <id> [--fork-session] | --continue, --model <name>,

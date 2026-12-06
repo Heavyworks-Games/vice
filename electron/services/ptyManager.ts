@@ -636,15 +636,32 @@ export class PtyManager extends EventEmitter {
       // tab's usage is Agent SDK usage. Same config dir, transcripts and resume ids as the CLI.
       const runner = profile.apiKey && profile.useAgentSdk ? viceAgentRunnerPath() : undefined;
       if (runner) {
-        env.ELECTRON_RUN_AS_NODE = '1';
+        const profileMeta = { id: profile.id, name: profile.name, color: profile.color };
+        // A console program must host it: Vice.exe is a GUI-subsystem exe, so run as Node inside a
+        // pty it gets no console, sees no input and exits at once. The user's node.exe is one.
+        const node = whereFirst('node.exe');
+        if (!node) {
+          const msg =
+            'Vice Agent needs Node.js 18.14 or newer on PATH (https://nodejs.org). ' +
+            'Install it, or turn off "Run through Agent SDK" for this profile in Accounts.';
+          return {
+            spawn: {
+              file: WINDOWS_POWERSHELL,
+              args: [
+                '-NoLogo',
+                '-NoProfile',
+                '-Command',
+                `Write-Host ${psQuoteArg(msg)} -ForegroundColor Red; Read-Host 'Press Enter to close' | Out-Null`,
+              ],
+            },
+            env,
+            profileMeta,
+          };
+        }
         const exe = claudeExecutableForSdk(settings.claudeCommand || 'claude');
         if (exe) env.VICE_CLAUDE_EXE = exe;
         else delete env.VICE_CLAUDE_EXE;
-        return {
-          spawn: { file: process.execPath, args: [runner, ...args] },
-          env,
-          profileMeta: { id: profile.id, name: profile.name, color: profile.color },
-        };
+        return { spawn: { file: node, args: [runner, ...args] }, env, profileMeta };
       }
 
       return {
