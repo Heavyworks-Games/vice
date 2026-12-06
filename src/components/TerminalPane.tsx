@@ -400,6 +400,8 @@ export const PaneTabbarCluster: React.FC<{
 
 interface TerminalPaneProps {
   session: TerminalSession;
+  /** Title to show (the chat's title while the tab has its default name); defaults to the session's. */
+  displayTitle?: string;
   leafId: string;
   focused: boolean;
   canZoom: boolean;
@@ -664,6 +666,7 @@ type XtermCoreAccess = {
 
 const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   session,
+  displayTitle,
   leafId,
   hidden = false,
   headerMode = 'full',
@@ -1805,7 +1808,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <span className={`status-dot ${session.status}`} title={`Status: ${session.status}`} />
             <ToolLogo tool={session.tool} size={13} />
             <span className="pane-title" title={session.title}>
-              {sessionDisplayTitle(session)}
+              {displayTitle || sessionDisplayTitle(session)}
             </span>
             {profileTag}
             {session.cwd && (

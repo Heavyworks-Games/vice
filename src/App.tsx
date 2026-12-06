@@ -144,7 +144,7 @@ import type { TerminalThemePreset } from './shared/themes';
 import type { CustomThemeDef } from './shared/customThemes';
 import { ThemeEditor } from './components/ThemeEditor';
 import { isRemoteBrowserMode } from './remote/webTransport';
-import { resolveChatTitle, sessionDisplayTitle } from './shared/chatTitle';
+import { buildChatTitleMap, resolveChatTitle, sessionTabTitle } from './shared/chatTitle';
 
 function playSoftChime(kind: 'waiting' | 'done'): void {
   try {
@@ -3538,6 +3538,13 @@ export default function App() {
   refreshSelectedGitRef.current = refreshSelectedGit;
   const handlePaneGitChanged = useCallback(() => refreshSelectedGitRef.current(true), []);
 
+  // Tabs show their chat's title (as in the sidebar) until the user names them
+  const settingsChatAliases = settings?.chatAliases;
+  const chatTitles = useMemo(
+    () => buildChatTitleMap(historyItems, settingsChatAliases),
+    [historyItems, settingsChatAliases]
+  );
+
   const paneFontSize = settings?.fontSize || 13;
   const paneFontFamily =
     settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', Consolas, monospace";
@@ -3558,6 +3565,7 @@ export default function App() {
     <TerminalPane
       key={session.id}
       session={session}
+      displayTitle={sessionTabTitle(session, chatTitles)}
       leafId={leafId}
       hidden={hidden}
       headerMode="tabbar"
@@ -3939,7 +3947,7 @@ export default function App() {
               }}
             />
           ) : (
-            <span className="session-tab-title">{sessionDisplayTitle(sess)}</span>
+            <span className="session-tab-title">{sessionTabTitle(sess, chatTitles)}</span>
           )}
           {sess.status === 'waiting' && !isRenaming && (
             <span className="tab-waiting-pill">Input</span>
@@ -4844,6 +4852,7 @@ export default function App() {
               selectedFolder={selectedFolder}
               selectedFolderGit={selectedFolderGit}
               historyItems={historyItems}
+              chatTitles={chatTitles}
               sessions={sessions}
               visibleSessionIds={visibleSessionSet}
               focusedSessionId={focusedTerminalId}

@@ -78,3 +78,48 @@ export function sessionDisplayTitle(session: { tool: string; title: string }): s
   const head = `${prefix} · `;
   return title.startsWith(head) && title.length > head.length ? title.slice(head.length) : title;
 }
+
+interface SessionChatRef {
+  tool: string;
+  title: string;
+  cwd: string;
+  resumeId?: string;
+  chatId?: string;
+}
+
+/** History key (`tool:id`) of the chat a terminal is on, when Vice knows it. */
+export function sessionChatKey(session: SessionChatRef): string | null {
+  if (session.tool === 'claude') {
+    const id = session.chatId || session.resumeId;
+    return id ? `claude:${id}` : null;
+  }
+  if ((session.tool === 'codex' || session.tool === 'agy') && session.resumeId) return `${session.tool}:${session.resumeId}`;
+  return null;
+}
+
+/** Chat titles by history key, as the sidebar shows them (aliases first). */
+export function buildChatTitleMap(
+  items: Array<{ id: string; tool: string; title: string; cwd: string; preview?: string }>,
+  aliases: Record<string, string> | undefined
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const h of items) {
+    const key = `${h.tool}:${h.id}`;
+    const text = resolveChatTitle(h.title || '', h.cwd || '', aliases?.[key] || '', h.preview).text;
+    if (text) map.set(key, text);
+  }
+  return map;
+}
+
+/**
+ * A terminal tab's title: the title of the chat it is on (as in the sidebar) while the tab still
+ * has its default name (the folder), else the tab's own title (one the user typed wins).
+ */
+export function sessionTabTitle(session: SessionChatRef, chatTitles: Map<string, string> | undefined): string {
+  const own = sessionDisplayTitle(session);
+  const key = chatTitles && chatTitles.size > 0 ? sessionChatKey(session) : null;
+  const chat = key ? chatTitles!.get(key) : undefined;
+  if (!chat) return own;
+  const isDefault = !own.trim() || own === baseName(session.cwd) || isPathLikeTitle(own, session.cwd);
+  return isDefault ? chat : own;
+}

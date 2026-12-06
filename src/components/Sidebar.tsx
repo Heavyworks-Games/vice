@@ -46,7 +46,7 @@ import type {
 } from '../shared/types';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon, ToolLogo } from './ToolIcons';
 import './sidebar.css';
-import { resolveChatTitle as resolveTitle, sessionDisplayTitle } from '../shared/chatTitle';
+import { resolveChatTitle as resolveTitle, sessionTabTitle } from '../shared/chatTitle';
 import { ModuleIcon } from './ModulePane';
 
 interface SidebarProps {
@@ -55,6 +55,8 @@ interface SidebarProps {
   selectedFolder: string | null;
   selectedFolderGit: GitFolderStatus | null;
   historyItems: HistoryItem[];
+  /** Chat titles by history key, so open sessions are listed under their chat's title. */
+  chatTitles?: Map<string, string>;
   sessions: TerminalSession[];
   /** Sessions shown right now (the active tab of some pane group). */
   visibleSessionIds: Set<string>;
@@ -325,6 +327,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedFolder,
   selectedFolderGit,
   historyItems,
+  chatTitles,
   sessions,
   visibleSessionIds,
   closedSessionIds,
@@ -1868,7 +1871,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             ? `Exited (${sess.exitCode})`
                             : SESSION_STATUS_LABEL[sess.status] || sess.status;
                         const folder = baseName(sess.cwd);
-                        const title = sessionDisplayTitle(sess);
+                        const title = sessionTabTitle(sess, chatTitles);
                         const isCurrent = sess.id === focusedSessionId;
                         return (
                           <div
