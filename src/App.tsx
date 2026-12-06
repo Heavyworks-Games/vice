@@ -1078,18 +1078,20 @@ export default function App() {
     setUpdateApplying(true);
     setUpdateApplyMessage(null);
     try {
-      const res = await window.termdesk.applyUpdate(updateInfo?.latestSha || undefined);
+      const res = await window.termdesk.applyUpdate(updateInfo?.latestVersion || undefined);
       if (res.ok) {
         setUpdateApplyMessage(
-          'Updater launched in a separate window. Vice will restart automatically once built.'
+          res.opened
+            ? 'Opened the release page: download the new version there.'
+            : 'Installing the update: Vice restarts in a moment.'
         );
-      } else {
-        setUpdateApplyMessage(res.error || 'Failed to launch updater.');
+      } else if (res.error !== 'Update cancelled.') {
+        setUpdateApplyMessage(res.error || 'Could not update.');
       }
     } finally {
       setUpdateApplying(false);
     }
-  }, [isRemoteBrowser, updateApplying, updateInfo?.latestSha]);
+  }, [isRemoteBrowser, updateApplying, updateInfo?.latestVersion]);
 
   // Silent background update checks: 4s after startup, every 30 min, and when the window comes
   // back after 10+ min (one small GitHub API call each; the Update button appears by itself)
@@ -4544,7 +4546,7 @@ export default function App() {
                 }
                 title={
                   updateInfo?.updateAvailable
-                    ? `Update available (${updateInfo.latestShortSha}) — Click to update`
+                    ? `Vice ${updateInfo.latestVersion} is available — click to update`
                     : 'Check for updates'
                 }
                 onClick={() => {
@@ -4570,11 +4572,11 @@ export default function App() {
 
               {updatePopoverOpen && (
                 <div className="dropdown-menu update-popover">
-                  <div className="dropdown-header">Vice Updater (GitHub)</div>
+                  <div className="dropdown-header">Vice updates</div>
                   <div className="update-popover-body">
                     {updateChecking && !updateInfo ? (
                       <div className="update-row-muted">
-                        <Loader2 size={13} className="spin" /> Checking GitHub for latest commit...
+                        <Loader2 size={13} className="spin" /> Checking for a new release...
                       </div>
                     ) : updateInfo && !updateInfo.ok ? (
                       <div className="update-error-msg">
@@ -4584,14 +4586,22 @@ export default function App() {
                       <>
                         <div className="update-sha-grid">
                           <span className="update-sha-label">Installed</span>
-                          <code className="update-sha-val">{updateInfo.currentShortSha}</code>
+                          <code className="update-sha-val">{updateInfo.currentVersion}</code>
                           <span className="update-sha-label">Latest</span>
-                          <code className="update-sha-val">{updateInfo.latestShortSha}</code>
+                          <code className="update-sha-val">{updateInfo.latestVersion}</code>
                         </div>
 
-                        {updateInfo.latestMessage && (
-                          <div className="update-commit-msg" title={updateInfo.latestMessage}>
-                            {updateInfo.latestMessage}
+                        {updateInfo.updateAvailable && updateInfo.latestTitle && (
+                          <div className="update-commit-msg" title={updateInfo.latestNotes || updateInfo.latestTitle}>
+                            {updateInfo.latestTitle}
+                          </div>
+                        )}
+
+                        {updateInfo.installKind !== 'installer' && (
+                          <div className="update-row-muted">
+                            {updateInfo.installKind === 'dev'
+                              ? 'Development build: updating opens the release page.'
+                              : 'Portable copy: updating opens the release page.'}
                           </div>
                         )}
 
@@ -4604,11 +4614,11 @@ export default function App() {
                           >
                             {updateApplying ? (
                               <>
-                                <Loader2 size={12} className="spin" /> Launching Updater...
+                                <Loader2 size={12} className="spin" /> Downloading...
                               </>
                             ) : (
                               <>
-                                <Download size={12} /> Update Now ({updateInfo.latestShortSha})
+                                <Download size={12} /> Update to {updateInfo.latestVersion}
                               </>
                             )}
                           </button>
@@ -4632,14 +4642,23 @@ export default function App() {
                       >
                         <RefreshCw size={11} className={updateChecking ? 'spin' : ''} /> Re-check
                       </button>
-                      {updateInfo?.ok && !updateInfo.updateAvailable && (
+                      {updateInfo?.ok && !updateInfo.updateAvailable && updateInfo.installKind === 'installer' && (
                         <button
                           className="btn sm"
                           disabled={updateApplying}
                           onClick={handleApplyUpdate}
-                          title="Force reinstall latest build from GitHub"
+                          title="Download and reinstall the latest release"
                         >
-                          Reinstall
+                          {updateApplying ? <Loader2 size={11} className="spin" /> : null} Reinstall
+                        </button>
+                      )}
+                      {updateInfo?.ok && updateInfo.releaseUrl && (
+                        <button
+                          className="btn sm"
+                          onClick={() => window.termdesk.openExternal(updateInfo.releaseUrl!)}
+                          title={updateInfo.releaseUrl}
+                        >
+                          Release notes
                         </button>
                       )}
                     </div>

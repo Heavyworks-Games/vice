@@ -1,6 +1,6 @@
 {
   "name": "vice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "HeavyWorks Vice",
   "author": "HeavyWorks Games",
   "license": "SEE LICENSE IN LICENSE",
@@ -15,10 +15,10 @@
     "build": "npm run build:electron && npm run build:renderer",
     "start": "npm run build && electron .",
     "pack:win": "npm run gen:icon && npm run build && electron-builder --win dir",
-    "dist": "npm run gen:icon && npm run build && electron-builder --win nsis",
-    "dist:portable": "npm run gen:icon && npm run build && electron-builder --win portable",
+    "dist": "npm run gen:icon && npm run build && electron-builder --win nsis zip",
     "typecheck": "tsc --noEmit",
-    "postinstall": "electron-builder install-app-deps"
+    "install:dev": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-dev.ps1",
+    "release": "node scripts/release.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
@@ -43,6 +43,7 @@
     "electron": "^34.2.0",
     "electron-builder": "^25.1.8",
     "esbuild": "^0.25.0",
+    "npm": "10.9.11",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
     "wait-on": "^8.0.2"
@@ -67,7 +68,18 @@
     ],
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
       "icon": "assets/icon.ico",
       "verifyUpdateCodeSignature": false
@@ -81,7 +93,38 @@
       "shortcutName": "Vice Terminal",
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico",
-      "include": "build/installer.nsh"
-    }
+      "include": "build/installer.nsh",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "npmRebuild": false,
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "extraFiles": [
+      {
+        "from": "build/bin",
+        "to": "bin",
+        "filter": [
+          "vice.cmd",
+          "vice.ps1"
+        ]
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/npm",
+        "to": "npm",
+        "filter": [
+          "**/*",
+          "!docs/**",
+          "!man/**",
+          "!**/*.md",
+          "!**/*.map"
+        ]
+      },
+      {
+        "from": "build/setup-hooks.ps1",
+        "to": "setup-hooks.ps1"
+      }
+    ],
+    "publish": null
   }
 }

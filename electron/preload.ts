@@ -77,7 +77,7 @@ const api: TermDeskAPI = {
 
   // Self-Updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),
-  applyUpdate: (targetSha) => ipcRenderer.invoke('updater:apply', targetSha),
+  applyUpdate: (version) => ipcRenderer.invoke('updater:apply', version),
 
   // Clipboard image paste
   saveClipboardImage: () => ipcRenderer.invoke('clipboard:saveImage'),

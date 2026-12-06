@@ -381,11 +381,10 @@ export function installRemoteBrowserTransport(): void {
     checkForUpdates: () =>
       Promise.resolve({
         ok: false,
-        currentSha: '',
-        currentShortSha: '',
-        latestSha: '',
-        latestShortSha: '',
+        currentVersion: '',
+        latestVersion: '',
         updateAvailable: false,
+        installKind: 'dev',
         error: 'PC only',
       }),
     applyUpdate: () => Promise.resolve({ ok: false, error: 'PC only' }),

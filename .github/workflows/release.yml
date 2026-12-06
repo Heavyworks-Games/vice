@@ -1,0 +1,106 @@
+# Builds the Windows installer and publishes it as a GitHub Release when a version tag is pushed
+# (npm run release -- patch|minor|major). Installed copies of Vice update from these releases.
+# Run it by hand (Actions > Release > Run workflow) to build without publishing: the files are
+# attached to the run as an artifact.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release notes list the commits since the previous tag
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "Tag $env:GITHUB_REF_NAME does not match package.json version $version"
+          }
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build installer
+        run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false' # not code-signed yet
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Set-Location release
+          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^Vice-.*\.(exe|zip)$' }
+          if (-not ($files | Where-Object { $_.Name -like 'Vice-Setup-*.exe' })) { throw 'Installer missing' }
+          $files | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vice-windows
+          path: |
+            release/Vice-Setup-*.exe
+            release/Vice-*-x64.zip
+            release/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
+          $prev = git describe --tags --abbrev=0 "$tag^" 2>$null
+          $range = if ($LASTEXITCODE -eq 0 -and $prev) { "$prev..$tag" } else { $tag }
+          $commits = git log $range --no-merges --pretty=format:'- %s' |
+            Where-Object { $_ -notmatch '^- Release v' } | Select-Object -First 60
+          $notes = @(
+            "## What's new"
+            ''
+            $commits
+            ''
+            '## Install'
+            ''
+            "Download **Vice-Setup-$version.exe** below and run it, or in PowerShell:"
+            ''
+            '```powershell'
+            'irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex'
+            '```'
+            ''
+            'Windows may show "Windows protected your PC" because the installer is not code-signed yet: choose **More info > Run anyway**. Already installed? Use the **Update** button in Vice''s title bar.'
+            ''
+            "Checksums: SHA256SUMS.txt$(if ($prev) { " · Full changelog: https://github.com/${{ github.repository }}/compare/$prev...$tag" })"
+          ) -join "`n"
+          $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+          $assets = @(Get-ChildItem release -File | Where-Object { $_.Name -match '^Vice-.*\.(exe|zip)$' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
+          gh release create $tag @assets --title "Vice $version" --notes-file $notesFile --verify-tag
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

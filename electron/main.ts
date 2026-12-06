@@ -32,7 +32,7 @@ import {
 import { PtyManager } from './services/ptyManager';
 import { RemoteBridge } from './services/remoteBridge';
 import { buildSessionFeed } from './services/sessionFeed';
-import { applyUpdate, checkForUpdates, resolveUpdateTargetSha } from './services/updater';
+import { checkForUpdates, installKind, prepareUpdate } from './services/updater';
 import {
   getGitDiffSummary,
   getGitFileDiff,
@@ -967,29 +967,45 @@ function registerIpc(): void {
     sendToRenderer('remote:status', status);
   });
 
-  // Self-Updater (GitHub main branch)
+  // Self-updater (GitHub Releases; see services/updater.ts)
   ipcMain.handle('updater:check', () => checkForUpdates());
-  ipcMain.handle('updater:apply', async (_e, targetSha?: string) => {
-    const target = await resolveUpdateTargetSha(targetSha);
-    if (!target.ok) return { ok: false, error: target.error };
+  ipcMain.handle('updater:apply', async (_e, version?: string) => {
+    const expected = typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version) ? version : undefined;
+    if (installKind() !== 'installer') {
+      // Portable / development copies: the release page has the download.
+      const r = await prepareUpdate(expected);
+      return r.ok ? { ok: true, opened: true } : { ok: false, error: r.error };
+    }
     const running = ptyManager.listSessions().filter((s) => s.status !== 'exited').length;
     const choice = await showDialog({
       type: 'warning',
       title: 'Update Vice',
-      message: `Update Vice to ${target.sha.slice(0, 7)}?`,
+      message: expected ? `Update Vice to ${expected}?` : 'Update Vice?',
       detail:
-        'The updater downloads and builds this exact commit in a separate window, then CLOSES Vice ' +
-        'and ALL running terminal sessions' +
+        'Vice downloads the installer, then CLOSES and restarts. ALL running terminal sessions end' +
         (running > 0 ? ` (${running} open)` : '') +
         ': Claude / Codex / Antigravity / shell processes in those tabs are terminated and any ' +
-        'unsaved work in them is lost. Vice restarts when the update finishes.',
-      buttons: ['Update and close sessions', 'Cancel'],
+        'unsaved work in them is lost. Chats themselves stay in your history.',
+      buttons: ['Update and restart', 'Cancel'],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     });
     if (choice.response !== 0) return { ok: false, error: 'Update cancelled.' };
-    return applyUpdate(target.sha);
+    const prepared = await prepareUpdate(expected);
+    if (!prepared.ok) return { ok: false, error: prepared.error };
+    if (!prepared.update) return { ok: true, opened: true };
+    try {
+      await prepared.update.launch();
+    } catch (err) {
+      return { ok: false, error: `Could not start the updater: ${(err as Error).message}` };
+    }
+    // The updater window waits for this process to exit, then installs and restarts Vice.
+    setTimeout(() => {
+      isQuitting = true;
+      app.quit();
+    }, 300);
+    return { ok: true };
   });
 
   // Clipboard screenshot saver (%TEMP%\vice-screenshots\screenshot-YYYYMMDD-HHMMSS.png)

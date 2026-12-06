@@ -490,15 +490,21 @@ export interface SessionFeedSnapshot {
   updatedAt: number;
 }
 
+/** installer: updates itself in place; portable (zip) and dev (from source) open the release page. */
+export type UpdateInstallKind = 'installer' | 'portable' | 'dev';
+
 export interface UpdateCheckResult {
   ok: boolean;
-  currentSha: string;
-  currentShortSha: string;
-  latestSha: string;
-  latestShortSha: string;
-  latestMessage?: string;
+  currentVersion: string;
+  latestVersion: string;
+  /** Release title. */
+  latestTitle?: string;
+  /** Release notes (Markdown, trimmed). */
+  latestNotes?: string;
   latestDate?: string;
+  releaseUrl?: string;
   updateAvailable: boolean;
+  installKind: UpdateInstallKind;
   error?: string;
 }
 
@@ -1024,9 +1030,10 @@ export interface TermDeskAPI {
   retryRemoteTunnel: () => Promise<RemoteAccessStatus>;
   onRemoteStatus: (cb: (status: RemoteAccessStatus) => void) => () => void;
 
-  // Self-Updater (GitHub main branch)
+  // Self-updater (GitHub Releases)
   checkForUpdates: () => Promise<UpdateCheckResult>;
-  applyUpdate: (targetSha?: string) => Promise<{ ok: boolean; error?: string }>;
+  /** `version`: the release the user saw; `opened`: the release page was opened instead. */
+  applyUpdate: (version?: string) => Promise<{ ok: boolean; error?: string; opened?: boolean }>;
 
   // Clipboard image paste helper (saves clipboard screenshot to %TEMP%\vice-screenshots)
   saveClipboardImage: () => Promise<ClipboardImageResult>;
