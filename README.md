@@ -8,9 +8,7 @@ your agents can use too.
 Vice runs the real `claude`, `codex` and `agy` CLIs in Windows ConPTY. There is no proxy and no
 extra token use: nothing leaves your PC except what the CLIs themselves send.
 
-<!-- Screenshot: add docs/images/vice.png and uncomment.
-![Vice with Claude Code and the Board module side by side](docs/images/vice.png)
--->
+![Vice with a Claude Code chat and a Codex review side by side in one workspace](docs/images/vice.png)
 
 **[Download for Windows](https://github.com/Heavyworks-Games/vice/releases/latest)** ·
 [Install](#install) · [Features](#features) · [Modules](#modules) · [Shortcuts](#keyboard-shortcuts) ·
@@ -57,6 +55,10 @@ Optional extras:
 - **Context at a glance:** the status bar shows how much of the model's context a chat has used.
 - **Handoff:** send a session's recent transcript to Claude, Codex or Antigravity in a new pane.
   `Ctrl+Shift+B` broadcasts one prompt to several sessions.
+- **Quick prompts:** saved prompts in the status bar. Each one either types itself into the chat
+  or sends right away.
+
+  ![The quick prompts menu above a Claude Code chat](docs/images/quick-prompts.png)
 
 ### Workspace
 - **Split panes with their own tabs** (like VS Code): drag a tab onto another strip, an edge or
@@ -94,6 +96,8 @@ Modules add apps to Vice as tabs. They live in the module rail at the left edge 
 beside a chat. Many also give your agents tools: with **Agent Tools** installed, Claude Code,
 Codex and Antigravity can add cards to your board, save notes, plan with a checklist or start a
 build.
+
+![The Module Library with the 14 trusted modules](docs/images/modules.png)
 
 Open the **Module Library** in the sidebar to install, update or remove them. These are reviewed
 by the Vice maintainers (*Trusted*):
