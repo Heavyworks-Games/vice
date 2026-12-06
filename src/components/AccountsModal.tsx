@@ -13,7 +13,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import type { ClaudeProfile } from '../shared/types';
+import type { ClaudeProfile, ClaudeProfilePatch } from '../shared/types';
 import './settings.css';
 
 const SWATCH_COLORS = [
@@ -37,11 +37,9 @@ interface AccountsModalProps {
     color: string;
     customDir?: string;
     shareConfigFromDefault: boolean;
+    apiKey?: string;
   }) => Promise<void>;
-  onUpdateProfile: (
-    id: string,
-    patch: Partial<Pick<ClaudeProfile, 'name' | 'color'>>
-  ) => Promise<void>;
+  onUpdateProfile: (id: string, patch: ClaudeProfilePatch) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onSyncProfile: (id: string) => Promise<{ ok: boolean; synced: string[]; errors: string[] }>;
   onRefreshProfiles: () => Promise<void>;
@@ -64,12 +62,20 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
   const [color, setColor] = useState(SWATCH_COLORS[profiles.length % SWATCH_COLORS.length]);
   const [customDir, setCustomDir] = useState('');
   const [shareConfig, setShareConfig] = useState(true);
+  const [apiKey, setApiKey] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState(SWATCH_COLORS[0]);
+  /** New key typed while editing; '' = keep the current one. */
+  const [editApiKey, setEditApiKey] = useState('');
+
+  const errText = (err: unknown) =>
+    err instanceof Error
+      ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+      : String(err);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -90,13 +96,20 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
         color,
         customDir: customDir.trim() || undefined,
         shareConfigFromDefault: shareConfig,
+        apiKey: apiKey.trim() || undefined,
       });
+      const usedKey = Boolean(apiKey.trim());
       setName('');
       setCustomDir('');
+      setApiKey('');
       setColor(SWATCH_COLORS[(profiles.length + 1) % SWATCH_COLORS.length]);
-      setStatusMsg('Profile created! Click "Login / Open" to sign into this Claude account.');
+      setStatusMsg(
+        usedKey
+          ? 'Profile created! Click "Open" and answer "Yes" when Claude asks to use the API key.'
+          : 'Profile created! Click "Login / Open" to sign into this Claude account.'
+      );
     } catch (err) {
-      setStatusMsg(`Could not create profile: ${err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)}`);
+      setStatusMsg(`Could not create profile: ${errText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -118,6 +131,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     setEditingId(p.id);
     setEditName(p.name);
     setEditColor(p.color);
+    setEditApiKey('');
   };
 
   const commitEdit = async () => {
@@ -125,9 +139,26 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
       setEditingId(null);
       return;
     }
-    await onUpdateProfile(editingId, { name: editName.trim(), color: editColor });
-    setEditingId(null);
-    setStatusMsg('Profile updated.');
+    const patch: ClaudeProfilePatch = { name: editName.trim(), color: editColor };
+    if (editApiKey.trim()) patch.apiKey = editApiKey.trim();
+    try {
+      await onUpdateProfile(editingId, patch);
+      setEditingId(null);
+      setEditApiKey('');
+      setStatusMsg('Profile updated.');
+    } catch (err) {
+      setStatusMsg(`Could not update profile: ${errText(err)}`);
+    }
+  };
+
+  const removeApiKey = async (id: string) => {
+    try {
+      await onUpdateProfile(id, { apiKey: '' });
+      setEditApiKey('');
+      setStatusMsg('API key removed. New tabs of this profile use its normal login.');
+    } catch (err) {
+      setStatusMsg(`Could not remove the API key: ${errText(err)}`);
+    }
   };
 
   const statusIsError = Boolean(statusMsg && /^(could not|error)/i.test(statusMsg));
@@ -223,6 +254,31 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           />
                         ))}
                       </div>
+                      <div className="acct-edit-line">
+                        <input
+                          type="password"
+                          className="sx-input mono grow"
+                          value={editApiKey}
+                          onChange={(e) => setEditApiKey(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitEdit();
+                            if (e.key === 'Escape') setEditingId(null);
+                          }}
+                          placeholder={
+                            profile.hasApiKey
+                              ? 'API key saved. Paste a new one to replace it'
+                              : 'API key (optional): sk-ant-…'
+                          }
+                          autoComplete="off"
+                          spellCheck={false}
+                          aria-label="API key"
+                        />
+                        {profile.hasApiKey && (
+                          <button className="btn sm" onClick={() => removeApiKey(profile.id)}>
+                            Remove key
+                          </button>
+                        )}
+                      </div>
                     </>
                   ) : (
                     <>
@@ -275,13 +331,17 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             onLaunchProfileLogin(profile);
                             onClose();
                           }}
-                          title="Open a Claude terminal using this profile (ideal for /login)"
+                          title={
+                            profile.hasApiKey
+                              ? 'Open a Claude terminal on this profile (bills API credits)'
+                              : 'Open a Claude terminal using this profile (ideal for /login)'
+                          }
                         >
-                          Login / Open
+                          {profile.hasApiKey ? 'Open' : 'Login / Open'}
                         </button>
                         <button
                           className="icon-btn"
-                          title="Rename or change color"
+                          title="Rename, change color or set an API key"
                           onClick={() => startEdit(profile)}
                         >
                           <Pencil size={13} />
@@ -399,6 +459,32 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                     <FolderOpen size={13} /> Browse
                   </button>
                 </div>
+              </div>
+            </div>
+
+            <div className="sx-row stacked">
+              <div className="sx-row-text">
+                <div className="sx-row-copy">
+                  <label className="sx-row-label" htmlFor="acct-new-apikey">
+                    API key
+                  </label>
+                  <div className="sx-row-help">
+                    Optional. With a key, this profile's Claude tabs bill your Console API credits
+                    instead of a subscription login. Stored encrypted on this PC.
+                  </div>
+                </div>
+              </div>
+              <div className="sx-row-control">
+                <input
+                  id="acct-new-apikey"
+                  type="password"
+                  className="sx-input mono grow"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="sk-ant-… (leave empty to sign in with /login)"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
               </div>
             </div>
 

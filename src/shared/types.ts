@@ -57,7 +57,18 @@ export interface ClaudeProfile {
   hasCredentials?: boolean;
   accountHint?: string;
   planHint?: string;
+  /**
+   * Anthropic API key (Console credits). Main process only: encrypted on disk, stripped from
+   * every settings object that leaves the main process. Claude tabs of this profile get it as
+   * ANTHROPIC_API_KEY, so they bill API credits instead of the subscription login.
+   */
+  apiKey?: string;
+  /** Renderer-visible: this profile has an API key set. */
+  hasApiKey?: boolean;
 }
+
+/** Profile fields the renderer may change (apiKey: a new key sets it, '' removes it). */
+export type ClaudeProfilePatch = Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault' | 'apiKey'>>;
 
 export interface WorkspaceFolder {
   path: string;
@@ -966,11 +977,9 @@ export interface TermDeskAPI {
     color: string;
     customDir?: string;
     shareConfigFromDefault: boolean;
+    apiKey?: string;
   }) => Promise<AppSettings>;
-  updateProfile: (
-    id: string,
-    patch: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault'>>
-  ) => Promise<AppSettings>;
+  updateProfile: (id: string, patch: ClaudeProfilePatch) => Promise<AppSettings>;
   deleteProfile: (id: string, removeFiles?: boolean) => Promise<AppSettings>;
   syncProfileConfig: (id: string) => Promise<{ ok: boolean; synced: string[]; errors: string[] }>;
   setActiveProfile: (id: string) => Promise<AppSettings>;

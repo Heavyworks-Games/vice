@@ -575,6 +575,9 @@ export class PtyManager extends EventEmitter {
         fs.mkdirSync(profile.configDir, { recursive: true });
         env.CLAUDE_CONFIG_DIR = profile.configDir;
       }
+      // API-key profile: this tab bills Console API credits instead of the subscription login.
+      // Profiles without a key keep whatever the user's own environment has.
+      if (profile.apiKey) env.ANTHROPIC_API_KEY = profile.apiKey;
 
       // Cross-account Claude resume: if resuming a chat created under another profile (Account A -> Account B),
       // copy its <resumeId>.jsonl (and companion session folder if any) into the target profile's projects dir

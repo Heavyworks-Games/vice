@@ -538,6 +538,8 @@ const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB cap for snappy in-app re
 function maskSettingsForRenderer(s: AppSettings): AppSettings {
   return {
     ...s,
+    // settingsStore.get() already drops apiKey; strip again so no path can leak it
+    profiles: s.profiles.map(({ apiKey: _k, ...p }) => p),
     webhookUrl: maskSecret(s.webhookUrl),
     remoteAccess: s.remoteAccess
       ? {

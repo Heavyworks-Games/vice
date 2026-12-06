@@ -8,7 +8,8 @@ import { isInsideRoot, isStrictChildOf, isUncOrDevicePath } from './pathPolicy';
 import { isMaskedSecret } from '../../src/shared/types';
 import { sanitizeCustomThemes } from '../../src/shared/customThemes';
 import type {
-  AppSettings,
+  ClaudeProfilePatch,
+AppSettings,
   ClaudeProfile,
   PromptSnippet,
   RemoteAccessSettings,
@@ -448,6 +449,34 @@ function inspectClaudeProfileCredentials(configDir: string): {
   return { hasCredentials, accountHint, planHint };
 }
 
+/**
+ * Login status as the UI shows it. A profile with an API key runs on API credits (Claude Code
+ * prefers ANTHROPIC_API_KEY over a subscription login), so it counts as signed in on its own.
+ */
+function profileStatus(
+  configDir: string,
+  hasApiKey: boolean
+): { hasCredentials: boolean; accountHint?: string; planHint?: string; hasApiKey: boolean } {
+  const status = inspectClaudeProfileCredentials(configDir);
+  if (!hasApiKey) return { ...status, hasApiKey: false };
+  return {
+    hasCredentials: true,
+    accountHint: status.accountHint ? `API key · ${status.accountHint}` : 'API key',
+    planHint: 'API credits',
+    hasApiKey: true,
+  };
+}
+
+/** Trimmed key, '' to clear; throws on something that is not an Anthropic API key. */
+function normalizeApiKey(raw: unknown): string {
+  const key = typeof raw === 'string' ? raw.trim() : '';
+  if (!key) return '';
+  if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) {
+    throw new Error('That does not look like an Anthropic API key (it should start with "sk-ant-").');
+  }
+  return key;
+}
+
 /** Custom profile config folders must be absolute local folders (not a drive root / the home dir). */
 function isAcceptableCustomProfileDir(dir: string): boolean {
   if (!dir || !path.isAbsolute(dir) || isUncOrDevicePath(dir)) return false;
@@ -537,10 +566,15 @@ export class SettingsStore {
         : defaults.pinnedFolders,
       profiles:
         Array.isArray(parsed.profiles) && parsed.profiles.length > 0
-          ? parsed.profiles.map((p) => ({
-              ...p,
-              configDir: normalizeWinPath(p.configDir),
-            }))
+          ? parsed.profiles.map((p) => {
+              const { hasApiKey: _k, ...rest } = p;
+              const key = decryptSecret(p.apiKey);
+              if (key.plain && canEncrypt()) needsResave = true;
+              const profile: ClaudeProfile = { ...rest, configDir: normalizeWinPath(p.configDir) };
+              if (key.value) profile.apiKey = key.value;
+              else delete profile.apiKey;
+              return profile;
+            })
           : defaults.profiles,
       snippets: Array.isArray(parsed.snippets) ? parsed.snippets : defaults.snippets,
       workspacePresets: Array.isArray(parsed.workspacePresets)
@@ -671,7 +705,10 @@ export class SettingsStore {
     const serializable: AppSettings = {
       ...data,
       webhookUrl: encryptSecret(data.webhookUrl),
-      profiles: data.profiles.map(({ hasCredentials: _h, accountHint: _a, planHint: _p, ...rest }) => rest),
+      profiles: data.profiles.map(
+        ({ hasCredentials: _h, accountHint: _a, planHint: _p, hasApiKey: _k, apiKey, ...rest }) =>
+          apiKey ? { ...rest, apiKey: encryptSecret(apiKey) } : rest
+      ),
       remoteAccess: data.remoteAccess
         ? {
             ...data.remoteAccess,
@@ -687,15 +724,11 @@ export class SettingsStore {
   get(): AppSettings {
     return {
       ...this.settings,
-      profiles: this.settings.profiles.map((profile) => {
-        const status = inspectClaudeProfileCredentials(profile.configDir);
-        return {
-          ...profile,
-          hasCredentials: status.hasCredentials,
-          accountHint: status.accountHint,
-          planHint: status.planHint,
-        };
-      }),
+      // apiKey never leaves through get(): renderer, remote bridge and scanners only see hasApiKey
+      profiles: this.settings.profiles.map(({ apiKey, ...profile }) => ({
+        ...profile,
+        ...profileStatus(profile.configDir, Boolean(apiKey)),
+      })),
     };
   }
 
@@ -709,8 +742,8 @@ export class SettingsStore {
       this.settings.profiles.find((p) => p.id === id) ||
       this.settings.profiles.find((p) => p.id === this.settings.activeProfileId) ||
       this.settings.profiles[0];
-    const status = inspectClaudeProfileCredentials(found.configDir);
-    return { ...found, ...status };
+    // Main-process callers (ptyManager) get apiKey; it must not be forwarded to the renderer.
+    return { ...found, ...profileStatus(found.configDir, Boolean(found.apiKey)) };
   }
 
   update(patch: Partial<AppSettings>): AppSettings {
@@ -758,8 +791,10 @@ export class SettingsStore {
     color: string;
     customDir?: string;
     shareConfigFromDefault: boolean;
+    apiKey?: string;
   }): AppSettings {
     this.refreshFromDiskIfChanged();
+    const apiKey = normalizeApiKey(input.apiKey);
     const customDir = typeof input.customDir === 'string' ? input.customDir.trim() : '';
     if (customDir && !isAcceptableCustomProfileDir(customDir)) {
       throw new Error(
@@ -789,6 +824,7 @@ export class SettingsStore {
       isDefault: false,
       shareConfigFromDefault: input.shareConfigFromDefault,
     };
+    if (apiKey) profile.apiKey = apiKey;
 
     this.settings.profiles.push(profile);
     this.settings.activeProfileId = id;
@@ -801,25 +837,25 @@ export class SettingsStore {
     return this.get();
   }
 
-  updateProfile(
-    id: string,
-    patch: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault'>>
-  ): AppSettings {
+  updateProfile(id: string, patch: ClaudeProfilePatch): AppSettings {
     this.refreshFromDiskIfChanged();
     const idx = this.settings.profiles.findIndex((p) => p.id === id);
     if (idx === -1) return this.get();
 
-    // Only cosmetic fields are patchable here (never configDir / isDefault / id)
+    // Only cosmetic fields + the API key are patchable here (never configDir / isDefault / id)
     const safe: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault'>> = {};
     if (patch && typeof patch.name === 'string') safe.name = patch.name;
     if (patch && typeof patch.color === 'string') safe.color = patch.color;
     if (patch && typeof patch.shareConfigFromDefault === 'boolean') {
       safe.shareConfigFromDefault = patch.shareConfigFromDefault;
     }
-    this.settings.profiles[idx] = {
-      ...this.settings.profiles[idx],
-      ...safe,
-    };
+    const next: ClaudeProfile = { ...this.settings.profiles[idx], ...safe };
+    if (patch && typeof patch.apiKey === 'string') {
+      const key = normalizeApiKey(patch.apiKey);
+      if (key) next.apiKey = key;
+      else delete next.apiKey;
+    }
+    this.settings.profiles[idx] = next;
     this.saveRaw(this.settings);
     return this.get();
   }
