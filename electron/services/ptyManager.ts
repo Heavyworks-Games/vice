@@ -360,6 +360,43 @@ function probeViaPowerShell(commandName: string): { found: boolean; path?: strin
  * Falls back to PowerShell (with user $PROFILE) if not found in cmd PATH so .ps1 shims,
  * PowerShell aliases/functions, and $PROFILE PATH additions all launch seamlessly.
  */
+/**
+ * dist-electron/viceAgent.mjs on real disk: in a packaged app it is unpacked from app.asar (see
+ * asarUnpack) so its SDK import and the binary it spawns resolve outside the archive.
+ */
+function viceAgentRunnerPath(): string | undefined {
+  const inAsar = path.join(__dirname, 'viceAgent.mjs');
+  const unpacked = inAsar.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+  for (const p of [unpacked, inAsar]) {
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch {
+      // try the next
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The user's own Claude Code for the Agent SDK to drive: a native claude.exe, or the cli.js an
+ * npm shim runs. Undefined leaves the SDK to its own bundled binary (present in dev only).
+ */
+function claudeExecutableForSdk(command: string): string | undefined {
+  try {
+    const resolved = resolveWindowsCommand(command, []);
+    const file = resolved.file;
+    const base = path.basename(file).toLowerCase();
+    if (/\.exe$/i.test(file) && !['node.exe', 'pwsh.exe', 'powershell.exe', 'cmd.exe'].includes(base)) {
+      return file;
+    }
+    const js = resolved.args.find((a) => /\.(c|m)?js$/i.test(a));
+    if (js && fs.existsSync(js)) return js;
+  } catch {
+    // fall through
+  }
+  return undefined;
+}
+
 function resolveWindowsCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
   const found = whereFirst(commandName);
 
@@ -594,6 +631,21 @@ export class PtyManager extends EventEmitter {
         args.push('--continue');
       }
       args.push(...userArgs);
+
+      // Agent SDK profile: run Vice Agent (electron/viceAgent.ts) on the Claude Agent SDK, so the
+      // tab's usage is Agent SDK usage. Same config dir, transcripts and resume ids as the CLI.
+      const runner = profile.apiKey && profile.useAgentSdk ? viceAgentRunnerPath() : undefined;
+      if (runner) {
+        env.ELECTRON_RUN_AS_NODE = '1';
+        const exe = claudeExecutableForSdk(settings.claudeCommand || 'claude');
+        if (exe) env.VICE_CLAUDE_EXE = exe;
+        else delete env.VICE_CLAUDE_EXE;
+        return {
+          spawn: { file: process.execPath, args: [runner, ...args] },
+          env,
+          profileMeta: { id: profile.id, name: profile.name, color: profile.color },
+        };
+      }
 
       return {
         spawn: resolveWindowsCommand(settings.claudeCommand || 'claude', args),

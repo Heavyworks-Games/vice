@@ -65,10 +65,15 @@ export interface ClaudeProfile {
   apiKey?: string;
   /** Renderer-visible: this profile has an API key set. */
   hasApiKey?: boolean;
+  /**
+   * With an API key: Claude tabs run Vice Agent (Claude Agent SDK) instead of the `claude` CLI,
+   * so usage counts as Agent SDK usage (which API promotional credits can cover).
+   */
+  useAgentSdk?: boolean;
 }
 
 /** Profile fields the renderer may change (apiKey: a new key sets it, '' removes it). */
-export type ClaudeProfilePatch = Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault' | 'apiKey'>>;
+export type ClaudeProfilePatch = Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault' | 'apiKey' | 'useAgentSdk'>>;
 
 export interface WorkspaceFolder {
   path: string;

@@ -161,6 +161,19 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
     }
   };
 
+  const toggleAgentSdk = async (profile: ClaudeProfile, on: boolean) => {
+    try {
+      await onUpdateProfile(profile.id, { useAgentSdk: on });
+      setStatusMsg(
+        on
+          ? `New Claude tabs of ${profile.name} run Vice Agent on the Agent SDK.`
+          : `New Claude tabs of ${profile.name} run the claude CLI again.`
+      );
+    } catch (err) {
+      setStatusMsg(`Could not change the Agent SDK setting: ${errText(err)}`);
+    }
+  };
+
   const statusIsError = Boolean(statusMsg && /^(could not|error)/i.test(statusMsg));
 
   return (
@@ -279,6 +292,35 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                           </button>
                         )}
                       </div>
+                      {profile.hasApiKey && (
+                        <label
+                          className="sx-row"
+                          htmlFor={`acct-sdk-${profile.id}`}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <div className="sx-row-text">
+                            <div className="sx-row-copy">
+                              <div className="sx-row-label">Run through Agent SDK</div>
+                              <div className="sx-row-help">
+                                Claude tabs open Vice Agent, a Claude Code–style terminal on the Claude
+                                Agent SDK. Usage bills as Agent SDK usage, which promotional API credits
+                                can cover; the claude CLI with an API key does not qualify for them.
+                              </div>
+                            </div>
+                          </div>
+                          <div className="sx-row-control">
+                            <input
+                              id={`acct-sdk-${profile.id}`}
+                              type="checkbox"
+                              role="switch"
+                              aria-checked={Boolean(profile.useAgentSdk)}
+                              className="sx-switch"
+                              checked={Boolean(profile.useAgentSdk)}
+                              onChange={(e) => toggleAgentSdk(profile, e.target.checked)}
+                            />
+                          </div>
+                        </label>
+                      )}
                     </>
                   ) : (
                     <>
@@ -299,6 +341,14 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             {isActive && <span className="mini-badge shell">Active</span>}
                             {profile.planHint && (
                               <span className="mini-badge claude">{profile.planHint}</span>
+                            )}
+                            {profile.hasApiKey && profile.useAgentSdk && (
+                              <span
+                                className="mini-badge claude"
+                                title="Claude tabs run Vice Agent on the Claude Agent SDK"
+                              >
+                                Agent SDK
+                              </span>
                             )}
                             {profile.hasCredentials ? (
                               <span className="acct-signed">
@@ -332,7 +382,9 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                             onClose();
                           }}
                           title={
-                            profile.hasApiKey
+                            profile.hasApiKey && profile.useAgentSdk
+                              ? 'Open Vice Agent on this profile (Agent SDK, bills API credits)'
+                              : profile.hasApiKey
                               ? 'Open a Claude terminal on this profile (bills API credits)'
                               : 'Open a Claude terminal using this profile (ideal for /login)'
                           }

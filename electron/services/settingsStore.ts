@@ -843,7 +843,8 @@ export class SettingsStore {
     if (idx === -1) return this.get();
 
     // Only cosmetic fields + the API key are patchable here (never configDir / isDefault / id)
-    const safe: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault'>> = {};
+    const safe: Partial<Pick<ClaudeProfile, 'name' | 'color' | 'shareConfigFromDefault' | 'useAgentSdk'>> = {};
+    if (patch && typeof patch.useAgentSdk === 'boolean') safe.useAgentSdk = patch.useAgentSdk;
     if (patch && typeof patch.name === 'string') safe.name = patch.name;
     if (patch && typeof patch.color === 'string') safe.color = patch.color;
     if (patch && typeof patch.shareConfigFromDefault === 'boolean') {
