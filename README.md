@@ -1,103 +1,126 @@
 # Vice
 
-**A Windows desktop terminal for AI coding agents.** Run Claude Code (`claude`), OpenAI Codex
-(`codex`), Antigravity (`agy`) and PowerShell side by side, with per-pane tabs, your full chat
-history, git review, phone remote access, and installable modules — all local, with zero extra
-tokens.
+**A Windows terminal built for AI coding agents.** Run Claude Code, OpenAI Codex, Antigravity and
+your shell side by side, see at a glance which session needs you, keep every chat in one history,
+reach it all from your phone, and add tools like boards, notes and a git client as modules that
+your agents can use too.
 
-Vice spawns the real CLI binaries inside Windows ConPTY (`node-pty` + `xterm.js`). There is no
-proxy between you and the agent, and nothing is sent anywhere except what the CLIs themselves send.
+Vice runs the real `claude`, `codex` and `agy` CLIs in Windows ConPTY. There is no proxy and no
+extra token use: nothing leaves your PC except what the CLIs themselves send.
+
+<!-- Screenshot: add docs/images/vice.png and uncomment.
+![Vice with Claude Code and the Board module side by side](docs/images/vice.png)
+-->
+
+**[Download for Windows](https://github.com/Heavyworks-Games/vice/releases/latest)** ·
+[Install](#install) · [Features](#features) · [Modules](#modules) · [Shortcuts](#keyboard-shortcuts) ·
+[Phone access](docs/remote-access.md) · [Build a module](docs/modules.md)
+
+## Install
+
+Windows 10 or 11 (64-bit). Download **Vice-Setup-x.y.z.exe** from the
+[latest release](https://github.com/Heavyworks-Games/vice/releases/latest) and run it, or paste
+this into PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex
+```
+
+That's all: Vice ships ready to run, so you don't need Node.js, Git, Python or build tools. It
+installs for your user only (no admin rights) and adds **Vice Terminal** to the Start menu and
+desktop, plus a `vice` command (`vice`, `vice .`, `vice <folder>`).
+
+- **"Windows protected your PC"?** The installer isn't code-signed yet. Choose
+  **More info → Run anyway**. The PowerShell command doesn't show this prompt.
+- **Updates:** an **Update** button appears in the title bar when a new release is out. Vice
+  downloads it, checks its SHA-256 and restarts (it asks first, because running terminals close).
+- **Portable:** `Vice-x.y.z-x64.zip` on the release page runs from any folder.
+
+**What you need for the agents:** install the CLIs you want to use, e.g.
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex)
+or Antigravity. Vice finds them on your PATH.
+
+Optional extras:
+- [Git](https://git-scm.com) for the Git review tab.
+- Node.js 22.5+ lets Vice read Antigravity and Codex chat titles from their databases.
 
 ## Features
 
 ### Terminals and agents
-- **Native terminals** for `claude`, `codex`, `agy` and your shell. The CLIs' own shortcuts
+- **Real terminals** for `claude`, `codex`, `agy` and PowerShell. The CLIs' own shortcuts
   (`Ctrl+O`, `Ctrl+T`, `Ctrl+B`, …) pass straight through.
-- **Multiple Claude accounts:** each profile has its own config folder. Resume any chat under
-  another account, and see per-account 5-hour / weekly usage in the status bar.
-- **Status-aware tabs:** every tab shows its tool and whether it is working, idle or **waiting for
-  you**. `Alt+W` jumps to the next session that needs input.
-- **1-click handoff:** send a session's recent transcript to Claude, Codex or AGY in a new pane.
+- **Status on every tab:** working, idle or **waiting for you**. `Alt+W` jumps to the next
+  session that needs input; desktop notifications, sounds and Discord / Slack / Telegram webhooks
+  tell you when an agent asks for approval or finishes.
+- **Several Claude accounts:** each profile has its own config folder, with 5-hour and weekly
+  usage in the status bar. Resume any chat under another account.
+- **Context at a glance:** the status bar shows how much of the model's context a chat has used.
+- **Handoff:** send a session's recent transcript to Claude, Codex or Antigravity in a new pane.
+  `Ctrl+Shift+B` broadcasts one prompt to several sessions.
 
 ### Workspace
-- **Per-pane tab groups (VS Code-style):** every pane has its own tab strip. Drag a tab onto
-  another strip to move it, onto an edge to split, onto the centre to join. Terminals keep their
-  scrollback when you switch, zoom or move them.
-- **Workspaces:** top-level tabs, each with its own split layout, e.g. *Game* (a terminal with the
-  Board beside it) and *Web* (two terminals). Switching swaps the whole layout; everything in the
-  others keeps running. Right-click a tab → *Move to New Workspace* (or drop it on a workspace),
-  `Ctrl+PageUp` / `Ctrl+PageDown` to switch.
-- **Start page:** tool cards, recent projects, recent chats and a shortcut cheat-sheet.
-- **Workspace restore and presets:** reopen your last panes and tabs, or save multi-pane layouts.
-- **Previews in tabs:** images (zoom/pan), video, audio, PDF, Markdown and code with `:line`
-  highlighting. Click a path printed in the terminal to open it.
-- **Git review tab:** colour-coded diffs with stage, unstage, discard (with confirmation), commit,
-  push, and "Review with Claude / Codex / AGY".
+- **Split panes with their own tabs** (like VS Code): drag a tab onto another strip, an edge or
+  the centre. Terminals keep their scrollback and position when you switch, zoom or move them.
+- **Workspaces:** top-level tabs, each with its own layout, e.g. *Game* (a chat with the Board
+  beside it) and *Web* (two terminals). Everything keeps running in the background.
+- **Previews in tabs:** images, video, audio, PDF, Markdown and code. Click a path printed in the
+  terminal to open it; files an agent shows you open beside that agent.
+- **Git review tab:** colour-coded diffs, stage / unstage / discard, commit, push, and
+  "Review with Claude / Codex / Antigravity".
+- **Start page and restore:** recent projects and chats, saved layouts, and your last session
+  reopened as you left it.
 
-### History
-- **One history for all agents:** Claude, Codex and AGY chats grouped by Today / Yesterday /
-  This week, with pins, custom names, full-text search and a 14-day Trash.
-- **Moved projects:** folders that no longer exist are marked, and Vice offers to switch to the
-  folder's new location.
+### One history for every agent
+- Claude, Codex and Antigravity chats in one list with the agents' own titles, grouped by day,
+  with pins, renames, full-text search and a 14-day Trash.
+- Chats show up while they're still open, and folders that moved are found again.
 
-### Modules
-- **Install apps into Vice as tabs.** A module is a public GitHub repo with a `vice-module.json`.
-  It can ship a UI (shown as a tab), a Node.js backend (its own process), and an optional
-  title-bar button.
-- **Existing Electron apps run almost unchanged:** `require('electron')` maps to a compatibility
-  layer (`ipcMain`, dialogs, notifications, `safeStorage`, …).
-- **Module Library** (🧩 in the title bar): browse, install, update, enable/disable, or load a
-  local folder while developing.
-  - **Trusted** modules come from [`modules/registry.json`](modules/registry.json).
-  - **Community** modules are found automatically through the GitHub topic `vice-module`.
-- Examples: [SteamPipe Uploader](https://github.com/TaskStudios/vice-steampipe-uploader) (upload builds
-  to Steam), which requires [Steam Core](https://github.com/TaskStudios/vice-steam-core), and
-  [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools), which gives Claude Code, Codex and
-  AGY tools from Vice and its modules.
-- See the [module guide](docs/modules.md) to build or publish one.
+### Phone access
+Use Vice from your phone: a chat view built for small screens, the raw terminal, photo upload
+straight into the prompt, and notifications when an agent needs you. Connect through
+**Tailscale** (recommended), a Cloudflare tunnel or your Wi-Fi, and pair with a one-time QR code.
+See [docs/remote-access.md](docs/remote-access.md).
 
 ### Windows integration
 - **Explorer right-click menu:** right-click a folder → **Vice ▸** Open here / Claude / Codex /
-  AGY / Shell. It shows in the Windows 11 menu (see Install) and brings the running tray instance
-  to the front.
-- **Interface scale for 4K:** Auto picks a larger UI on high-resolution screens; you can also set
-  it from 90% to 150%. Terminal font size is set separately.
-- **Tray, quake hotkey and autostart:** `Alt+Space` summons or hides Vice from anywhere; it can
-  start with Windows minimized to the tray.
-- **Notifications and webhooks:** desktop alerts, sounds, and Discord / Slack / Telegram / custom
-  webhooks when an agent needs approval or finishes.
+  Antigravity / Shell (under *Show more options* on Windows 11).
+- **Quake hotkey, tray and autostart:** `Alt+Space` shows or hides Vice from anywhere.
+- **Sharp on 4K:** Auto picks a larger interface on high-resolution screens (90–150%).
+- **31 themes** for the interface and the terminal, plus a Theme Maker for your own.
 
-### Phone remote access
-- Use Vice from your phone. Four ways in:
-  - **Tailscale HTTPS (recommended):** Vice publishes itself with `tailscale serve` at
-    `https://<your-pc>.<tailnet>.ts.net`. It is reachable only from devices signed in to your
-    tailnet, with a real TLS certificate, no domain and no open ports. The URL never changes,
-    so a paired phone (or its home-screen app) reconnects on its own after restarts.
-  - **Cloudflare Quick Tunnel:** no account needed; the URL changes every time it starts.
-  - **Cloudflare domain (named tunnel):** a permanent URL on your own Cloudflare domain.
-  - **Wi-Fi / LAN:** plain HTTP on your local network, for trusted networks only.
-- What you can do from the phone:
-  - Mobile chat reader and raw terminal.
-  - Photo upload straight into the prompt as `[Image: <path>]`.
-- **Self-healing connection:** if `cloudflared` exits or Tailscale drops while Remote Access is
-  on, Vice keeps your terminals and the local bridge running and restores the tunnel with
-  backoff (and right after the PC wakes from sleep). The phone detects dead connections after
-  sleep or a Wi-Fi/cellular switch and reconnects within seconds, replaying the terminal output
-  it missed.
-- Pairing uses **one-time QR codes** (5-minute expiry). Each phone gets its own session that you
-  can revoke. A pairing lapses after 30 days without use.
-- Read-only mode is available. Phones can only open files inside your project folders.
+## Modules
 
-**Tailscale setup:** install [Tailscale](https://tailscale.com/download) on the PC and the phone
-and sign in to both with the same account. Then choose *Tailscale HTTPS* in Remote Access and
-press Start. The first time, Tailscale may ask you to enable HTTPS certificates for your tailnet;
-Vice shows an *Approve in browser* button for that. If something else already uses HTTPS port 443
-in `tailscale serve`, Vice leaves it alone and asks you to pick another port. Vice refuses to run
-on a port where Tailscale Funnel (public internet) is on.
+Modules add apps to Vice as tabs. They live in the module rail at the left edge and can open
+beside a chat. Many also give your agents tools: with **Agent Tools** installed, Claude Code,
+Codex and Antigravity can add cards to your board, save notes, plan with a checklist or start a
+build.
 
-### Looks
-- **31 themes** (modern, dark and light) for both the UI and the terminal, switched live.
-- Terminal font picker and size.
+Open the **Module Library** in the sidebar to install, update or remove them. These are reviewed
+by the Vice maintainers (*Trusted*):
+
+| Module | What it does |
+| --- | --- |
+| [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools) | Gives Claude Code, Codex and Antigravity tools from Vice and its modules (MCP). |
+| [Board](https://github.com/Heavyworks-Games/vice-board) | Boards of cards for designs, bugs and tasks that you and your agents work on together. Plain JSON Canvas files in your project. |
+| [Crew](https://github.com/Heavyworks-Games/vice-crew) | Claude hands work to Codex and Gemini as background helpers, each in its own git worktree, shown as a live graph. |
+| [Tasks](https://github.com/Heavyworks-Games/vice-tasks) | Your agent's plan as a live checklist you can edit while it works. |
+| [Notes](https://github.com/Heavyworks-Games/vice-notes) | Markdown notes next to your terminals, which agents can search and add to. |
+| [Git](https://github.com/Heavyworks-Games/vice-git) | A visual git client: stage lines, branch graph, merge, stash, resolve conflicts, undo. |
+| [Sync](https://github.com/Heavyworks-Games/vice-sync-module) | Sign in with GitHub to share boards and edit them live with your team. |
+| [Unity](https://github.com/Heavyworks-Games/vice-unity) | Background Unity builds, build reports, test runs and size checks. |
+| [Unity Hub](https://github.com/Heavyworks-Games/vice-unity-hub) | Open projects with the right editor, create projects, install editors. |
+| [Unity Logs](https://github.com/Heavyworks-Games/vice-unity-logs) | Editor and Player logs grouped like the Console, with clickable stacks. |
+| [Build Pipeline](https://github.com/Heavyworks-Games/vice-build-pipeline) | Version, build, test, patch notes, Steam upload and a Discord post as one run. |
+| [Crash Inbox](https://github.com/Heavyworks-Games/vice-crash-inbox) | Every crash of your Unity games in one triage inbox, grouped by signature. |
+| [Steam Core](https://github.com/TaskStudios/vice-steam-core) | Shared Steam connection: login, Web API keys, wishlists, sales, reviews. |
+| [SteamPipe Uploader](https://github.com/TaskStudios/vice-steampipe-uploader) | Upload builds to Steam and keep a version history (needs Steam Core). |
+
+**Community** modules appear automatically: any public GitHub repo with a `vice-module.json` and
+the topic `vice-module` shows up in the library, marked "not reviewed".
+
+**Build your own:** a module is a folder with a manifest, an optional UI (shown as a tab) and an
+optional Node.js backend. Existing Electron apps run almost unchanged. Start with **New module…**
+in the library and read the [module guide](docs/modules.md).
 
 ## Keyboard shortcuts
 
@@ -106,7 +129,7 @@ on a port where Tailscale Funnel (public internet) is on.
 | `Ctrl+K` | Command palette |
 | `Ctrl+Shift+T` | New tab |
 | `Ctrl+Shift+P` | Find file |
-| `Ctrl+Tab` / `Ctrl+1…9` | Next tab / jump to tab in the focused pane |
+| `Ctrl+Tab` / `Ctrl+1…9` | Next tab / jump to a tab in the focused pane |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | Previous / next workspace |
 | `Alt+W` | Next session waiting for input |
 | `Ctrl+Shift+Z` | Maximize pane |
@@ -115,52 +138,34 @@ on a port where Tailscale Funnel (public internet) is on.
 | `Ctrl` `+` / `−` | Terminal font size |
 | `Alt+Space` | Show / hide Vice (global, configurable) |
 
-## Install (Windows 10/11)
+## Privacy and security
 
-Requirements: **Node.js 20+** and **Git**.
+- Everything runs locally. Chats, usage numbers and history are read from the CLIs' own files;
+  Vice has no telemetry and runs no servers of its own.
+- Webhook URLs and remote-access tokens are encrypted with Windows DPAPI.
+- Remote access listens on `127.0.0.1` only (except in Wi-Fi mode); phones pair with one-time
+  codes and can be revoked one by one. Details in [docs/remote-access.md](docs/remote-access.md).
+- The interface runs sandboxed with a strict Content Security Policy.
+- Updates are downloaded from this repository's releases and checked against their SHA-256
+  before they run.
+- Modules run with your Windows user's permissions. Install modules only from people you trust.
 
-```powershell
-irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex
-```
+## Uninstall
 
-The installer:
-- builds `Vice.exe` into `%LOCALAPPDATA%\Programs\Vice`;
-- adds **Vice Terminal** to the Start Menu and Desktop;
-- registers the `vice` command (`vice`, `vice .`, `vice <folder>`).
-
-**Windows 11 right-click menu (optional).** Vice appears in the new Windows 11 context menu only
-when [Rust](https://rustup.rs) and the Windows SDK are installed (`winget install
-Microsoft.WindowsSDK.10.0.26100`).
-- The installer then builds a small signed shell extension. The first time, Windows asks once for
-  permission (UAC) to trust its local certificate.
-- Without these, Vice still appears under *Show more options* (Shift + right-click).
-
-**Updating:** use the **Update** button in the title bar. Vice installs the exact commit it
-checked and asks before closing running sessions. Modules update from the Module Library.
+**Settings → Apps → Installed apps → Vice → Uninstall.** This removes the app, the `vice`
+command and the Explorer menu. Your settings and modules (`%APPDATA%\Vice Terminal`), Claude
+profiles (`~/.vice`) and the agents' own data (`~/.claude`, …) stay.
 
 ## Development
 
 ```powershell
 npm install
-npm start          # build + run
-npm run typecheck  # TypeScript
-npm run build      # electron + renderer bundles
-npm run dist       # NSIS installer in release/
+npm start               # build and run
+npm run install:dev     # build the installer from this checkout and install it
 ```
 
-Module development: Module Library → **Load local folder** (live), or **New module…** to scaffold
-one. See [docs/modules.md](docs/modules.md) and [`sdk/vice-module.d.ts`](sdk/vice-module.d.ts).
-
-## Privacy and security
-
-- Everything runs locally. Chats, usage numbers and history are read from the CLIs' own files on
-  disk; Vice adds no telemetry.
-- Webhook URLs and remote-access tokens are encrypted with Windows DPAPI (`safeStorage`).
-- Remote Access listens on `127.0.0.1` only, except in Wi-Fi/LAN mode. Tailscale and Cloudflare
-  reach it through their own local client; Vice runs no relay servers.
-- The UI runs sandboxed with a strict Content Security Policy.
-- Modules run with your Windows user's permissions. Install only modules from people you trust;
-  community modules are marked "not reviewed".
+Needs Node.js 20+. See [docs/development.md](docs/development.md) for the project layout,
+cutting a release and the optional Windows 11 Explorer menu.
 
 ## License
 
@@ -172,15 +177,3 @@ redistribute it, publish forks or copies, sell it, or reuse its code in other pr
 The module SDK ([`sdk/`](sdk)), the example modules ([`examples/modules/`](examples/modules)) and
 the module guide ([docs/modules.md](docs/modules.md)) are MIT-licensed, so anyone can build, share
 and sell Vice modules under any license they like.
-
-## Uninstall
-
-Remove **Vice Terminal** from *Apps & Features*, or run:
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\Vice\uninstall.ps1"
-```
-
-This also removes the Explorer menu entries. Settings and installed modules in
-`%APPDATA%\Vice Terminal`, Claude profiles in `~/.vice` and your `~/.claude` data are left
-untouched.
