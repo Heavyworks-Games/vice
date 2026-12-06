@@ -10,8 +10,9 @@ import type { UpdateCheckResult, UpdateInstallKind } from '../../src/shared/type
  *  - check: one call to the releases/latest API, compared with app.getVersion();
  *  - apply: download Vice-Setup-<version>.exe, verify its SHA-256 (GitHub's asset digest, or the
  *    release's SHA256SUMS.txt), then a small visible updater window waits for Vice to quit, stops
- *    whatever still runs from the install folder and runs the installer silently (`--force-run`
- *    starts Vice again). Nothing needs Node.js, Git or a compiler on the user's PC.
+ *    whatever still runs from the install folder, runs the installer silently and starts Vice again
+ *    itself (not --force-run: that NSIS plugin crashes when elevated). Nothing needs Node.js, Git or
+ *    a compiler on the user's PC.
  * Portable (zip) copies and development builds open the release page instead.
  */
 
@@ -204,7 +205,7 @@ if (Test-Path (Join-Path $installDir 'shell')) {
 }
 Start-Sleep -Milliseconds 800
 Write-Host '  Installing...' -ForegroundColor DarkGray
-$p = Start-Process -FilePath $installer -ArgumentList @('/S', '--updated', '--force-run') -Wait -PassThru
+$p = Start-Process -FilePath $installer -ArgumentList @('/S', '--updated') -Wait -PassThru
 Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) {
   Write-Host "  The installer failed (exit code $($p.ExitCode))." -ForegroundColor Red
@@ -212,6 +213,8 @@ if ($p.ExitCode -ne 0) {
   exit 1
 }
 Write-Host '  Done. Vice is starting.' -ForegroundColor Green
+$vice = Join-Path $installDir 'Vice.exe'
+if (Test-Path $vice) { Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"' + $vice + '"') }
 Start-Sleep -Seconds 1
 exit 0
 `;

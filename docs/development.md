@@ -63,8 +63,9 @@ build.
 
 The in-app updater (`electron/services/updater.ts`) reads `releases/latest`, downloads the
 installer, checks its SHA-256 against GitHub's asset digest (or `SHA256SUMS.txt`) and runs it with
-`/S --updated --force-run` from a small updater window once Vice has quit. `install.ps1` does the
-same for new installs. Portable and development copies open the release page instead.
+`/S --updated` from a small updater window once Vice has quit, then starts Vice through
+`explorer.exe`. `install.ps1` does the same for new installs. Neither passes `--force-run`: the
+installer would start Vice through an NSIS plugin that crashes (0xC0000005) when it runs elevated. Portable and development copies open the release page instead.
 
 The installer is not code-signed yet, so browsers and SmartScreen warn about it. Signing (for
 example with Azure Trusted Signing) only needs `CSC_LINK` / `CSC_KEY_PASSWORD` or a `sign` hook in

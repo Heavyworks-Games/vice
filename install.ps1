@@ -112,12 +112,18 @@ try {
 
   # 5) Install (per user, no admin rights; the installer also moves pre-0.2 installs over)
   Write-Step "Installing Vice $($release.tag_name)..."
-  $installerArgs = @('/S')
-  if (-not $NoLaunch) { $installerArgs += '--force-run' }
-  $p = Start-Process -FilePath $setup -ArgumentList $installerArgs -Wait -PassThru
+  # No --force-run: the installer would start Vice through an NSIS plugin (StdUtils.ExecShellAsUser)
+  # that crashes (0xC0000005) when this runs from an elevated PowerShell. Vice is started below.
+  $p = Start-Process -FilePath $setup -ArgumentList @('/S') -Wait -PassThru
   if ($p.ExitCode -ne 0) { throw "The installer failed (exit code $($p.ExitCode))." }
-  if (-not (Test-Path (Join-Path $InstallDir 'Vice.exe'))) { throw "Vice.exe was not found in $InstallDir after installing." }
+  $viceExe = Join-Path $InstallDir 'Vice.exe'
+  if (-not (Test-Path $viceExe)) { throw "Vice.exe was not found in $InstallDir after installing." }
   Write-Ok "Installed to $InstallDir"
+  if (-not $NoLaunch) {
+    # Through Explorer, so Vice runs as the normal user even from an Administrator PowerShell
+    # (and with the PATH the installer just updated).
+    Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList "`"$viceExe`""
+  }
 } finally {
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
