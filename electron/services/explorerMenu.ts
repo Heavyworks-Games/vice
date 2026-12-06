@@ -201,7 +201,7 @@ async function keysPresent(): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------- Windows 11 packaged menu
-// install.ps1 (scripts/win11-explorer-menu.ps1) builds + signs a sparse MSIX whose IExplorerCommand
+// scripts/install-dev.ps1 (scripts/win11-explorer-menu.ps1) builds + signs a sparse MSIX whose IExplorerCommand
 // DLL puts "Vice" into the Windows 11 menu. When it is present the classic verbs are removed
 // (otherwise "Show more options" would list Vice twice); the toggle registers/unregisters it
 // without admin rights once its certificate is trusted.
@@ -230,14 +230,20 @@ function psQuote(v: string): string {
   return `'${v.replace(/'/g, "''")}'`;
 }
 
-/** <InstallRoot> and its packaged-menu MSIX, for installs laid out as <InstallRoot>\app\Vice.exe. */
+/**
+ * <InstallRoot> and its packaged-menu MSIX, which only a source install builds (it needs Rust and
+ * the Windows SDK): <InstallRoot>\Vice.exe (installer layout) or <InstallRoot>\app\Vice.exe (before 0.2).
+ */
 function win11PackageInfo(): { root: string; msix: string } | null {
   if (!app.isPackaged) return null;
   const exeDir = path.dirname(process.execPath);
-  if (path.basename(exeDir).toLowerCase() !== 'app') return null;
-  const root = path.dirname(exeDir);
-  const msix = path.join(root, 'shell', 'ViceExplorerMenu.msix');
-  return fs.existsSync(msix) ? { root, msix } : null;
+  const roots = [exeDir];
+  if (path.basename(exeDir).toLowerCase() === 'app') roots.push(path.dirname(exeDir));
+  for (const root of roots) {
+    const msix = path.join(root, 'shell', 'ViceExplorerMenu.msix');
+    if (fs.existsSync(msix)) return { root, msix };
+  }
+  return null;
 }
 
 async function win11PackageRegistered(): Promise<boolean> {
@@ -264,13 +270,20 @@ let syncing: Promise<void> | null = null;
 export function syncExplorerContextMenu(enabled: boolean): Promise<void> {
   if (process.platform !== 'win32') return Promise.resolve();
   const run = async () => {
-    let state: { hash?: string } = {};
+    let state: { hash?: string; win11?: boolean } = {};
     try {
       state = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
     } catch {
       state = {};
     }
     const win11 = win11PackageInfo();
+    if (state.win11 && !win11) {
+      // The package's DLL lived in the install folder and an update replaced that folder: drop the
+      // dangling package once (the classic verbs below take over). No PowerShell on normal starts.
+      await unregisterWin11Package();
+      state = { hash: state.hash };
+      writeFileAtomicSync(stateFile(), JSON.stringify(state));
+    }
     if (!enabled) {
       if (state.hash || (await keysPresent())) {
         await removeKeys();
@@ -284,10 +297,8 @@ export function syncExplorerContextMenu(enabled: boolean): Promise<void> {
     if (win11) {
       const registered = (await win11PackageRegistered()) || (await registerWin11Package(win11));
       if (registered) {
-        if (state.hash || (await keysPresent())) {
-          await removeKeys();
-          writeFileAtomicSync(stateFile(), JSON.stringify({}));
-        }
+        if (state.hash || (await keysPresent())) await removeKeys();
+        if (state.hash || !state.win11) writeFileAtomicSync(stateFile(), JSON.stringify({ win11: true }));
         return;
       }
       // Package could not be registered (e.g. certificate not trusted): fall back to classic verbs

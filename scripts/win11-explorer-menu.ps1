@@ -127,6 +127,8 @@ try {
   $days = [int]($now - [datetime]'2024-01-01').TotalDays
   $mins = $now.Hour * 60 + $now.Minute
   $version = "1.0.$days.$mins"
+  # Installer layout: <InstallRoot>\Vice.exe; source installs before 0.2: <InstallRoot>\app\Vice.exe
+  $exeRel = if (Test-Path (Join-Path $InstallRoot 'Vice.exe')) { 'Vice.exe' } else { 'app\Vice.exe' }
   $dllRel = "shell\$hash\ViceExplorerCommand.dll"
 
   # The packaged schema allows only files, Directory and Directory\Background (no Drive);
@@ -165,7 +167,7 @@ try {
     <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
   <Applications>
-    <Application Id="Vice" Executable="app\Vice.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+    <Application Id="Vice" Executable="$exeRel" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
       <uap:VisualElements AppListEntry="none" DisplayName="Vice Terminal" Description="Vice Terminal Explorer menu"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
@@ -187,7 +189,7 @@ $verbs          </desktop4:FileExplorerContextMenus>
 "@ | Set-Content -Path (Join-Path $stage 'AppxManifest.xml') -Encoding UTF8
 
   Info "Packing $PackageName $version..."
-  # /nv: sparse packages reference files outside the package (app\Vice.exe, the DLL), which
+  # /nv: sparse packages reference files outside the package (Vice.exe, the DLL), which
   # semantic validation would reject; schema validation still runs.
   $out = & $MakeAppx pack /o /nv /d $stage /p $MsixPath 2>&1
   if ($LASTEXITCODE -ne 0) { throw "makeappx failed:`n$($out | Out-String)" }

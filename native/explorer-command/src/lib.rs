@@ -2,11 +2,11 @@
 //!
 //! A packaged (sparse MSIX) `IExplorerCommand` handler: right-click a folder / folder background /
 //! drive -> "Vice" ▸ Open Vice here | Claude | Codex | AGY | Shell. Each item starts
-//! `<InstallRoot>\app\Vice.exe --open-tool=<tool> "<folder>\."`; Vice's single-instance lock hands
+//! `<InstallRoot>\Vice.exe --open-tool=<tool> "<folder>\."`; Vice's single-instance lock hands
 //! the request to an already running (tray) instance.
 //!
 //! Layout (InstallRoot = %LOCALAPPDATA%\Programs\Vice):
-//!   app\Vice.exe
+//!   Vice.exe                                (app\Vice.exe for source installs before 0.2)
 //!   shell\<build>\ViceExplorerCommand.dll   <- this DLL (versioned folder: Explorer keeps it loaded)
 
 #![allow(non_snake_case)]
@@ -57,12 +57,14 @@ fn module_path() -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
 }
 
-/// <InstallRoot>\shell\<build>\ViceExplorerCommand.dll -> <InstallRoot>\app\Vice.exe
+/// <InstallRoot>\shell\<build>\ViceExplorerCommand.dll -> <InstallRoot>\Vice.exe (installer layout),
+/// or <InstallRoot>\app\Vice.exe (source installs before 0.2)
 fn vice_exe() -> Option<PathBuf> {
     let dll = module_path()?;
     let root = dll.parent()?.parent()?.parent()?;
-    let exe = root.join("app").join("Vice.exe");
-    exe.exists().then_some(exe)
+    [root.join("Vice.exe"), root.join("app").join("Vice.exe")]
+        .into_iter()
+        .find(|exe| exe.exists())
 }
 
 fn wide(s: &str) -> Vec<u16> {
