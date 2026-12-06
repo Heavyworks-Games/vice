@@ -649,7 +649,11 @@ type XtermCoreAccess = {
   _core?: {
     coreService?: { isCursorHidden?: boolean };
     /** xterm 5's DOM scroll area: re-applies the buffer's scroll position to the element. */
-    viewport?: { syncScrollArea?: (immediate?: boolean) => void };
+    viewport?: {
+      syncScrollArea?: (immediate?: boolean) => void;
+      /** Where xterm believes the scroll element is; syncScrollArea skips the sync when it matches. */
+      _lastScrollTop?: number;
+    };
     _renderService?: {
       dimensions?: {
         css?: { cell?: { width: number; height: number } };
@@ -1310,15 +1314,24 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     if (hidden) return;
     // Put the scroll position back where it was when the pane was last visible (at the bottom, it
     // follows the output that came meanwhile), and make the scroll element match the buffer again.
+    // Read it now: the refit below can fire scroll events that would overwrite it.
+    const pos = { ...visibleScrollRef.current };
     const restoreScroll = () => {
       const term = termRef.current;
       if (!term) return;
-      const pos = visibleScrollRef.current;
       const buf = term.buffer.active;
       if (pos.atBottom) term.scrollToBottom();
       else term.scrollToLine(Math.min(pos.y, buf.baseY));
+      visibleScrollRef.current = { atBottom: pos.atBottom, y: term.buffer.active.viewportY };
       try {
-        (term as unknown as XtermCoreAccess)._core?.viewport?.syncScrollArea?.(true);
+        // While hidden, the browser can reset the scroll element to the top without xterm noticing;
+        // xterm then thinks they still match, skips the sync, and the next wheel scroll jumps from
+        // the stale top. Forget the recorded position so the sync always re-applies it.
+        const viewport = (term as unknown as XtermCoreAccess)._core?.viewport;
+        if (viewport) {
+          viewport._lastScrollTop = -1;
+          viewport.syncScrollArea?.(true);
+        }
       } catch {
         /* internal API moved: the scrollToLine above still placed the buffer */
       }
