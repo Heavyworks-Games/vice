@@ -45,8 +45,10 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      # Not `npm run dist`: its gen:icon step draws the icons with headless Edge, which hangs on the
+      # runner. The generated assets/icon.ico and icon.png are committed.
       - name: Build installer
-        run: npm run dist
+        run: npm run build && npx electron-builder --win nsis zip
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false' # not code-signed yet
 
