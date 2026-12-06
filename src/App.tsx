@@ -5727,8 +5727,10 @@ export default function App() {
             const targetId = focusedSessionIdRef.current;
             if (!targetId) return;
             const text = snip.content;
-            const body = text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text;
-            window.termdesk.writeSession(targetId, body);
+            const multi = text.includes('\n');
+            window.termdesk.writeSession(targetId, multi ? `\x1b[200~${text}\x1b[201~` : text);
+            // "Send right away": Enter as its own write after the paste (see TerminalPane)
+            if (snip.autoSend) setTimeout(() => window.termdesk.writeSession(targetId, '\r'), multi ? 120 : 60);
           }}
         />
       )}

@@ -401,6 +401,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newSnipTitle, setNewSnipTitle] = useState('');
   const [newSnipContent, setNewSnipContent] = useState('');
   const [newSnipTool, setNewSnipTool] = useState<ToolKind | 'all'>('all');
+  const [newSnipAutoSend, setNewSnipAutoSend] = useState(false);
 
   // Theme and snippets are applied + persisted live, so they never count as unsaved.
   const draft = {
@@ -443,6 +444,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           title: newSnipTitle.trim(),
           content: newSnipContent.trim(),
           tool: newSnipTool,
+          ...(newSnipAutoSend ? { autoSend: true } : {}),
         },
       ];
     }
@@ -545,6 +547,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         title: newSnipTitle.trim(),
         content: newSnipContent.trim(),
         tool: newSnipTool,
+        ...(newSnipAutoSend ? { autoSend: true } : {}),
       },
     ];
     setSnippets(next);
@@ -555,6 +558,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleDeleteSnippet = (id: string) => {
     const next = snippets.filter((x) => x.id !== id);
+    setSnippets(next);
+    onUpdateSnippetsLive?.(next);
+  };
+
+  const handleSnippetAutoSend = (id: string, autoSend: boolean) => {
+    const next = snippets.map((x) => {
+      if (x.id !== id) return x;
+      const { autoSend: _old, ...rest } = x;
+      return autoSend ? { ...rest, autoSend: true } : rest;
+    });
     setSnippets(next);
     onUpdateSnippetsLive?.(next);
   };
@@ -1245,17 +1258,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               help: s.content,
               helpMono: true,
               badge: s.tool,
-              keywords: `snippet prompt command ${s.tool}`,
+              keywords: `snippet prompt command ${s.tool} send auto enter`,
               control: (
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  onClick={() => handleDeleteSnippet(s.id)}
-                  title="Delete snippet"
-                  aria-label={`Delete snippet ${s.title}`}
-                >
-                  <Trash2 size={13} />
-                </button>
+                <div className="sx-inline-group sx-snip-actions">
+                  <span className="sx-snip-send-label">Send</span>
+                  {toggle(`snip-send-${s.id}`, `Send ${s.title} right away`, Boolean(s.autoSend), (v) =>
+                    handleSnippetAutoSend(s.id, v)
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    onClick={() => handleDeleteSnippet(s.id)}
+                    title="Delete snippet"
+                    aria-label={`Delete snippet ${s.title}`}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
               ),
             })),
     },
@@ -1286,6 +1305,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={setNewSnipTool}
             />
           ),
+        },
+        {
+          id: 'snip-autosend',
+          label: 'Send right away',
+          help: 'Press Enter after pasting, so the agent starts at once. Off: it is only typed into the prompt for you to edit. Shift+click a prompt in the menu does the other one.',
+          keywords: 'snippet prompt send submit enter auto immediately right away',
+          control: toggle('snip-autosend', 'Send right away', newSnipAutoSend, setNewSnipAutoSend),
         },
         {
           id: 'snip-content',

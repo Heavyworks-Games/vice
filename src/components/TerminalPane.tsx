@@ -28,6 +28,7 @@ import {
   Power,
   RotateCw,
   Search,
+  SendHorizontal,
   Sparkles,
   Terminal as TerminalIcon,
   Type,
@@ -1366,12 +1367,19 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     else searchRef.current.findPrevious(searchQuery);
   };
 
-  const handleInjectSnippet = (snippet: PromptSnippet) => {
+  /** `send`: press Enter too (the snippet's own setting; Shift+click flips it). */
+  const handleInjectSnippet = (snippet: PromptSnippet, send = Boolean(snippet.autoSend)) => {
     if (termRef.current) {
       termRef.current.paste(snippet.content);
       termRef.current.focus();
     } else {
       window.termdesk.writeSession(session.id, snippet.content);
+    }
+    if (send) {
+      // Enter as its own write after the paste (same timing as handoff / phone prompts): sent in
+      // one chunk with the text, agents read it as part of the paste, a newline, not a submit.
+      const sid = session.id;
+      setTimeout(() => window.termdesk.writeSession(sid, '\r'), snippet.content.includes('\n') ? 120 : 60);
     }
     setSnippetsOpen(false);
   };
@@ -1946,7 +1954,12 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
                   <button
                     key={snip.id}
                     className="dropdown-item"
-                    onClick={() => handleInjectSnippet(snip)}
+                    onClick={(e) => handleInjectSnippet(snip, Boolean(snip.autoSend) !== e.shiftKey)}
+                    title={
+                      snip.autoSend
+                        ? 'Sends right away · Shift+click: only type it'
+                        : 'Types it into the prompt · Shift+click: send right away'
+                    }
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 600 }}>{snip.title}</div>
@@ -1963,7 +1976,11 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
                         {snip.content}
                       </div>
                     </div>
-                    <TerminalIcon size={13} color="var(--text-muted)" />
+                    {snip.autoSend ? (
+                      <SendHorizontal size={13} color="var(--text-muted)" />
+                    ) : (
+                      <TerminalIcon size={13} color="var(--text-muted)" />
+                    )}
                   </button>
                 ))
               )}

@@ -168,6 +168,8 @@ export interface PromptSnippet {
   title: string;
   content: string;
   tool: ToolKind | 'all';
+  /** Press Enter after pasting it (send the prompt) instead of leaving it in the input. */
+  autoSend?: boolean;
 }
 
 export interface WorkspacePresetPane {
