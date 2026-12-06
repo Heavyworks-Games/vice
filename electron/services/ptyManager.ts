@@ -6,6 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as pty from 'node-pty';
 import type {
+  ClaudeProfile,
   CreateSessionRequest,
   SessionBufferSnapshot,
   SessionStatus,
@@ -355,17 +356,12 @@ function probeViaPowerShell(commandName: string): { found: boolean; path?: strin
 }
 
 /**
- * Resolves npm .cmd shims (like claude.cmd / codex.cmd) directly to [node.exe, script.js, ...args]
- * to avoid cmd.exe wrapper quirks ("Terminate batch job (Y/N)?") on Windows ConPTY.
- * Falls back to PowerShell (with user $PROFILE) if not found in cmd PATH so .ps1 shims,
- * PowerShell aliases/functions, and $PROFILE PATH additions all launch seamlessly.
+ * A Vice Agent script (dist-electron/viceAgent.mjs or viceAgentPrint.mjs) on real disk: in a
+ * packaged app it is unpacked from app.asar (see asarUnpack), so a plain node.exe can run it and
+ * its SDK import resolves outside the archive.
  */
-/**
- * dist-electron/viceAgent.mjs on real disk: in a packaged app it is unpacked from app.asar (see
- * asarUnpack) so its SDK import and the binary it spawns resolve outside the archive.
- */
-function viceAgentRunnerPath(): string | undefined {
-  const inAsar = path.join(__dirname, 'viceAgent.mjs');
+export function viceAgentScriptPath(name: 'viceAgent.mjs' | 'viceAgentPrint.mjs'): string | undefined {
+  const inAsar = path.join(__dirname, name);
   const unpacked = inAsar.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
   for (const p of [unpacked, inAsar]) {
     try {
@@ -381,7 +377,7 @@ function viceAgentRunnerPath(): string | undefined {
  * The user's own Claude Code for the Agent SDK to drive: a native claude.exe, or the cli.js an
  * npm shim runs. Undefined leaves the SDK to its own bundled binary (present in dev only).
  */
-function claudeExecutableForSdk(command: string): string | undefined {
+export function claudeExecutableForSdk(command: string): string | undefined {
   try {
     const resolved = resolveWindowsCommand(command, []);
     const file = resolved.file;
@@ -397,6 +393,38 @@ function claudeExecutableForSdk(command: string): string | undefined {
   return undefined;
 }
 
+export interface ViceAgentLaunch {
+  command: string;
+  args: string[];
+  /** Added to the caller's env: the profile's API key and config dir, the Claude Code to drive. */
+  env: Record<string, string>;
+}
+
+/**
+ * The command line for one headless Vice Agent task (viceAgentPrint.mjs) on an Agent SDK
+ * profile: modules (Crew helpers) run it through vice.agents.claudeSdk(). Throws with a message
+ * for the user when something is missing.
+ */
+export function viceAgentPrintLaunch(profile: ClaudeProfile, claudeCommand: string): ViceAgentLaunch {
+  if (!profile.apiKey) throw new Error(`Profile "${profile.name}" has no API key.`);
+  const script = viceAgentScriptPath('viceAgentPrint.mjs');
+  if (!script) throw new Error('This Vice build has no Vice Agent (dist-electron/viceAgentPrint.mjs).');
+  // A console program must host it: Vice.exe is a GUI exe (no stdio as a child in a console)
+  const node = whereFirst('node.exe');
+  if (!node) throw new Error('Vice Agent needs Node.js 18.14 or newer on PATH (https://nodejs.org).');
+  const env: Record<string, string> = { ANTHROPIC_API_KEY: profile.apiKey };
+  if (!profile.isDefault) env.CLAUDE_CONFIG_DIR = profile.configDir;
+  const exe = claudeExecutableForSdk(claudeCommand || 'claude');
+  if (exe) env.VICE_CLAUDE_EXE = exe;
+  return { command: node, args: [script], env };
+}
+
+/**
+ * Resolves npm .cmd shims (like claude.cmd / codex.cmd) directly to [node.exe, script.js, ...args]
+ * to avoid cmd.exe wrapper quirks ("Terminate batch job (Y/N)?") on Windows ConPTY.
+ * Falls back to PowerShell (with user $PROFILE) if not found in cmd PATH so .ps1 shims,
+ * PowerShell aliases/functions, and $PROFILE PATH additions all launch seamlessly.
+ */
 function resolveWindowsCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
   const found = whereFirst(commandName);
 
@@ -634,7 +662,7 @@ export class PtyManager extends EventEmitter {
 
       // Agent SDK profile: run Vice Agent (electron/viceAgent.ts) on the Claude Agent SDK, so the
       // tab's usage is Agent SDK usage. Same config dir, transcripts and resume ids as the CLI.
-      const runner = profile.apiKey && profile.useAgentSdk ? viceAgentRunnerPath() : undefined;
+      const runner = profile.apiKey && profile.useAgentSdk ? viceAgentScriptPath('viceAgent.mjs') : undefined;
       if (runner) {
         const profileMeta = { id: profile.id, name: profile.name, color: profile.color };
         // A console program must host it: Vice.exe is a GUI-subsystem exe, so run as Node inside a

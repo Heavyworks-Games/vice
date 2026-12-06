@@ -146,6 +146,7 @@ export type HostRequestMethod =
   | 'workspace.openDiff'
   | 'workspace.openBeside'
   | 'agents.claudeConfigDirs'
+  | 'agents.claudeSdk'
   | 'activity.show'
   | 'activity.update'
   | 'activity.close';

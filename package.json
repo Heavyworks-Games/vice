@@ -72,6 +72,7 @@
     "asarUnpack": [
       "node_modules/node-pty/**/*",
       "dist-electron/viceAgent.mjs",
+      "dist-electron/viceAgentPrint.mjs",
       "node_modules/@anthropic-ai/claude-agent-sdk/**/*"
     ],
     "win": {

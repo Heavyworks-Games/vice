@@ -286,6 +286,24 @@ declare namespace ViceModule {
        * Needs the "filesystem" permission.
        */
       claudeConfigDirs(): Promise<string[]>;
+      /**
+       * How to run one headless Claude task on the Claude Agent SDK (Vice Agent), billed to an
+       * Agent SDK profile's API key: spawn `command` with `args` (plus your own flags) and your
+       * env merged with `env` (it holds the API key: pass it only to that process). Write the
+       * task to stdin and close it; stdout is one JSON line per Agent SDK message, ending with
+       * { type: 'result', is_error, result, structured_output, total_cost_usd, usage, ... }.
+       * Flags: --model <id>, --effort low|medium|high|xhigh|max, --json-schema <file>,
+       * --max-turns <n>, --permission-mode <mode> (default acceptEdits; edits outside the cwd are
+       * refused), --dangerously-skip-permissions, --persist.
+       * Uses the active profile when it is an Agent SDK profile, else the first one; rejects when
+       * the user has none ("Run through Agent SDK" in Accounts). Needs the "shell" permission.
+       */
+      claudeSdk(options?: { profileId?: string }): Promise<{
+        command: string;
+        args: string[];
+        env: Record<string, string>;
+        profile: { id: string; name: string };
+      }>;
       /** Absolute path of the Vice executable (run it with ELECTRON_RUN_AS_NODE=1 for plain Node). */
       readonly viceExecutable: string;
     };

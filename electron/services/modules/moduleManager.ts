@@ -19,6 +19,7 @@ import { isStrictChildOf, isUncOrDevicePath, pathPolicy } from '../pathPolicy';
 import { sendWebhookNotification } from '../notifier';
 import { getGitStatus, resolveGitExecutable } from '../gitService';
 import { getDefaultClaudeDir, normalizeWinPath } from '../settingsStore';
+import { viceAgentPrintLaunch } from '../ptyManager';
 import {
   ManifestError,
   isInsideDir,
@@ -1092,6 +1093,31 @@ export class ModuleManager {
           throw new Error('vice.agents.claudeConfigDirs needs the "filesystem" permission in vice-module.json.');
         }
         return this.claudeConfigDirs();
+      }
+      case 'agents.claudeSdk': {
+        // Hands the module an API key (in the env it is to spawn with): only a module that may
+        // already run any program as the user ("shell") gets it, and only for a profile the
+        // user turned "Run through Agent SDK" on for.
+        if (!this.hasPermission(id, 'shell')) {
+          throw new Error('vice.agents.claudeSdk needs the "shell" permission in vice-module.json.');
+        }
+        const settings = this.deps.getSettings();
+        const wanted = str(params.profileId, 200);
+        const sdkProfiles = (settings.profiles || []).filter((p) => p.apiKey && p.useAgentSdk);
+        const profile = wanted
+          ? sdkProfiles.find((p) => p.id === wanted)
+          : sdkProfiles.find((p) => p.id === settings.activeProfileId) || sdkProfiles[0];
+        if (!profile) {
+          throw new Error(
+            wanted
+              ? `Profile ${wanted} is not an Agent SDK profile.`
+              : 'No Agent SDK profile: in Vice > Accounts, give a profile an API key and turn on "Run through Agent SDK".'
+          );
+        }
+        return {
+          ...viceAgentPrintLaunch(profile, settings.claudeCommand),
+          profile: { id: profile.id, name: profile.name },
+        };
       }
       case 'activity.show':
         return this.activity.show(id, params.card);

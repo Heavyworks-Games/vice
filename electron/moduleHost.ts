@@ -1151,6 +1151,11 @@ function buildViceApi(): any {
     },
     agents: {
       claudeConfigDirs: () => request<string[]>('agents.claudeConfigDirs'),
+      claudeSdk: (options?: { profileId?: string }) =>
+        request<{ command: string; args: string[]; env: Record<string, string>; profile: { id: string; name: string } }>(
+          'agents.claudeSdk',
+          { profileId: String(options?.profileId ?? '') }
+        ),
       get viceExecutable() {
         return init.viceExecutable;
       },

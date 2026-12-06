@@ -86,6 +86,14 @@ await Promise.all([
     format: 'esm',
     external: [...shared.external, '@anthropic-ai/claude-agent-sdk'],
   }),
+  // Vice Agent headless (one task, JSON lines out) for modules: vice.agents.claudeSdk()
+  esbuild.build({
+    ...shared,
+    entryPoints: ['electron/viceAgentPrint.ts'],
+    outfile: 'dist-electron/viceAgentPrint.mjs',
+    format: 'esm',
+    external: [...shared.external, '@anthropic-ai/claude-agent-sdk'],
+  }),
 ]);
 
 console.log('Electron main, preload, history worker & module host/preload built successfully.');
