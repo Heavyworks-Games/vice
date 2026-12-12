@@ -47,10 +47,10 @@
       "repo": "https://github.com/Heavyworks-Games/vice-autopilot"
     },
     {
-      "repo": "https://github.com/Heavyworks-Games/vice-code-intel"
+      "repo": "https://github.com/Heavyworks-Games/vice-roslyn"
     },
     {
-      "repo": "https://github.com/Heavyworks-Games/vice-code-memory"
+      "repo": "https://github.com/Heavyworks-Games/vice-agent-memory"
     }
   ]
 }
