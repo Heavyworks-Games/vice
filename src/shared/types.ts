@@ -612,6 +612,23 @@ export interface ViceModuleManifest {
    *  Needs a "ui". icon defaults to the module icon; title is the tooltip. */
   /** pinned: false = listed in the Modules menu but not pinned to the title bar until the user pins it. */
   titlebar?: { icon?: string; title?: string; pinned?: boolean };
+  /** Opt-in: show the module's UI in Vice's phone app (Remote Access). Needs a "ui". Modules
+   *  without it never show on the phone. `true` or an object: `readOnly` lists what a read-only
+   *  device may still call ("channel" allows the whole channel, "channel:first-arg" one method of
+   *  a dispatcher channel, e.g. "api:list"); everything else is refused on read-only devices. */
+  mobile?: { readOnly?: string[] };
+}
+
+/** A mobile-enabled module, as Vice's phone app lists it. */
+export interface RemoteModuleInfo {
+  id: string;
+  name: string;
+  title: string;
+  description?: string;
+  /** Authenticated icon URL on the Remote Access server, if the module has an icon. */
+  iconUrl?: string;
+  /** False when the device is read-only and the module allows nothing in read-only mode. */
+  usable: boolean;
 }
 
 export type ViceModuleRuntimeState = 'stopped' | 'starting' | 'running' | 'crashed';

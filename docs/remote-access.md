@@ -6,6 +6,14 @@ notice when an agent needs you. Add it to your home screen and it behaves like a
 
 Open **Remote Access** in Vice, pick a connection, press **Start** and scan the QR code.
 
+## Modules on the phone
+
+Vice Modules whose authors opted in (`"mobile"` in `vice-module.json`) are listed under
+**Modules** on the phone's home screen and open full screen, e.g. **Autopilot**: follow a chain
+live, answer its questions, pause, stop or start one. Other modules stay on the PC. In Read-Only
+mode a module only allows what it marks as safe to read; see
+[On the phone](modules.md#on-the-phone).
+
 ## Connections
 
 | Mode | URL | Reachable from | Notes |
@@ -42,5 +50,8 @@ is on.
 - The bridge listens on `127.0.0.1` only, except in Wi-Fi / LAN mode. Tailscale and Cloudflare
   reach it through their own local client; Vice runs no relay servers.
 - **Read-only mode** lets a phone watch without typing.
+- Module pages run sandboxed on the phone: they reach only their own module on the PC, never the
+  phone's Vice session, and their files are served with a per-device link that ends with the
+  pairing.
 - Phones can only open files inside your project folders.
 - Remote-access tokens are encrypted with Windows DPAPI.

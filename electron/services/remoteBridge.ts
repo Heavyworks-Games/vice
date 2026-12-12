@@ -10,6 +10,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import QRCode from 'qrcode';
 import { createDefaultRemoteSettings, type SettingsStore } from './settingsStore';
 import type { PtyManager } from './ptyManager';
+import type { ModuleManager, RemoteViewerMessage } from './modules/moduleManager';
+import { MOBILE_MODULE_CSP, MOBILE_SHIM_FILE, injectMobileShim, mobileShimSource } from './modules/mobileShim';
 import { buildSessionFeed } from './sessionFeed';
 import { scanAllHistory, searchHistoryFullText } from './historyScanner';
 import {
@@ -41,6 +43,7 @@ import {
   type AppSettings,
   type CreateSessionRequest,
   type FileInspectResult,
+  type RemoteModuleInfo,
   type RemoteAccessSettings,
   type RemoteAccessStatus,
   type RemoteDeviceSession,
@@ -59,6 +62,33 @@ interface ClientSocketMeta {
   /** sha256 of the device session cookie this socket authenticated with ('' = loopback master token). */
   sessionHash: string;
   tailnetUser?: string;
+  /** Module tabs this socket has open: viewer id -> module id. */
+  moduleViews: Map<number, string>;
+}
+
+/** The part of Vice's module manager the phone uses (modules with "mobile" in their manifest). */
+type RemoteModuleHost = Pick<
+  ModuleManager,
+  | 'listMobile'
+  | 'mobileFile'
+  | 'mobileIcon'
+  | 'attachRemoteViewer'
+  | 'remoteViewerLoaded'
+  | 'detachRemoteViewer'
+  | 'remoteInvoke'
+  | 'remoteSend'
+  | 'currentTheme'
+  | 'onModulesChanged'
+>;
+
+/** A module's own view token stays usable this long after its last request. */
+const MODULE_TOKEN_IDLE_MS = 24 * 60 * 60 * 1000;
+const MAX_MODULE_VIEWS_PER_SOCKET = 8;
+
+/** Read-only devices may call only what the module lists in mobile.readOnly. */
+export function readOnlyAllows(list: string[], channel: string, args: unknown[]): boolean {
+  if (list.includes(channel)) return true;
+  return typeof args[0] === 'string' && list.includes(`${channel}:${args[0]}`);
 }
 
 /** Local network interface offered to the LAN bind picker. */
@@ -511,6 +541,11 @@ export class RemoteBridge extends EventEmitter {
   private lastError: string | undefined;
   private logs: string[] = [];
 
+  /** Vice Modules the phone can open; null until the module manager is up. */
+  private moduleHost: RemoteModuleHost | null = null;
+  /** /m/<token>/... view tokens: one per paired device and module (memory only). */
+  private moduleTokens = new Map<string, { moduleId: string; sessionHash: string; lastUsedAt: number }>();
+
   constructor(settingsStore: SettingsStore, ptyManager: PtyManager) {
     super();
     this.settingsStore = settingsStore;
@@ -949,6 +984,7 @@ export class RemoteBridge extends EventEmitter {
     // Disconnect every currently connected device immediately
     this.closeSocketsForSession(null, 4001, 'Token rotated');
     this.clients.clear();
+    this.moduleTokens.clear();
     if (this.running) this.rotatePairingCode();
     await this.refreshQr();
     this.pushLog('Pairing token rotated; all paired devices revoked.');
@@ -1280,6 +1316,7 @@ export class RemoteBridge extends EventEmitter {
 
     this.closeSocketsForSession(null, 1001, 'Remote access stopped');
     this.clients.clear();
+    this.moduleTokens.clear();
 
     if (this.tunnelProc) {
       const proc = this.tunnelProc;
@@ -1993,6 +2030,7 @@ export class RemoteBridge extends EventEmitter {
       alive: true,
       sessionHash,
       tailnetUser: this.getTailnetUser(req),
+      moduleViews: new Map(),
     };
     this.clients.set(id, meta);
     this.pushLog(`Device connected: ${userAgent} (${ip}${meta.tailnetUser ? `, ${meta.tailnetUser}` : ''})`);
@@ -2028,6 +2066,10 @@ export class RemoteBridge extends EventEmitter {
         const curCfg = this.getRemoteSettings();
         if (msg.type === 'ping') {
           safeSend({ type: 'pong', ts: Date.now() });
+          return;
+        }
+        if (typeof msg.type === 'string' && msg.type.startsWith('mod:')) {
+          this.handleModuleMessage(meta, msg, safeSend);
           return;
         }
         if (msg.type === 'pty:write') {
@@ -2075,6 +2117,8 @@ export class RemoteBridge extends EventEmitter {
 
     ws.on('close', () => {
       if (this.clients.get(id) === meta) this.clients.delete(id);
+      for (const [view, moduleId] of meta.moduleViews) this.moduleHost?.detachRemoteViewer(moduleId, view);
+      meta.moduleViews.clear();
       this.pushLog(`Device disconnected: ${userAgent} (${ip})`);
       this.emitStatus();
     });
@@ -2094,6 +2138,213 @@ export class RemoteBridge extends EventEmitter {
         data: chunk.data,
         seq: chunk.seq,
       });
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Vice Modules on the phone (only modules with "mobile" in vice-module.json)
+  // ---------------------------------------------------------------------------------------
+
+  setModuleHost(host: RemoteModuleHost): void {
+    this.moduleHost = host;
+    host.onModulesChanged(() => this.broadcastJson({ type: 'mod:changed' }));
+  }
+
+  private listMobileModules(readOnly: boolean): RemoteModuleInfo[] {
+    if (!this.moduleHost) return [];
+    return this.moduleHost.listMobile().map((m) => ({
+      id: m.id,
+      name: m.name,
+      title: m.title,
+      description: m.description,
+      iconUrl: m.hasIcon ? `/api/module-icon?id=${encodeURIComponent(m.id)}` : undefined,
+      usable: !readOnly || m.readOnly.length > 0,
+    }));
+  }
+
+  private moduleTokenFor(sessionHash: string, moduleId: string): string {
+    for (const [token, rec] of this.moduleTokens) {
+      if (rec.sessionHash === sessionHash && rec.moduleId === moduleId) {
+        rec.lastUsedAt = Date.now();
+        return token;
+      }
+    }
+    const token = crypto.randomBytes(24).toString('hex');
+    this.moduleTokens.set(token, { moduleId, sessionHash, lastUsedAt: Date.now() });
+    return token;
+  }
+
+  /** Module id a view token opens, or null (unknown, idle too long, or its pairing is gone). */
+  private moduleForToken(token: string): string | null {
+    const rec = this.moduleTokens.get(token);
+    if (!rec) return null;
+    const now = Date.now();
+    let live = now - rec.lastUsedAt < MODULE_TOKEN_IDLE_MS;
+    if (live && rec.sessionHash) {
+      const s = this.getDeviceSessions().find((d) => d.id === rec.sessionHash);
+      live = Boolean(s && s.expiresAt > now);
+    }
+    if (!live) {
+      this.moduleTokens.delete(token);
+      return null;
+    }
+    rec.lastUsedAt = now;
+    return rec.moduleId;
+  }
+
+  /** GET /m/<token>/<path>: a mobile module's files, sandboxed (see mobileShim.ts). */
+  private serveModuleFile(req: http.IncomingMessage, res: http.ServerResponse, pathname: string): void {
+    const notFound = () => {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not found');
+    };
+    const method = req.method || 'GET';
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    const m = /^\/m\/([0-9a-f]{48})\/(.*)$/.exec(pathname);
+    const host = this.moduleHost;
+    const moduleId = m && host ? this.moduleForToken(m[1]) : null;
+    if (!m || !host || !moduleId) return notFound();
+    let rel: string;
+    try {
+      rel = decodeURIComponent(m[2]);
+    } catch {
+      return notFound();
+    }
+    const base: Record<string, string> = {
+      'Cache-Control': 'no-cache',
+      // The page runs with an opaque origin: its scripts/fetches to its own files are cross-origin.
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+    };
+    if (rel === MOBILE_SHIM_FILE) {
+      const body = mobileShimSource({ moduleId, theme: host.currentTheme() });
+      res.writeHead(200, { ...base, 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(method === 'HEAD' ? undefined : body);
+      return;
+    }
+    const file = rel && !rel.endsWith('/') ? host.mobileFile(moduleId, rel) : null;
+    let stat: fs.Stats | undefined;
+    try {
+      stat = file ? fs.statSync(file) : undefined;
+    } catch {
+      stat = undefined;
+    }
+    if (!file || !stat || !stat.isFile()) return notFound();
+    const ext = path.extname(file).toLowerCase();
+    const type = MIME_TYPES[ext] || 'application/octet-stream';
+    if (ext === '.html' || ext === '.htm') {
+      const html = injectMobileShim(fs.readFileSync(file, 'utf8'), `/m/${m[1]}/${MOBILE_SHIM_FILE}`);
+      res.writeHead(200, {
+        ...base,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': MOBILE_MODULE_CSP,
+      });
+      res.end(method === 'HEAD' ? undefined : html);
+      return;
+    }
+    const headers: Record<string, string> = { ...base, 'Content-Type': type, 'Content-Length': String(stat.size) };
+    // Never let a module file run as a page in the bridge origin.
+    if (ext === '.svg' || type === 'application/octet-stream') headers['Content-Security-Policy'] = 'sandbox';
+    res.writeHead(200, headers);
+    if (method === 'HEAD') res.end();
+    else pipeFile(res, file);
+  }
+
+  /** Module messages from the phone app ("mod:*" over its authenticated socket). */
+  private handleModuleMessage(meta: ClientSocketMeta, msg: Record<string, unknown>, send: (p: unknown) => void): void {
+    const req = typeof msg.req === 'number' ? msg.req : 0;
+    const reply = (ok: boolean, valueOrError: unknown) =>
+      send(ok ? { type: 'mod:result', req, ok, value: valueOrError } : { type: 'mod:result', req, ok, error: String(valueOrError) });
+    const host = this.moduleHost;
+    if (!host) {
+      if (req) reply(false, 'Modules are not available.');
+      return;
+    }
+    const readOnly = this.getRemoteSettings().readOnly;
+    const view = typeof msg.view === 'number' ? msg.view : NaN;
+    const viewModule = meta.moduleViews.get(view);
+
+    switch (msg.type) {
+      case 'mod:open': {
+        const id = typeof msg.id === 'string' ? msg.id : '';
+        const info = host.listMobile().find((x) => x.id === id);
+        if (!info) return reply(false, 'This module is not available on the phone.');
+        if (readOnly && !info.readOnly.length) {
+          return reply(false, 'Remote Access is in Read-Only mode, and this module needs full control.');
+        }
+        if (meta.moduleViews.size >= MAX_MODULE_VIEWS_PER_SOCKET) return reply(false, 'Too many module views are open.');
+        let viewerId: number | null = null;
+        viewerId = host.attachRemoteViewer(id, (m) => this.forwardToViewer(meta, viewerId, m));
+        if (viewerId === null) return reply(false, 'This module is not available on the phone.');
+        meta.moduleViews.set(viewerId, id);
+        const token = this.moduleTokenFor(meta.sessionHash, id);
+        const entry = info.entry.split('/').map(encodeURIComponent).join('/');
+        return reply(true, { view: viewerId, url: `/m/${token}/${entry}`, title: info.title });
+      }
+      case 'mod:loaded':
+        if (viewModule) host.remoteViewerLoaded(viewModule, view);
+        return;
+      case 'mod:close':
+        if (viewModule) {
+          meta.moduleViews.delete(view);
+          host.detachRemoteViewer(viewModule, view);
+        }
+        return;
+      case 'mod:invoke':
+      case 'mod:send': {
+        const channel = typeof msg.channel === 'string' ? msg.channel : '';
+        const args = Array.isArray(msg.args) ? msg.args : [];
+        const isInvoke = msg.type === 'mod:invoke';
+        if (!viewModule) return isInvoke ? reply(false, 'This module view is closed.') : undefined;
+        if (!channel || channel.length > 256) return isInvoke ? reply(false, 'Invalid channel.') : undefined;
+        if (readOnly) {
+          const info = host.listMobile().find((x) => x.id === viewModule);
+          if (!info || !readOnlyAllows(info.readOnly, channel, args)) {
+            return isInvoke ? reply(false, 'Remote Access is in Read-Only mode.') : undefined;
+          }
+        }
+        if (!isInvoke) {
+          host.remoteSend(viewModule, view, channel, args);
+          return;
+        }
+        host.remoteInvoke(viewModule, view, channel, args).then(
+          (value) => reply(true, value === undefined ? null : value),
+          (err) => reply(false, (err as Error)?.message || String(err))
+        );
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private forwardToViewer(meta: ClientSocketMeta, view: number | null, m: RemoteViewerMessage): void {
+    if (view === null) return;
+    if (m.t === 'closed') meta.moduleViews.delete(view);
+    const ws = meta.ws;
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > MAX_WS_BUFFERED) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    let raw: string;
+    try {
+      raw = JSON.stringify({ type: 'mod:msg', view, msg: m });
+    } catch {
+      return; // not JSON-serialisable: the PC tab gets it, the phone can't
+    }
+    try {
+      ws.send(raw);
+    } catch {
+      // ignore
     }
   }
 
@@ -2222,6 +2473,12 @@ export class RemoteBridge extends EventEmitter {
 
     if (pathname === '/api/health') {
       this.sendJson(res, 200, { ok: true, app: 'vice' });
+      return;
+    }
+
+    // Mobile module pages: authorised by their view token (the sandboxed page sends no cookie).
+    if (pathname.startsWith('/m/')) {
+      this.serveModuleFile(req, res, pathname);
       return;
     }
 
@@ -2394,6 +2651,24 @@ export class RemoteBridge extends EventEmitter {
       }
       res.writeHead(200, { ...mediaHeaders, 'Content-Length': String(size) });
       pipeFile(res, target);
+      return;
+    }
+
+    // Icons of mobile modules for the phone's module list.
+    if (pathname === '/api/module-icon') {
+      const icon = this.moduleHost?.mobileIcon(urlObj.searchParams.get('id') || '') || null;
+      const ext = icon ? path.extname(icon).toLowerCase() : '';
+      if (!icon || !/^\.(png|svg|ico|jpe?g|webp|gif)$/.test(ext) || !fs.existsSync(icon)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Content-Security-Policy': 'sandbox',
+        'Cache-Control': 'private, max-age=300',
+      });
+      pipeFile(res, icon);
       return;
     }
 
@@ -2614,6 +2889,8 @@ export class RemoteBridge extends EventEmitter {
         if (!pathPolicy.resolveAllowed(root)) return [];
         return searchProjectFiles(root, String(args[1] || ''));
       }
+      case 'listMobileModules':
+        return this.listMobileModules(readOnly);
       case 'searchHistoryFullText':
         return searchHistoryFullText(
           this.settingsStore.get(),

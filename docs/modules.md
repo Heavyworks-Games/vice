@@ -59,6 +59,7 @@ and loads it as a local module.
   "uses": ["agent-tools"],
   "requires": { "steam-core": "^1.2.0" },
   "titlebar": { "icon": "titlebar.svg", "title": "Open Steam Pipe" },
+  "mobile": { "readOnly": ["api:status"] },
   "engines": { "vice": ">=0.1.0" }
 }
 ```
@@ -79,6 +80,7 @@ and loads it as a local module.
 | `requires` | no | **Hard** dependencies: `{ "<module id>": "<range>" }` (max 16), e.g. `{ "steam-core": "^1.2.0" }`. Ranges: `*`, `1.2.3` (exact), `>=1.2.3`, `^1.2.3`, `~1.2.3`. Installed automatically with the module; see [Dependencies](#dependencies). |
 | `backgroundStart` | no | `true`: start the backend with Vice (and when the module is enabled / installed) even when no tab is open — for hubs / services other modules call. Costs memory, use only when needed. Needs `backend`; shown as "Runs in background". |
 | `titlebar` | no | Opt-in button in Vice's title bar, left of Vice's own icons (after a divider). Clicking it opens / focuses the module's tab; a dot shows when the backend runs or crashed. `titlebar.icon` (relative png/svg/ico, drawn at 16px) defaults to `icon`; `titlebar.title` is the tooltip. Needs `ui`. Users can unpin it (right-click the button, or Module Library → the module → "Pinned to the title bar") and pin it again from the Modules menu. `"pinned": false` lists it in the Modules menu without pinning it until the user does. |
+| `mobile` | no | Opt-in: show the module's UI in Vice's phone app ([Remote Access](remote-access.md)). `true` or `{ "readOnly": [...] }`. Modules without it never appear on the phone. Needs `ui`. See [On the phone](#on-the-phone). |
 
 All paths are relative and must stay inside the module folder (no absolute, `..`, drive or UNC
 paths). Invalid manifests are rejected with a list of problems.
@@ -449,6 +451,36 @@ window.vice.send('channel', ...args)           // -> ipcMain.on('channel')
 const off = window.vice.on('channel', (...args) => {}) // <- webContents.send / vice.ui.send
 window.vice.theme / window.vice.getTheme() / window.vice.onTheme(cb)
 await window.vice.openExternal('https://...')
+```
+
+### On the phone
+
+A module with `"mobile"` in its manifest is listed under **Modules** in Vice's phone app, and
+opens there full screen. Modules without it are never shown on the phone, so existing modules stay
+PC-only until their author adds the flag.
+
+- The page is the same `ui.entry`, loaded from the PC through the Remote Access connection. Make it
+  work at phone width (about 360–430 px): e.g. a `@media (max-width: 640px)` layout.
+- `window.vice` works as on the PC (`invoke`, `send`, `on`, theme variables, `openExternal`) and
+  `window.vice.remote` is `true`; the document also gets `data-vice-remote="1"` and the class
+  `vice-mobile`. Hide things that only make sense at the PC (folder pickers, "open in Explorer",
+  opening terminals) when `window.vice.remote` is set: they would run on the PC, out of sight.
+- For the backend a phone viewer is one more open tab: `vice.ui.isOpen()` is true, `vice.ui.send()`
+  reaches it, and `event.sender.send()` answers just that phone. Its URL ends in `?remote=1`.
+- `ui.preload` does **not** run on the phone: use `window.vice` there.
+- The page runs sandboxed with an opaque origin: it can't read the phone app's cookies or call
+  Vice's Remote Access API, `localStorage` only lasts until the page is reloaded, and `fetch` to
+  your own files is cross-origin (allowed). Values sent to and from the backend go over JSON
+  (no `Date`, `Map`, `undefined` in arrays, ...).
+- **Read-only devices** (Remote Access in Read-Only mode) may only call what `mobile.readOnly`
+  lists: `"channel"` allows a whole channel, `"channel:method"` one method of a dispatcher channel
+  (`invoke('api', 'status', ...)` matches `"api:status"`). Everything else is refused with
+  "Remote Access is in Read-Only mode". A module with no `readOnly` entries is shown as needing full
+  control on read-only devices.
+- Disabling, uninstalling or reloading the module on the PC closes or reloads it on the phone.
+
+```json
+"mobile": { "readOnly": ["api:list", "api:get"] }
 ```
 
 ## 5. Porting an existing Electron app (step by step)

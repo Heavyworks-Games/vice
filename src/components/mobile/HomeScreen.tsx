@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight, Lock, MoreVertical, Plus, Search, X } from 'lucide-react';
-import type { HistoryItem, TerminalSession, WorkspaceFolder } from '../../shared/types';
+import type { HistoryItem, RemoteModuleInfo, TerminalSession, WorkspaceFolder } from '../../shared/types';
 import { ToolLogo } from '../ToolIcons';
 import { ViceLogo } from '../ViceLogo';
+import { ModuleIcon } from './ModuleView';
 import { folderName, relativeTime, sessionRank, sessionStatus } from './mobileUtils';
 import type { RemoteConnState } from '../../remote/webTransport';
 
@@ -10,9 +11,12 @@ interface HomeScreenProps {
   sessions: TerminalSession[];
   history: HistoryItem[];
   folders: WorkspaceFolder[];
+  /** Modules that opted in to the phone ("mobile" in vice-module.json). */
+  modules: RemoteModuleInfo[];
   connState: RemoteConnState;
   readOnly: boolean;
   onOpenSession: (id: string) => void;
+  onOpenModule: (id: string) => void;
   onResume: (item: HistoryItem) => void;
   onNew: () => void;
   onMenu: () => void;
@@ -52,9 +56,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   sessions,
   history,
   folders,
+  modules,
   connState,
   readOnly,
   onOpenSession,
+  onOpenModule,
   onResume,
   onNew,
   onMenu,
@@ -135,6 +141,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           )}
         </section>
+
+        {modules.length > 0 && !q && (
+          <section className="mx-section">
+            <h2 className="mx-section-title">Modules</h2>
+            <div className="mx-list-card">
+              {modules.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="mx-row"
+                  disabled={!m.usable}
+                  onClick={() => onOpenModule(m.id)}
+                >
+                  <span className="mx-avatar small mx-module-avatar">
+                    <ModuleIcon module={m} size={18} />
+                  </span>
+                  <span className="mx-row-main">
+                    <span className="mx-row-title">{m.title}</span>
+                    <span className="mx-row-sub">
+                      {m.usable ? m.description || 'Vice module' : 'Needs full control (this device is read-only)'}
+                    </span>
+                  </span>
+                  <span className="mx-row-side">
+                    <ChevronRight size={16} />
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         <section className="mx-section">
           <h2 className="mx-section-title">Recent chats</h2>

@@ -1298,6 +1298,8 @@ if (!gotSingleInstanceLock) {
     devMode: !app.isPackaged,
   });
   moduleManager.init();
+  // Modules with "mobile" in their manifest can be opened from the phone app.
+  remoteBridge.setModuleHost(moduleManager);
   createTray();
   createWindow();
   applySystemIntegrationSettings(settingsStore.get());

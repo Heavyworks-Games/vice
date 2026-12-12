@@ -64,6 +64,28 @@ import type {
 
 export type ModuleTerminalTool = 'claude' | 'codex' | 'agy' | 'shell';
 
+/** A module the phone app can open ("mobile" in its manifest). */
+export interface MobileModuleInfo {
+  id: string;
+  name: string;
+  title: string;
+  description?: string;
+  /** ui.entry, module-relative. */
+  entry: string;
+  /** mobile.readOnly: what a read-only device may still call. */
+  readOnly: string[];
+  hasIcon: boolean;
+}
+
+/** What a phone viewer receives: backend events, theme changes, and lifecycle. */
+export type RemoteViewerMessage =
+  | { t: 'event'; channel: string; args: unknown[] }
+  | { t: 'theme'; theme: ViceThemeInfo }
+  | { t: 'reload' }
+  | { t: 'closed' };
+
+export type RemoteViewerSink = (msg: RemoteViewerMessage) => void;
+
 export interface ModuleManagerDeps {
   getMainWindow: () => BrowserWindow | null;
   getSettings: () => Readonly<AppSettings>;
@@ -260,6 +282,10 @@ export class ModuleManager {
   private readonly registry: ModuleRegistry;
   private readonly runtimes = new Map<string, ModuleRuntime>();
   private readonly guests = new Map<string, Set<WebContents>>();
+  /** Module tabs open on the phone: module id -> viewer id (negative) -> where its events go. */
+  private readonly remoteViewers = new Map<string, Map<number, RemoteViewerSink>>();
+  private nextRemoteViewerId = -1;
+  private readonly mobileListeners = new Set<() => void>();
   private readonly updates = new Map<string, { updateAvailable: boolean; latestCommit?: string; latestVersion?: string }>();
   private readonly viewRequestedAt = new Map<string, number>();
   private readonly pickedPaths = new Map<string, Set<string>>();
@@ -485,6 +511,7 @@ export class ModuleManager {
     this.changedTimer = setTimeout(() => {
       this.changedTimer = null;
       this.sendToRenderer('modules:changed', this.list());
+      for (const cb of this.mobileListeners) cb();
       this.pushModulesToHosts();
       this.activity.refreshIcons();
     }, 40);
@@ -609,6 +636,15 @@ export class ModuleManager {
     for (const set of this.guests.values()) {
       for (const wc of set) if (!wc.isDestroyed()) wc.send('vice-module:theme', theme);
     }
+    for (const set of this.remoteViewers.values()) {
+      for (const sink of set.values()) {
+        try {
+          sink({ t: 'theme', theme });
+        } catch {
+          /* phone gone */
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -692,9 +728,19 @@ export class ModuleManager {
       viceVersion: app.getVersion(),
       userPaths,
       uiUrl: manifest.ui ? `${MODULE_SCHEME}://${id}/${manifest.ui.entry}` : '',
-      guests: Array.from(this.guests.get(id) || [])
-        .filter((wc) => !wc.isDestroyed())
-        .map((wc) => ({ guestId: wc.id, url: wc.getURL(), loaded: !wc.isLoading() })),
+      guests: [
+        ...Array.from(this.guests.get(id) || [])
+          .filter((wc) => !wc.isDestroyed())
+          .map((wc) => ({ guestId: wc.id, url: wc.getURL(), loaded: !wc.isLoading() })),
+        // Phone viewers already showing the page.
+        ...(manifest.mobile && manifest.ui
+          ? Array.from(this.remoteViewers.get(id)?.keys() || []).map((guestId) => ({
+              guestId,
+              url: this.remoteUrl(id, manifest),
+              loaded: true,
+            }))
+          : []),
+      ],
       modules: this.hostModuleList(),
       viceExecutable: process.execPath,
     };
@@ -711,6 +757,17 @@ export class ModuleManager {
   }
 
   private uiSend(id: string, channel: string, args: unknown[], target?: number): void {
+    const viewers = this.remoteViewers.get(id);
+    if (viewers) {
+      for (const [viewerId, sink] of viewers) {
+        if (typeof target === 'number' && viewerId !== target) continue;
+        try {
+          sink({ t: 'event', channel, args });
+        } catch (err) {
+          console.warn(`[modules] ${id}: could not deliver '${channel}' to the phone: ${errMessage(err)}`);
+        }
+      }
+    }
     const set = this.guests.get(id);
     if (!set) return;
     for (const wc of set) {
@@ -786,6 +843,7 @@ export class ModuleManager {
         return null;
       case 'ui.reload':
         for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+        this.signalRemoteViewers(id, 'reload');
         return null;
       case 'notify': {
         if (!this.hasPermission(id, 'notifications')) {
@@ -1530,6 +1588,120 @@ export class ModuleManager {
       partition: modulePartition(id),
       iconUrl: this.iconUrlFor(this.dirOf(entry), manifest),
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phone viewers (Remote Access). Only modules with "mobile" in vice-module.json are offered.
+  // A viewer is a module tab on the phone: the backend sees it as one more UI guest (negative
+  // ids never clash with WebContents ids), so vice.ui.isOpen(), event.sender.send() and
+  // vice.ui.send() reach it like a PC tab.
+  // ---------------------------------------------------------------------------
+
+  private mobileModule(id: string): { entry: ModuleStateEntry; manifest: ViceModuleManifest } | null {
+    const entry = this.store.get(id);
+    if (!entry || !entry.enabled) return null;
+    const manifest = this.tryManifest(entry).manifest;
+    if (!manifest?.ui || !manifest.mobile) return null;
+    return { entry, manifest };
+  }
+
+  /** Enabled modules that opted in to the phone app. */
+  listMobile(): MobileModuleInfo[] {
+    const out: MobileModuleInfo[] = [];
+    for (const e of this.store.list()) {
+      const m = this.mobileModule(e.id);
+      if (!m) continue;
+      const { manifest } = m;
+      out.push({
+        id: e.id,
+        name: manifest.name,
+        title: manifest.ui!.title || manifest.name,
+        description: manifest.description,
+        entry: manifest.ui!.entry,
+        readOnly: manifest.mobile!.readOnly || [],
+        hasIcon: Boolean(manifest.icon && resolveInsideModule(this.dirOf(m.entry), manifest.icon)),
+      });
+    }
+    return out;
+  }
+
+  /** Called (debounced) whenever modules change, so the phone can refresh its list. */
+  onModulesChanged(cb: () => void): () => void {
+    this.mobileListeners.add(cb);
+    return () => this.mobileListeners.delete(cb);
+  }
+
+  /** A file of a mobile module (module-relative path), or null when not allowed / not found. */
+  mobileFile(id: string, rel: string): string | null {
+    const m = this.mobileModule(id);
+    return m ? resolveInsideModule(this.dirOf(m.entry), rel) : null;
+  }
+
+  mobileIcon(id: string): string | null {
+    const m = this.mobileModule(id);
+    return m?.manifest.icon ? resolveInsideModule(this.dirOf(m.entry), m.manifest.icon) : null;
+  }
+
+  private remoteUrl(id: string, manifest: ViceModuleManifest): string {
+    return `${MODULE_SCHEME}://${id}/${manifest.ui!.entry.split('/').map(encodeURIComponent).join('/')}?remote=1`;
+  }
+
+  /** Opens a phone viewer; returns its id, or null when the module is not available on the phone. */
+  attachRemoteViewer(id: string, sink: RemoteViewerSink): number | null {
+    const m = this.mobileModule(id);
+    if (!m) return null;
+    const viewerId = this.nextRemoteViewerId--;
+    let set = this.remoteViewers.get(id);
+    if (!set) {
+      set = new Map();
+      this.remoteViewers.set(id, set);
+    }
+    set.set(viewerId, sink);
+    const rt = this.runtimeFor(id);
+    rt.notify({ t: 'ui-attached', guestId: viewerId, url: this.remoteUrl(id, m.manifest) });
+    if (m.manifest.backend && !rt.running) this.startBackend(id).catch(() => {});
+    return viewerId;
+  }
+
+  /** The phone finished loading the viewer's page (the backend's did-finish-load). */
+  remoteViewerLoaded(id: string, viewerId: number): void {
+    const m = this.mobileModule(id);
+    if (!m || !this.remoteViewers.get(id)?.has(viewerId)) return;
+    this.runtimes.get(id)?.notify({ t: 'ui-loaded', guestId: viewerId, url: this.remoteUrl(id, m.manifest) });
+  }
+
+  detachRemoteViewer(id: string, viewerId: number): void {
+    const set = this.remoteViewers.get(id);
+    if (!set?.delete(viewerId)) return;
+    if (!set.size) this.remoteViewers.delete(id);
+    this.runtimes.get(id)?.notify({ t: 'ui-detached', guestId: viewerId });
+  }
+
+  async remoteInvoke(id: string, viewerId: number, channel: string, args: unknown[]): Promise<unknown> {
+    const m = this.mobileModule(id);
+    if (!m || !this.remoteViewers.get(id)?.has(viewerId)) throw new Error('This module view is closed.');
+    if (!m.manifest.backend) throw new Error(`No handler registered for '${channel}' (this module has no backend).`);
+    return this.runtimeFor(id).invoke(channel, args, viewerId, this.remoteUrl(id, m.manifest));
+  }
+
+  remoteSend(id: string, viewerId: number, channel: string, args: unknown[]): void {
+    const m = this.mobileModule(id);
+    if (!m?.manifest.backend || !this.remoteViewers.get(id)?.has(viewerId)) return;
+    this.runtimeFor(id).send(channel, args, viewerId, this.remoteUrl(id, m.manifest)).catch(() => {});
+  }
+
+  /** Tell a module's phone viewers to reload, or close them (module disabled / uninstalled). */
+  private signalRemoteViewers(id: string, kind: 'reload' | 'closed'): void {
+    const set = this.remoteViewers.get(id);
+    if (!set) return;
+    for (const [viewerId, sink] of Array.from(set)) {
+      try {
+        sink({ t: kind });
+      } catch {
+        /* phone gone */
+      }
+      if (kind === 'closed') this.detachRemoteViewer(id, viewerId);
+    }
   }
 
   private async pickFolder(title: string, create: boolean): Promise<string | null> {
@@ -2289,6 +2461,8 @@ export class ModuleManager {
         const hasTab = (this.guests.get(id)?.size ?? 0) > 0;
         if (finalManifest.backend && (startsInBackground(finalManifest) || hasTab)) this.startBackend(id).catch(() => {});
         for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+        // The new version may have dropped "mobile": then the phone closes its view.
+        this.signalRemoteViewers(id, finalManifest.mobile && finalManifest.ui ? 'reload' : 'closed');
       }
       this.emitChanged();
       return this.get(id);
@@ -2344,6 +2518,7 @@ export class ModuleManager {
       this.updates.delete(id);
       this.pickedPaths.delete(id);
       for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
+      this.signalRemoteViewers(id, 'closed');
     } finally {
       this.busy.delete(id);
       this.emitChanged();
@@ -2437,6 +2612,7 @@ export class ModuleManager {
     if (!this.store.get(id)) return;
     this.store.patch(id, { enabled: false });
     this.activity.clearModule(id);
+    this.signalRemoteViewers(id, 'closed');
     await this.runtimes.get(id)?.stop();
     for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.loadURL('about:blank').catch(() => {});
     this.emitChanged();
@@ -2482,6 +2658,7 @@ export class ModuleManager {
       if (rt.running || hasTab || startsInBackground(manifest) || rt.state === 'crashed') await rt.restart();
     }
     for (const wc of this.guests.get(id) || []) if (!wc.isDestroyed()) wc.reloadIgnoringCache();
+    this.signalRemoteViewers(id, entry.enabled && manifest.mobile && manifest.ui ? 'reload' : 'closed');
   }
 
   async openFolder(id: string): Promise<void> {

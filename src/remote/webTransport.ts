@@ -1,4 +1,4 @@
-import type { RemoteAccessStatus, TermDeskAPI, TerminalSession } from '../shared/types';
+import type { RemoteAccessStatus, RemoteModuleInfo, TermDeskAPI, TerminalSession } from '../shared/types';
 
 export type RemoteConnState = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
@@ -46,6 +46,77 @@ export function subscribeRemoteClientState(cb: StateListener): () => void {
     stateListeners.delete(cb);
   };
 }
+
+// --- Vice Modules on the phone ("mobile" in vice-module.json) ------------------------------
+
+/** What a module view on the phone receives from the PC. */
+export type RemoteViewerMessage =
+  | { t: 'event'; channel: string; args: unknown[] }
+  | { t: 'theme'; theme: unknown }
+  | { t: 'reload' }
+  | { t: 'closed'; lost?: boolean };
+
+let wsSend: ((payload: unknown) => boolean) | null = null;
+let modReqSeq = 0;
+const modPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }>();
+const modViewListeners = new Map<number, Set<(m: RemoteViewerMessage) => void>>();
+const modListListeners = new Set<() => void>();
+
+function modRequest<T>(payload: Record<string, unknown>, timeoutMs = 120000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const req = ++modReqSeq;
+    const timer = window.setTimeout(() => {
+      modPending.delete(req);
+      reject(new Error('Your PC did not answer in time.'));
+    }, timeoutMs);
+    modPending.set(req, { resolve: resolve as (v: unknown) => void, reject, timer });
+    if (!wsSend || !wsSend({ ...payload, req })) {
+      window.clearTimeout(timer);
+      modPending.delete(req);
+      reject(new Error('Not connected to your PC.'));
+    }
+  });
+}
+
+/** The socket dropped: every open module view is gone on the PC side. */
+function dropModuleState(): void {
+  for (const [req, p] of modPending) {
+    window.clearTimeout(p.timer);
+    p.reject(new Error('The connection to your PC was lost.'));
+    modPending.delete(req);
+  }
+  for (const set of modViewListeners.values()) for (const fn of Array.from(set)) fn({ t: 'closed', lost: true });
+  modViewListeners.clear();
+}
+
+export const remoteModules = {
+  list: () => callRpc<RemoteModuleInfo[]>('listMobileModules'),
+  open: (id: string) => modRequest<{ view: number; url: string; title: string }>({ type: 'mod:open', id }, 30000),
+  close: (view: number) => {
+    modViewListeners.delete(view);
+    wsSend?.({ type: 'mod:close', view });
+  },
+  loaded: (view: number) => void wsSend?.({ type: 'mod:loaded', view }),
+  invoke: (view: number, channel: string, args: unknown[]) => modRequest<unknown>({ type: 'mod:invoke', view, channel, args }),
+  send: (view: number, channel: string, args: unknown[]) => void wsSend?.({ type: 'mod:send', view, channel, args }),
+  onMessage: (view: number, cb: (m: RemoteViewerMessage) => void) => {
+    let set = modViewListeners.get(view);
+    if (!set) {
+      set = new Set();
+      modViewListeners.set(view, set);
+    }
+    set.add(cb);
+    return () => {
+      modViewListeners.get(view)?.delete(cb);
+    };
+  },
+  onListChanged: (cb: () => void) => {
+    modListListeners.add(cb);
+    return () => {
+      modListListeners.delete(cb);
+    };
+  },
+};
 
 async function callRpc<T>(method: string, ...args: unknown[]): Promise<T> {
   const res = await fetch('/api/rpc', {
@@ -129,6 +200,8 @@ export function installRemoteBrowserTransport(): void {
   const abandonAndReconnect = (socket: WebSocket) => {
     if (ws !== socket) return;
     ws = null;
+    wsSend = null;
+    dropModuleState();
     if (pingTimer) {
       window.clearInterval(pingTimer);
       pingTimer = null;
@@ -183,6 +256,15 @@ export function installRemoteBrowserTransport(): void {
         everConnected = true;
         backoffMs = 1000;
         clientState.connState = 'connected';
+        wsSend = (payload) => {
+          if (ws !== socket || socket.readyState !== WebSocket.OPEN) return false;
+          try {
+            socket.send(JSON.stringify(payload));
+            return true;
+          } catch {
+            return false;
+          }
+        };
         if (wasReconnect) clientState.reconnectCount += 1;
         notifyState();
 
@@ -199,6 +281,26 @@ export function installRemoteBrowserTransport(): void {
           if (msg.type === 'remote:meta') {
             clientState.readOnly = Boolean(msg.readOnly);
             notifyState();
+            return;
+          }
+          if (msg.type === 'mod:result') {
+            const p = modPending.get(Number(msg.req));
+            if (!p) return;
+            modPending.delete(Number(msg.req));
+            window.clearTimeout(p.timer);
+            if (msg.ok) p.resolve(msg.value);
+            else p.reject(new Error(String(msg.error || 'Module error')));
+            return;
+          }
+          if (msg.type === 'mod:msg') {
+            const view = Number(msg.view);
+            const m = msg.msg as RemoteViewerMessage;
+            for (const fn of Array.from(modViewListeners.get(view) || [])) fn(m);
+            if (m && m.t === 'closed') modViewListeners.delete(view);
+            return;
+          }
+          if (msg.type === 'mod:changed') {
+            for (const fn of Array.from(modListListeners)) fn();
             return;
           }
           if (msg.type === 'pty:data') {
@@ -239,6 +341,8 @@ export function installRemoteBrowserTransport(): void {
         // replacement, so leave them alone.
         if (ws !== socket) return;
         ws = null;
+        wsSend = null;
+        dropModuleState();
         if (pingTimer) {
           window.clearInterval(pingTimer);
           pingTimer = null;

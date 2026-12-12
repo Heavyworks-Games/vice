@@ -267,6 +267,32 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
     }
   }
 
+  if (m.mobile !== undefined && m.mobile !== false) {
+    if (m.mobile === true) {
+      if (!out.ui) problems.push('"mobile" needs a "ui".');
+      else out.mobile = {};
+    } else if (!m.mobile || typeof m.mobile !== 'object' || Array.isArray(m.mobile)) {
+      problems.push('"mobile" must be true or an object ({ "readOnly": ["api:list"] }).');
+    } else {
+      const mob = m.mobile as Record<string, unknown>;
+      const mobOut: NonNullable<ViceModuleManifest['mobile']> = {};
+      if (mob.readOnly !== undefined) {
+        const ro = mob.readOnly;
+        if (
+          !Array.isArray(ro) ||
+          ro.length > 64 ||
+          ro.some((c) => typeof c !== 'string' || !c.trim() || c.length > 256 || /[\r\n\0]/.test(c))
+        ) {
+          problems.push('"mobile.readOnly" must be at most 64 channel names ("channel" or "channel:method").');
+        } else if (ro.length) {
+          mobOut.readOnly = Array.from(new Set((ro as string[]).map((c) => c.trim())));
+        }
+      }
+      if (!out.ui) problems.push('"mobile" needs a "ui".');
+      else out.mobile = mobOut;
+    }
+  }
+
   if (problems.length > 0) {
     throw new ManifestError(`Invalid ${MANIFEST_FILE}:\n- ${problems.join('\n- ')}`);
   }

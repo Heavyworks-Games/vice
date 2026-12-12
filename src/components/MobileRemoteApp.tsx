@@ -16,12 +16,14 @@ import type {
   AppSettings,
   HistoryItem,
   PreviewTab,
+  RemoteModuleInfo,
   TerminalSession,
   ToolKind,
   WorkspaceFolder,
 } from '../shared/types';
 import { getTerminalTheme, setCustomThemes } from '../shared/themes';
 import {
+  remoteModules,
   setRemoteFitToPhone,
   subscribeRemoteClientState,
   type RemoteClientState,
@@ -32,6 +34,7 @@ import { ChatView } from './mobile/ChatView';
 import { TerminalView } from './mobile/TerminalView';
 import { Composer } from './mobile/Composer';
 import { ConnDot, HomeScreen } from './mobile/HomeScreen';
+import { ModuleView } from './mobile/ModuleView';
 import { NewSessionSheet, Sheet, SheetAction } from './mobile/Sheets';
 import { TOOL_LABEL, folderName, sendPrompt, sessionStatus } from './mobile/mobileUtils';
 import './mobile/mobile.css';
@@ -40,7 +43,10 @@ interface MobileRemoteAppProps {
   onSwitchToDesktop: () => void;
 }
 
-type Route = { screen: 'home' } | { screen: 'session'; id: string; view: 'chat' | 'terminal' };
+type Route =
+  | { screen: 'home' }
+  | { screen: 'session'; id: string; view: 'chat' | 'terminal' }
+  | { screen: 'module'; id: string };
 type SheetKind = null | 'new' | 'home-menu' | 'session-menu';
 
 const MONO = "'Cascadia Code', 'JetBrains Mono', ui-monospace, Menlo, monospace";
@@ -78,6 +84,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   const [sessions, setSessions] = useState<TerminalSession[]>([]);
   const [folders, setFolders] = useState<WorkspaceFolder[]>([]);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [modules, setModules] = useState<RemoteModuleInfo[]>([]);
   const [route, setRoute] = useState<Route>({ screen: 'home' });
   const [preview, setPreview] = useState<PreviewTab | null>(null);
   const [sheet, setSheet] = useState<SheetKind>(null);
@@ -104,6 +111,10 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
     ]);
     if (s) setSettings(s);
     if (list) setSessions(list);
+    remoteModules
+      .list()
+      .then(setModules)
+      .catch(() => {});
     // History scans can be slow on big machines; never block the session list on them.
     window.termdesk
       .scanHistory()
@@ -117,6 +128,18 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   useEffect(() => {
     refreshAll();
   }, [refreshAll, conn.reconnectCount]);
+
+  // Modules turned on / off / updated on the PC.
+  useEffect(
+    () =>
+      remoteModules.onListChanged(() => {
+        remoteModules
+          .list()
+          .then(setModules)
+          .catch(() => {});
+      }),
+    []
+  );
 
   useEffect(() => {
     const offStatus = window.termdesk.onSessionStatus((u) =>
@@ -144,7 +167,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
     const onPop = () => {
       if (sheetRef.current) setSheet(null);
       else if (previewRef.current) setPreview(null);
-      else if (routeRef.current.screen === 'session') setRoute({ screen: 'home' });
+      else if (routeRef.current.screen !== 'home') setRoute({ screen: 'home' });
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -158,6 +181,14 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
     setRoute((cur) => {
       if (cur.screen === 'home') pushNav();
       return { screen: 'session', id, view };
+    });
+  }, []);
+
+  const openModule = useCallback((id: string) => {
+    setSheet(null);
+    setRoute((cur) => {
+      if (cur.screen === 'home') pushNav();
+      return { screen: 'module', id };
     });
   }, []);
 
@@ -230,6 +261,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   };
 
   const active = route.screen === 'session' ? sessions.find((s) => s.id === route.id) || null : null;
+  const activeModule = route.screen === 'module' ? modules.find((m) => m.id === route.id) || null : null;
 
   const send = useCallback(
     (text: string) => {
@@ -302,14 +334,24 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
         </div>
       )}
 
-      {route.screen === 'home' || !active ? (
+      {activeModule ? (
+        <ModuleView
+          module={activeModule}
+          connected={conn.connState === 'connected'}
+          reconnectCount={conn.reconnectCount}
+          onBack={back}
+          onToast={showToast}
+        />
+      ) : route.screen !== 'session' || !active ? (
         <HomeScreen
           sessions={sessions}
           history={history}
           folders={folders}
+          modules={modules}
           connState={conn.connState}
           readOnly={conn.readOnly}
           onOpenSession={(id) => openSession(id)}
+          onOpenModule={openModule}
           onResume={resume}
           onNew={() => openSheet('new')}
           onMenu={() => openSheet('home-menu')}

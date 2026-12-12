@@ -1448,3 +1448,34 @@
     transition: none !important;
   }
 }
+
+/* --- Vice Modules on the phone ------------------------------------------------------- */
+.mx-module-avatar {
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}
+.mx-module-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  display: block;
+  background: var(--bg-root);
+}
+.mx-module-msg {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+.mx-module-msg p {
+  margin: 0;
+  max-width: 320px;
+  color: var(--text-secondary);
+}
