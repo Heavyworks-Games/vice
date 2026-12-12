@@ -74,7 +74,7 @@ and loads it as a local module.
 | `ui.entry` | one of backend/ui | Relative path to the tab's HTML page, served as `vice-module://<id>/<entry>`. |
 | `ui.preload` | no | Electron-style preload (`contextBridge` + `ipcRenderer`) for the tab. |
 | `ui.title` | no | Tab title (defaults to `name`). |
-| `ui.multiInstance` | no | Allow several tabs of the module (default: focus the existing tab). |
+| `ui.multiInstance` | no | `true`: each click on the module icon opens a new tab, like a new chat (use it when every tab keeps its own project / item). Default: a click focuses the existing tab. Ctrl / middle click always opens a new tab; a module asking to show itself (`vice.ui.open()`, `win.show()`) focuses an existing tab either way. |
 | `permissions` | no | `terminal`, `notifications`, `network`, `filesystem`, `shell` (see below). |
 | `uses` | no | **Optional** (soft) dependencies: other module ids this module can work with (max 16), e.g. `["agent-tools"]`. Offered as opt-in add-ons (unchecked) when the user installs the module and shown as "Works with" in the Module Library. The module must keep working when they are not installed — check with `vice.modules.isAvailable()` (see [Module to module](#module-to-module) and [Dependencies](#dependencies)). |
 | `requires` | no | **Hard** dependencies: `{ "<module id>": "<range>" }` (max 16), e.g. `{ "steam-core": "^1.2.0" }`. Ranges: `*`, `1.2.3` (exact), `>=1.2.3`, `^1.2.3`, `~1.2.3`. Installed automatically with the module; see [Dependencies](#dependencies). |

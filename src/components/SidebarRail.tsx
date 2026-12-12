@@ -8,7 +8,8 @@ interface SidebarRailProps {
   /** Whether the chat panel next to the rail is open. */
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  onOpenModule?: (moduleId: string) => void;
+  /** `newTab`: Ctrl / middle click asks for another tab even when the module already has one. */
+  onOpenModule?: (moduleId: string, opts?: { newTab?: boolean }) => void;
   onOpenModuleLibrary?: () => void;
 }
 
@@ -38,7 +39,13 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({ modules, sidebarOpen, 
             className={`sb-rail-btn module ${m.state === 'crashed' ? 'crashed' : ''}`}
             data-tip={m.state === 'crashed' ? `${name} (crashed)` : name}
             aria-label={`Open ${name}`}
-            onClick={() => onOpenModule(m.id)}
+            onClick={(e) => onOpenModule(m.id, e.ctrlKey || e.metaKey ? { newTab: true } : undefined)}
+            onMouseDown={(e) => {
+              if (e.button === 1) e.preventDefault(); // no autoscroll on middle click
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) onOpenModule(m.id, { newTab: true });
+            }}
           >
             <ModuleIcon id={m.id} iconUrl={m.iconUrl} size={26} />
           </button>

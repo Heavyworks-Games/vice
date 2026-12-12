@@ -2165,18 +2165,21 @@ export default function App() {
   }, []);
 
   /**
-   * Opens a module's tab. Single-instance modules (default) focus their existing tab; a
-   * `ui.multiInstance` module gets a new tab each time. Placement follows the other launchers
+   * Opens a module's tab. `newTab` says what to do when the module already has a tab:
+   * true = open another one (Ctrl / middle click), false = focus it (a module or agent asking to
+   * show itself), undefined = the module's choice: a `ui.multiInstance` module gets a new tab on
+   * each click, like a new chat; others focus theirs. Placement follows the other launchers
    * (focused group, `inNewPane` split, or an explicit group).
    */
   const openModuleTab = useCallback(
-    (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string; cwd?: string }) => {
+    (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string; cwd?: string; newTab?: boolean }) => {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
       // a companion tab (bound to one chat) is not "the" tab of the module: reuse the free one
       const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId && !t.context?.sessionId);
       // Opened from a launcher for a folder: tell the module (vice.on('launch', { cwd }))
       if (opts?.cwd !== undefined) modulesApi?.launch?.(moduleId, { cwd: opts.cwd }).catch(() => {});
-      if (existing && !mod?.manifest.ui?.multiInstance) {
+      const newTab = opts?.newTab ?? Boolean(mod?.manifest.ui?.multiInstance);
+      if (existing && !newTab) {
         showSessionInDock(existing.id, opts);
         return;
       }
@@ -2254,7 +2257,7 @@ export default function App() {
       unsubOpen = modulesApi.onOpenRequest(({ id }) => {
         if (!id) return;
         // A request can race the onChanged that installed the module
-        const run = () => openModuleTabRef.current(id);
+        const run = () => openModuleTabRef.current(id, { newTab: false });
         if (installedModulesRef.current.some((m) => m.id === id)) run();
         else refreshModules().then(run).catch(run);
       });
@@ -2538,7 +2541,7 @@ export default function App() {
   const openModuleFromSidebar = useMemo(
     () =>
       modulesApi
-        ? (id: string, opts?: { inNewPane?: boolean; cwd?: string }) => {
+        ? (id: string, opts?: { inNewPane?: boolean; cwd?: string; newTab?: boolean }) => {
             const mod = installedModules.find((m) => m.id === id);
             if (opts?.cwd !== undefined && mod?.manifest.ui?.companion) void launchModuleWithCompanion(id, opts.cwd);
             else openModuleTab(id, opts);
@@ -4831,12 +4834,12 @@ export default function App() {
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onOpenModule={
             openModuleFromSidebar
-              ? (id) => {
+              ? (id, opts) => {
                   // A module that pairs with a chat (Crew): the rail opens (or focuses) its one tab,
                   // where all its work is; starting a new pair stays in the New menu.
                   const mod = installedModules.find((m) => m.id === id);
-                  if (mod?.manifest.ui?.companion) openModuleTab(id);
-                  else openModuleFromSidebar(id, { cwd: selectedFolder || '' });
+                  if (mod?.manifest.ui?.companion) openModuleTab(id, { newTab: false });
+                  else openModuleFromSidebar(id, { cwd: selectedFolder || '', newTab: opts?.newTab });
                 }
               : undefined
           }
