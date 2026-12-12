@@ -7,6 +7,7 @@ import { FileStatCache, writeFileAtomicSync } from './fsUtil';
 import { isInsideRoot, isStrictChildOf, isUncOrDevicePath } from './pathPolicy';
 import { isMaskedSecret } from '../../src/shared/types';
 import { sanitizeCustomThemes } from '../../src/shared/customThemes';
+import { sanitizeModuleRail } from '../../src/shared/moduleRail';
 import type {
   ClaudeProfilePatch,
 AppSettings,
@@ -90,6 +91,7 @@ const RENDERER_SETTABLE_KEYS = new Set<keyof AppSettings>([
   'uiScale',
   'explorerContextMenu',
   'paneInfoInStatusBar',
+  'moduleRail',
 ]);
 
 /** 0 = auto (picked from the display), otherwise a zoom factor clamped to 0.8-1.6. */
@@ -210,6 +212,12 @@ export function sanitizeRendererSettingsPatch(input: unknown): {
         continue;
       }
       patch[key] = sanitizeCustomThemes(value);
+    } else if (key === 'moduleRail') {
+      if (!Array.isArray(value)) {
+        rejected.push(rawKey);
+        continue;
+      }
+      patch[key] = sanitizeModuleRail(value);
     } else if (key === 'chatAliases' || key === 'savedWorkspace') {
       if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
         rejected.push(rawKey);
@@ -591,6 +599,7 @@ export class SettingsStore {
       uiScale: normalizeUiScale(parsed.uiScale),
       explorerContextMenu: parsed.explorerContextMenu !== false,
       paneInfoInStatusBar: parsed.paneInfoInStatusBar !== false,
+      moduleRail: sanitizeModuleRail(parsed.moduleRail),
       remoteAccess: {
         ...createDefaultRemoteSettings(),
         // keeps deviceSessions / lanBindAddress and any other remote fields as stored

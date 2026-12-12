@@ -93,6 +93,7 @@ import {
 } from './shared/dockTree';
 import { findRelocationCandidate, Sidebar } from './components/Sidebar';
 import { SidebarRail } from './components/SidebarRail';
+import type { ModuleRailEntry } from './shared/moduleRail';
 import { STATUSBAR_PANE_SLOT_ID, TABBAR_ACTIONS_ID, TerminalPane } from './components/TerminalPane';
 import { PreviewFileIcon, PreviewPane } from './components/PreviewPane';
 import { GitDiffPane } from './components/GitDiffPane';
@@ -2692,6 +2693,14 @@ export default function App() {
     []
   );
 
+  const handleModuleRailChange = useCallback((moduleRail: ModuleRailEntry[]) => {
+    setSettings((prev) => (prev ? { ...prev, moduleRail } : prev));
+    window.termdesk
+      .updateSettings({ moduleRail })
+      .then(setSettings)
+      .catch(() => {});
+  }, []);
+
   const handleDeletePreset = useCallback((id: string) => {
     const existing = settingsRef.current?.workspacePresets || [];
     const nextPresets = existing.filter((p) => p.id !== id);
@@ -4844,6 +4853,8 @@ export default function App() {
               : undefined
           }
           onOpenModuleLibrary={!isRemoteBrowser ? () => openModuleLibrary() : undefined}
+          layout={settings?.moduleRail}
+          onLayoutChange={settings ? handleModuleRailChange : undefined}
         />
         {sidebarShown && (
           <>

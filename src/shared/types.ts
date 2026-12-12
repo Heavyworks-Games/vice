@@ -1,5 +1,6 @@
 import type { PreviewFileKind } from './filePreview';
 import type { CustomThemeDef } from './customThemes';
+import type { ModuleRailEntry } from './moduleRail';
 
 export type { PreviewFileKind };
 
@@ -444,6 +445,8 @@ export interface AppSettings {
   explorerContextMenu?: boolean;
   /** The focused pane's chips (account, branch, context) and Prompts / Find live in the status bar instead of the tab bar (default true). */
   paneInfoInStatusBar?: boolean;
+  /** Order of the module rail and its folders (see shared/moduleRail.ts). */
+  moduleRail?: ModuleRailEntry[];
 }
 
 export interface HistoryScanResult {
