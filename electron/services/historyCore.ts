@@ -169,6 +169,10 @@ interface ClaudeSummaryState {
   model: string;
   messageCount: number;
   tsMax: number;
+  /** Lines written by a headless run (`claude -p`: entrypoint sdk-*). */
+  headless: boolean;
+  /** Lines written by an interactive run (e.g. a headless session later resumed by hand). */
+  interactive: boolean;
 }
 
 function claudeSummaryLine(line: string, s: ClaudeSummaryState): void {
@@ -181,6 +185,10 @@ function claudeSummaryLine(line: string, s: ClaudeSummaryState): void {
   }
   if (obj.isSidechain === true) return;
 
+  if (typeof obj.entrypoint === 'string') {
+    if (obj.entrypoint.startsWith('sdk')) s.headless = true;
+    else s.interactive = true;
+  }
   if (!s.cwd && typeof obj.cwd === 'string' && obj.cwd.trim()) {
     s.cwd = normalizeWinPath(obj.cwd);
   }
@@ -225,6 +233,8 @@ const claudeReader = new IncrementalJsonlReader<ClaudeSummaryState>({
     model: '',
     messageCount: 0,
     tsMax: 0,
+    headless: false,
+    interactive: false,
   }),
   onLine: claudeSummaryLine,
   maxEntries: 50_000,
@@ -265,6 +275,9 @@ function scanClaudeProfileHistory(
         if (stat.size === 0) continue;
         const s = claudeReader.readSync(filePath);
         if (!s) continue;
+        // Headless runs (`claude -p` from Autopilot legs, scripts, modules) are not chats.
+        // Once someone resumes one interactively ("Take over in a chat") it shows up.
+        if (s.headless && !s.interactive) continue;
 
         const title = s.customTitle || s.aiTitle || s.summaryTitle || s.firstUserPrompt;
         // Skip empty/system-only sessions that never had a user turn or title
@@ -969,7 +982,8 @@ async function scanCodexHistory(errors: string[], seenFiles: Set<string>): Promi
 // ---------------------------------------------------------------------------
 
 // v2: Claude state gained aiTitle — old entries were read past their ai-title lines.
-const PERSIST_VERSION = 2;
+// v3: Claude state gained headless/interactive (entrypoint) — hides `claude -p` sessions.
+const PERSIST_VERSION = 3;
 let persistFile: string | null = null;
 let persistedRevision = -1;
 let persistTimer: NodeJS.Timeout | null = null;
