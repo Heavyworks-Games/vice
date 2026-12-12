@@ -174,6 +174,15 @@ interface FeedFileState {
   lineNo: number;
 }
 
+const COMPACT_NOTICE = 'Context compacted: Claude continues from a summary';
+
+/** A short notice line; the same notice twice in a row (a summary split over entries) shows once. */
+function pushNotice(s: FeedFileState, id: string, text: string, timestamp?: number): void {
+  const last = s.messages[s.messages.length - 1];
+  if (last && last.role === 'notice' && last.text === text) return;
+  s.messages.push({ id, role: 'notice', text, timestamp });
+}
+
 const FEED_MAX_MESSAGES = 60;
 const FEED_KEEP_MESSAGES = 120;
 
@@ -223,6 +232,12 @@ function feedLine(rawLine: string, s: FeedFileState): void {
   }
 
   if (obj.type === 'user') {
+    // Claude Code stores the summary it writes when the context is compacted as a user message
+    // (not isMeta): show one short notice, not a wall of text in the user's own bubble.
+    if (obj.isCompactSummary === true) {
+      pushNotice(s, String(obj.uuid || `c-${i}`), COMPACT_NOTICE, ts);
+      return;
+    }
     let text = '';
     if (typeof content === 'string') {
       text = stripInjectedTags(content);
@@ -246,6 +261,15 @@ function feedLine(rawLine: string, s: FeedFileState): void {
       return;
     }
     if (!text) return;
+    // older transcripts carry no isCompactSummary flag; "[Request interrupted…]" is written by the CLI
+    if (text.startsWith('This session is being continued from a previous conversation')) {
+      pushNotice(s, String(obj.uuid || `c-${i}`), COMPACT_NOTICE, ts);
+      return;
+    }
+    if (/^\[Request interrupted by user[^\]]*\]$/.test(text)) {
+      pushNotice(s, String(obj.uuid || `x-${i}`), 'Interrupted', ts);
+      return;
+    }
     s.messages.push({ id: String(obj.uuid || `u-${i}`), role: 'user', text, timestamp: ts });
   } else if (obj.type === 'assistant') {
     const textParts: string[] = [];

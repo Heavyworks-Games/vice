@@ -210,7 +210,12 @@ function claudeSummaryLine(line: string, s: ClaudeSummaryState): void {
     s.messageCount++;
     const message = obj.message as Record<string, unknown> | undefined;
     const cleaned = cleanPromptText(extractTextFromMessageContent(message?.content ?? obj.content));
-    if (cleaned && !cleaned.startsWith('Caveat:') && cleaned.length > 1) {
+    const synthetic =
+      obj.isCompactSummary === true ||
+      cleaned.startsWith('Caveat:') ||
+      cleaned.startsWith('This session is being continued from a previous conversation') ||
+      /^\[Request interrupted by user[^\]]*\]$/.test(cleaned);
+    if (cleaned && !synthetic && cleaned.length > 1) {
       if (!s.firstUserPrompt) s.firstUserPrompt = cleaned;
       s.lastUserPrompt = cleaned;
     }
