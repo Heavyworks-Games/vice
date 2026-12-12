@@ -107,6 +107,7 @@ by the Vice maintainers (*Trusted*):
 | [Agent Tools](https://github.com/Heavyworks-Games/vice-agent-tools) | Gives Claude Code, Codex and Antigravity tools from Vice and its modules (MCP). |
 | [Board](https://github.com/Heavyworks-Games/vice-board) | Boards of cards for designs, bugs and tasks that you and your agents work on together. Plain JSON Canvas files in your project. |
 | [Crew](https://github.com/Heavyworks-Games/vice-crew) | Claude hands work to Codex and Gemini as background helpers, each in its own git worktree, shown as a live graph. |
+| [Autopilot](https://github.com/Heavyworks-Games/vice-autopilot) | Runs a long job as a chain of fresh agents, one per task, each checked and committed, instead of one ever-growing chat. Start it from a chat with /autopilot. |
 | [Tasks](https://github.com/Heavyworks-Games/vice-tasks) | Your agent's plan as a live checklist you can edit while it works. |
 | [Notes](https://github.com/Heavyworks-Games/vice-notes) | Markdown notes next to your terminals, which agents can search and add to. |
 | [Git](https://github.com/Heavyworks-Games/vice-git) | A visual git client: stage lines, branch graph, merge, stash, resolve conflicts, undo. |
