@@ -1098,9 +1098,11 @@ export class PtyManager extends EventEmitter {
     }
   }
 
-  kill(sessionId: string): void {
+  /** Ends a session. `restarting`: the id lives on (restart), so listeners are not told it is gone. */
+  kill(sessionId: string, restarting = false): void {
     const live = this.sessions.get(sessionId);
     if (!live) return;
+    if (!restarting) this.emit('removed', { sessionId });
     // C1: mark disposed + detach node-pty listeners first so late onData/onExit can't leak
     // into a restarted session that reuses this id.
     live.disposed = true;
@@ -1405,7 +1407,7 @@ export class PtyManager extends EventEmitter {
       }
     }
 
-    this.kill(sessionId);
+    this.kill(sessionId, true);
     return this.createSession(req, sessionId);
   }
 

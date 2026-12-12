@@ -59,6 +59,11 @@ export const NewSessionSheet: React.FC<{
   }, [folders, extraFolders]);
   const [cwd, setCwd] = useState<string>(allFolders[0]?.path || '');
   const [busy, setBusy] = useState(false);
+  // Folders come from the history scan, which may finish after the sheet opened: pick the first
+  // one then, instead of silently starting in the home folder.
+  useEffect(() => {
+    if (!cwd && allFolders.length) setCwd(allFolders[0].path);
+  }, [cwd, allFolders]);
 
   useEffect(() => {
     window.termdesk

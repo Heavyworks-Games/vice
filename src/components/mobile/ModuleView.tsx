@@ -40,6 +40,8 @@ export const ModuleView: React.FC<ModuleViewProps> = ({ module, connected, recon
   const bufferRef = useRef<RemoteViewerMessage[]>([]);
   const [src, setSrc] = useState<string | null>(null);
   const [frameKey, setFrameKey] = useState(0);
+  /** Bumped by Reload after an error: opens the view on the PC again. */
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const toPage = (msg: Record<string, unknown>) => {
@@ -107,7 +109,7 @@ export const ModuleView: React.FC<ModuleViewProps> = ({ module, connected, recon
       if (viewRef.current === view) viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [module.id, connected, reconnectCount]);
+  }, [module.id, connected, reconnectCount, attempt]);
 
   // Calls from the page.
   useEffect(() => {
@@ -172,7 +174,9 @@ export const ModuleView: React.FC<ModuleViewProps> = ({ module, connected, recon
           onClick={() => {
             readyRef.current = false;
             bufferRef.current = [];
-            setFrameKey((k) => k + 1);
+            // after an error there is no page to reload: open the view on the PC again
+            if (error) setAttempt((a) => a + 1);
+            else setFrameKey((k) => k + 1);
           }}
         >
           <RotateCcw size={19} />

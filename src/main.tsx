@@ -16,17 +16,27 @@ const RootEntry: React.FC = () => {
     () => isRemote && window.innerWidth <= 900
   );
 
+  // The user picked the desktop layout on a phone: keep it (a resize from the URL bar or the
+  // keyboard must not flip it straight back).
+  const [choseDesktop, setChoseDesktop] = useState(false);
   useEffect(() => {
-    if (!isRemote) return;
+    if (!isRemote || choseDesktop) return;
     const onResize = () => {
       if (window.innerWidth <= 760) setPreferMobile(true);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [isRemote]);
+  }, [isRemote, choseDesktop]);
 
   if (isRemote && preferMobile) {
-    return <MobileRemoteApp onSwitchToDesktop={() => setPreferMobile(false)} />;
+    return (
+      <MobileRemoteApp
+        onSwitchToDesktop={() => {
+          setChoseDesktop(true);
+          setPreferMobile(false);
+        }}
+      />
+    );
   }
   return <App />;
 };

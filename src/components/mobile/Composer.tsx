@@ -35,7 +35,10 @@ interface ComposerProps {
   session: TerminalSession;
   /** Terminal view: the key row is always shown. */
   terminalMode: boolean;
-  onSend: (text: string) => void;
+  /** The socket to the PC is up (keys typed while it is down would be lost). */
+  connected: boolean;
+  /** false: the message cannot go now and the draft is kept. */
+  onSend: (text: string) => boolean;
   onToast: (msg: string) => void;
 }
 
@@ -51,12 +54,29 @@ const KEY_ROW: Array<{ label: string; seq: string; aria?: string }> = [
   { label: '^C', seq: KEYS.ctrlC, aria: 'Control C' },
 ];
 
-export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSend, onToast }) => {
+export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, connected, onSend, onToast }) => {
   const [keysOpen, setKeysOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // Right after Send the button would turn into Stop under the finger: a double tap (or a
+  // second tap because nothing seemed to happen) must not interrupt the agent.
+  const [justSent, setJustSent] = useState(false);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const working = session.status === 'running' && session.tool !== 'shell';
+  useEffect(() => {
+    if (!justSent) return;
+    const t = window.setTimeout(() => setJustSent(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [justSent]);
+
+  /** Keys go straight to the terminal: there is no queue for them, so say when they cannot. */
+  const sendKeys = (seq: string) => {
+    if (!connected) {
+      onToast('Not connected to your PC');
+      return;
+    }
+    window.termdesk.writeSession(session.id, seq);
+  };
 
   // Drafts are kept per session; the state remembers which session its text belongs to.
   const [draftState, setDraftState] = useState(() => ({ id: session.id, text: drafts.get(session.id) || '' }));
@@ -80,8 +100,9 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
   const send = () => {
     const text = draft.trim();
     if (!text) return;
-    onSend(text);
+    if (!onSend(text)) return;
     setDraft('');
+    setJustSent(true);
   };
 
   const upload = async (file: File) => {
@@ -122,7 +143,7 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
               type="button"
               aria-label={k.aria || k.label}
               onPointerDown={(e) => e.preventDefault()}
-              onClick={() => window.termdesk.writeSession(session.id, k.seq)}
+              onClick={() => sendKeys(k.seq)}
             >
               {k.label}
             </button>
@@ -145,7 +166,8 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
           ref={taRef}
           rows={1}
           value={draft}
-          enterKeyHint="send"
+          // Return on an on-screen keyboard adds a line (the send button sends): label it so
+          enterKeyHint="enter"
           placeholder={session.tool === 'shell' ? 'Run a command' : `Reply to ${TOOL_LABEL[session.tool]}…`}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -179,8 +201,16 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
             </button>
           )}
           <span className="mx-composer-spacer" />
-          {draft.trim() || !working ? (
-            <button type="button" className="mx-send" aria-label="Send" disabled={!draft.trim()} onClick={send}>
+          {draft.trim() || !working || justSent ? (
+            <button
+              type="button"
+              className="mx-send"
+              aria-label="Send"
+              disabled={!draft.trim()}
+              // keep the keyboard up: the next message is often typed right away
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={send}
+            >
               <ArrowUp size={18} strokeWidth={2.5} />
             </button>
           ) : (
@@ -188,7 +218,8 @@ export const Composer: React.FC<ComposerProps> = ({ session, terminalMode, onSen
               type="button"
               className="mx-send stop"
               aria-label={`Interrupt ${TOOL_LABEL[session.tool]}`}
-              onClick={() => window.termdesk.writeSession(session.id, KEYS.esc)}
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => sendKeys(KEYS.esc)}
             >
               <Square size={12} fill="currentColor" />
             </button>

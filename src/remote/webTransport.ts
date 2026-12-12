@@ -62,11 +62,15 @@ const modPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: 
 const modViewListeners = new Map<number, Set<(m: RemoteViewerMessage) => void>>();
 const modListListeners = new Set<() => void>();
 
+/** mod:open requests that timed out here: if the PC opens the view after all, close it again. */
+const lateOpens = new Set<number>();
+
 function modRequest<T>(payload: Record<string, unknown>, timeoutMs = 120000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const req = ++modReqSeq;
     const timer = window.setTimeout(() => {
       modPending.delete(req);
+      if (payload.type === 'mod:open') lateOpens.add(req);
       reject(new Error('Your PC did not answer in time.'));
     }, timeoutMs);
     modPending.set(req, { resolve: resolve as (v: unknown) => void, reject, timer });
@@ -118,18 +122,88 @@ export const remoteModules = {
   },
 };
 
+// --- Prompts from the phone ---------------------------------------------------------------
+// A prompt waits in this outbox until the PC acknowledges it (pty:ack). A socket can look open
+// for seconds after the phone switched networks, and a send into it is lost: unacknowledged
+// prompts are sent again on the next socket (the PC types each id only once).
+
+export type PromptDelivery = 'sending' | 'delivered' | 'failed';
+interface OutboxEntry {
+  id: string;
+  sessionId: string;
+  text: string;
+  queuedAt: number;
+}
+const OUTBOX_MAX_AGE_MS = 10 * 60 * 1000;
+const outbox = new Map<string, OutboxEntry>();
+const promptListeners = new Set<(id: string, state: PromptDelivery) => void>();
+/** Sends waiting prompts: one (just queued) or, after a reconnect, all of them. */
+let flushOutbox: (onlyId?: string) => void = () => {};
+let outboxTimer: number | null = null;
+
+function notifyPrompt(id: string, state: PromptDelivery): void {
+  for (const fn of Array.from(promptListeners)) fn(id, state);
+}
+
+export const remotePrompts = {
+  /** Queues a prompt for a session; returns its id (see onChange). */
+  send(sessionId: string, text: string): string {
+    const id = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    outbox.set(id, { id, sessionId, text, queuedAt: Date.now() });
+    flushOutbox(id);
+    return id;
+  },
+  onChange(cb: (id: string, state: PromptDelivery) => void): () => void {
+    promptListeners.add(cb);
+    return () => {
+      promptListeners.delete(cb);
+    };
+  },
+};
+
+// --- Sessions removed on the PC, and which session's output the phone wants ------------------
+const removedListeners = new Set<(sessionId: string) => void>();
+export function onRemoteSessionRemoved(cb: (sessionId: string) => void): () => void {
+  removedListeners.add(cb);
+  return () => {
+    removedListeners.delete(cb);
+  };
+}
+let ptySubscription: string[] | null = null;
+let sendPtySubscription: () => void = () => {};
+/** Only these sessions' terminal output is streamed to this device (null: all, the default). */
+export function setRemotePtySubscription(sessionIds: string[] | null): void {
+  ptySubscription = sessionIds ? [...sessionIds] : null;
+  sendPtySubscription();
+}
+
+const RPC_TIMEOUT_MS = 20000;
+
 async function callRpc<T>(method: string, ...args: unknown[]): Promise<T> {
-  const res = await fetch('/api/rpc', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ method, args }),
-  });
+  // A request caught in a network switch can hang for minutes: give up and say so.
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? window.setTimeout(() => ctl.abort(), RPC_TIMEOUT_MS) : null;
+  let res: Response;
+  try {
+    res = await fetch('/api/rpc', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method, args }),
+      signal: ctl?.signal,
+    });
+  } catch {
+    throw new Error('Your PC did not answer. Check the connection and try again.');
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
   if (res.status === 401) {
     window.location.reload();
     throw new Error('Unauthorized');
   }
-  const data = (await res.json()) as { ok: boolean; result?: T; error?: string };
+  // A proxy (Tailscale, Cloudflare) answers an unreachable PC with an HTML error page.
+  const data = (await res.json().catch(() => null)) as { ok: boolean; result?: T; error?: string } | null;
+  if (!data) throw new Error('Your PC did not answer. Check the connection and try again.');
   if (!res.ok || !data.ok) {
     throw new Error(data.error || `RPC ${method} failed (${res.status})`);
   }
@@ -267,6 +341,8 @@ export function installRemoteBrowserTransport(): void {
         };
         if (wasReconnect) clientState.reconnectCount += 1;
         notifyState();
+        sendPtySubscription();
+        flushOutbox();
 
         if (pingTimer) window.clearInterval(pingTimer);
         pingTimer = window.setInterval(() => {
@@ -279,13 +355,34 @@ export function installRemoteBrowserTransport(): void {
         try {
           const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
           if (msg.type === 'remote:meta') {
+            const was = clientState.readOnly;
             clientState.readOnly = Boolean(msg.readOnly);
             notifyState();
+            // which modules are usable depends on read-only: refresh the list when it flips
+            if (was !== clientState.readOnly) for (const fn of Array.from(modListListeners)) fn();
+            return;
+          }
+          if (msg.type === 'pty:ack') {
+            const id = String(msg.id || '');
+            if (outbox.delete(id)) notifyPrompt(id, 'delivered');
+            return;
+          }
+          if (msg.type === 'pty:removed' && msg.payload) {
+            const sid = String((msg.payload as { sessionId?: unknown }).sessionId || '');
+            if (sid) for (const fn of Array.from(removedListeners)) fn(sid);
             return;
           }
           if (msg.type === 'mod:result') {
-            const p = modPending.get(Number(msg.req));
-            if (!p) return;
+            const reqId = Number(msg.req);
+            const p = modPending.get(reqId);
+            if (!p) {
+              // the open timed out here but the PC opened the view after all: close it again
+              if (lateOpens.delete(reqId) && msg.ok) {
+                const view = Number((msg.value as { view?: unknown } | undefined)?.view);
+                if (Number.isFinite(view)) wsSend?.({ type: 'mod:close', view });
+              }
+              return;
+            }
             modPending.delete(Number(msg.req));
             window.clearTimeout(p.timer);
             if (msg.ok) p.resolve(msg.value);
@@ -394,6 +491,33 @@ export function installRemoteBrowserTransport(): void {
     }
   };
 
+  flushOutbox = (onlyId) => {
+    const now = Date.now();
+    for (const e of Array.from(outbox.values())) {
+      if (onlyId && e.id !== onlyId) continue;
+      // too old to type now, or this phone may only watch: it will not go
+      if (now - e.queuedAt > OUTBOX_MAX_AGE_MS || clientState.readOnly) {
+        outbox.delete(e.id);
+        notifyPrompt(e.id, 'failed');
+        continue;
+      }
+      wsSend?.({ type: 'pty:prompt', id: e.id, sessionId: e.sessionId, text: e.text });
+    }
+    // An open-looking socket may be dead (phone just woke): check it now, not at the next ping.
+    if (outbox.size && Date.now() - lastRxAt > 3000) probeLiveness(4000);
+    // No answer yet (a message lost on the way, an ack lost on the way back): send again a bit
+    // later; the PC types each id only once. Only while something waits, so idle costs nothing.
+    if (outbox.size && !outboxTimer) {
+      outboxTimer = window.setTimeout(() => {
+        outboxTimer = null;
+        flushOutbox();
+      }, 8000);
+    }
+  };
+  sendPtySubscription = () => {
+    wsSend?.({ type: 'pty:subscribe', sessionIds: ptySubscription });
+  };
+
   connectWs();
   document.addEventListener('visibilitychange', onWake);
   window.addEventListener('online', onWake);
@@ -441,9 +565,7 @@ export function installRemoteBrowserTransport(): void {
     listSessions: () => callRpc('listSessions'),
     submitPrompt: (sessionId, text) => {
       if (clientState.readOnly) return;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'pty:prompt', sessionId, text }));
-      }
+      remotePrompts.send(sessionId, text);
     },
     writeSession: (sessionId, data) => {
       if (clientState.readOnly) return;

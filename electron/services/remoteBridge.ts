@@ -64,6 +64,9 @@ interface ClientSocketMeta {
   tailnetUser?: string;
   /** Module tabs this socket has open: viewer id -> module id. */
   moduleViews: Map<number, string>;
+  /** Sessions whose terminal output this socket wants (pty:subscribe); null = all of them (the
+   *  desktop layout and older phone pages never subscribe). */
+  ptySubs: Set<string> | null;
 }
 
 /** The part of Vice's module manager the phone uses (modules with "mobile" in their manifest). */
@@ -497,6 +500,8 @@ export class RemoteBridge extends EventEmitter {
   private flushTimer: NodeJS.Timeout | null = null;
 
   private clients = new Map<string, ClientSocketMeta>();
+  /** Ids of phone prompts already typed into a session (newest 500), see 'pty:prompt'. */
+  private seenPromptIds = new Set<string>();
   private ptyBatch = new Map<string, { data: string; seq: number }>();
   private failedAttempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -574,6 +579,11 @@ export class RemoteBridge extends EventEmitter {
 
     this.ptyManager.on('exit', (payload) => {
       this.broadcastJson({ type: 'pty:exit', payload });
+    });
+
+    // A tab closed on the PC (or from another device): drop it from the phones' lists.
+    this.ptyManager.on('removed', (payload) => {
+      this.broadcastJson({ type: 'pty:removed', payload });
     });
 
     this.ptyManager.on('notification', (payload) => {
@@ -2031,6 +2041,7 @@ export class RemoteBridge extends EventEmitter {
       sessionHash,
       tailnetUser: this.getTailnetUser(req),
       moduleViews: new Map(),
+      ptySubs: null,
     };
     this.clients.set(id, meta);
     this.pushLog(`Device connected: ${userAgent} (${ip}${meta.tailnetUser ? `, ${meta.tailnetUser}` : ''})`);
@@ -2079,11 +2090,30 @@ export class RemoteBridge extends EventEmitter {
           }
           return;
         }
+        if (msg.type === 'pty:subscribe') {
+          // The phone shows one session at a time: send only its terminal output (battery, data).
+          meta.ptySubs = Array.isArray(msg.sessionIds)
+            ? new Set(msg.sessionIds.filter((s): s is string => typeof s === 'string').slice(0, 16))
+            : null;
+          return;
+        }
         if (msg.type === 'pty:prompt') {
           // A prompt from the phone: paste it (bracketed when multi-line), then Enter a moment
           // later from here, so the agent CLI never sees "text\r" as one chunk (it would take it
           // for a paste and add a newline instead of sending). Same timing as modules' prompts.
           if (curCfg.readOnly) return;
+          // A prompt with an id is acknowledged; the phone re-sends unacknowledged prompts after a
+          // reconnect, so one that did arrive before the socket died must not be typed twice.
+          const promptId = typeof msg.id === 'string' ? msg.id.slice(0, 64) : '';
+          if (promptId) {
+            safeSend({ type: 'pty:ack', id: promptId });
+            if (this.seenPromptIds.has(promptId)) return;
+            this.seenPromptIds.add(promptId);
+            if (this.seenPromptIds.size > 500) {
+              const oldest = this.seenPromptIds.values().next().value;
+              if (oldest !== undefined) this.seenPromptIds.delete(oldest);
+            }
+          }
           if (typeof msg.sessionId === 'string' && typeof msg.text === 'string') {
             const sid = msg.sessionId;
             const text = msg.text.replace(/\r\n?/g, '\n').slice(0, 100_000);
@@ -2132,12 +2162,11 @@ export class RemoteBridge extends EventEmitter {
     const entries = Array.from(this.ptyBatch.entries());
     this.ptyBatch.clear();
     for (const [sessionId, chunk] of entries) {
-      this.broadcastJson({
-        type: 'pty:data',
-        sessionId,
-        data: chunk.data,
-        seq: chunk.seq,
-      });
+      const raw = JSON.stringify({ type: 'pty:data', sessionId, data: chunk.data, seq: chunk.seq });
+      for (const c of this.clients.values()) {
+        if (c.ptySubs && !c.ptySubs.has(sessionId)) continue;
+        this.sendRaw(c, raw);
+      }
     }
   }
 
@@ -2351,23 +2380,24 @@ export class RemoteBridge extends EventEmitter {
   private broadcastJson(payload: unknown): void {
     if (this.clients.size === 0) return;
     const raw = JSON.stringify(payload);
-    for (const c of this.clients.values()) {
-      if (c.ws.readyState === WebSocket.OPEN) {
-        // Backpressure: a phone that can't keep up must not grow main-process memory forever.
-        if (c.ws.bufferedAmount > MAX_WS_BUFFERED) {
-          try {
-            c.ws.terminate();
-          } catch {
-            // ignore
-          }
-          continue;
-        }
-        try {
-          c.ws.send(raw);
-        } catch {
-          // ignore send errors
-        }
+    for (const c of this.clients.values()) this.sendRaw(c, raw);
+  }
+
+  private sendRaw(c: ClientSocketMeta, raw: string): void {
+    if (c.ws.readyState !== WebSocket.OPEN) return;
+    // Backpressure: a phone that can't keep up must not grow main-process memory forever.
+    if (c.ws.bufferedAmount > MAX_WS_BUFFERED) {
+      try {
+        c.ws.terminate();
+      } catch {
+        // ignore
       }
+      return;
+    }
+    try {
+      c.ws.send(raw);
+    } catch {
+      // ignore send errors
     }
   }
 

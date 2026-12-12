@@ -166,6 +166,21 @@ export function mobileShimSource(boot: { moduleId: string; theme: ViceThemeInfo 
   };
   Object.defineProperty(window, 'vice', { value: Object.freeze(vice), configurable: false, writable: false });
 
+  // A web link would load inside this frame, which the app does not allow (blank page, module
+  // state gone): open it in the phone's browser instead.
+  document.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    var href = a.href || '';
+    if (!/^https?:/i.test(href)) return;
+    try {
+      if (new URL(href).origin === location.origin && a.target !== '_blank') return;
+    } catch (err) { /* not a URL: let it be */ return; }
+    e.preventDefault();
+    post({ t: 'open-external', url: href });
+  }, true);
+
   function ready() { post({ t: 'ready' }); }
   if (document.readyState === 'complete') ready();
   else window.addEventListener('load', ready, { once: true });

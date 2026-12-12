@@ -113,6 +113,9 @@
   white-space: nowrap;
 }
 .mx-appbar-session-sub {
+  /* a centered column item is as wide as its text: without a cap a long folder name runs
+     over the back and menu buttons */
+  max-width: 100%;
   font-size: 12.5px;
   color: var(--text-muted);
   overflow: hidden;
@@ -238,8 +241,9 @@
   display: none;
 }
 .mx-search button {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  margin-right: -6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -373,7 +377,8 @@
   font-weight: 600;
 }
 .mx-status.waiting {
-  color: var(--mx-waiting);
+  /* amber text needs to lean toward the text colour to stay readable on a light theme */
+  color: color-mix(in srgb, var(--mx-waiting) 78%, var(--text-primary));
   font-weight: 700;
 }
 .mx-row.tone-waiting {
@@ -392,7 +397,7 @@
 }
 .mx-chip {
   flex-shrink: 0;
-  height: 34px;
+  height: 38px;
   padding: 0 14px;
   border-radius: 999px;
   font-size: 14px;
@@ -505,6 +510,8 @@
   line-height: 1.35;
   color: var(--text-muted);
   text-align: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .mx-notice-dot {
   width: 6px;
@@ -555,6 +562,30 @@
   margin-top: 4px;
   font-size: 12.5px !important;
   color: var(--text-muted) !important;
+}
+.mx-user-more {
+  min-height: 32px;
+  padding: 0 4px !important;
+}
+.mx-user.pending.failed .mx-user-bubble {
+  opacity: 1;
+  box-shadow: inset 0 0 0 1.5px var(--accent-danger);
+}
+button.mx-user-status.failed {
+  color: var(--accent-danger) !important;
+  font-weight: 600;
+  min-height: 32px;
+  padding: 0 4px !important;
+}
+/* text the user may want to copy (the app shell itself is not selectable) */
+.mx-md,
+.mx-user-bubble,
+.mx-termblock,
+.mx-code-pre,
+.mx-notice,
+.mx-approval-context {
+  -webkit-user-select: text;
+  user-select: text;
 }
 .mx-assistant {
   margin: 0 0 24px;
@@ -647,6 +678,17 @@
   border-radius: 5px;
   background: var(--mx-surface-2);
   overflow-wrap: anywhere;
+}
+button.mx-icode-link {
+  display: inline;
+  font-family: var(--mx-mono) !important;
+  font-size: 0.86em !important;
+  padding: 1px 5px !important;
+  background: var(--mx-surface-2) !important;
+  color: var(--accent-primary) !important;
+  text-align: left;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 .mx-link {
   color: var(--accent-primary);
@@ -1002,6 +1044,8 @@
   align-items: center;
   gap: 10px;
   min-height: 48px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 10px 14px !important;
   border-radius: 12px;
   text-align: left;
@@ -1047,6 +1091,9 @@
   flex-shrink: 0;
   padding: 4px max(10px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
   background: var(--bg-root);
+}
+html[data-mx-kb] .mx-composer {
+  padding-bottom: 8px;
 }
 .mx-keys {
   display: flex;
@@ -1116,8 +1163,8 @@
   flex: 1;
 }
 .mx-composer-icon {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -1134,8 +1181,8 @@
   border-color: color-mix(in srgb, var(--accent-primary) 50%, transparent) !important;
 }
 .mx-send {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -1399,8 +1446,11 @@
   bottom: calc(96px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   z-index: 60;
+  /* left:50% alone would cap it at half the screen and wrap short messages */
+  width: max-content;
   max-width: calc(100% - 32px);
   padding: 11px 16px;
+  text-align: center;
   border-radius: 12px;
   font-size: 14.5px;
   background: var(--text-primary);
@@ -1461,6 +1511,8 @@
   border: 0;
   display: block;
   background: var(--bg-root);
+  /* the module page knows nothing of the notch or the home indicator */
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 .mx-module-msg {
   flex: 1;

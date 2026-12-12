@@ -64,7 +64,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     setCustomThemes(settings?.customThemes);
     const preset = getTerminalTheme(settings?.theme || 'obsidian');
     const term = new Terminal({
-      cursorBlink: true,
+      // a blinking cursor redraws the terminal twice a second for as long as it is open
+      cursorBlink: false,
       cursorStyle: 'bar',
       fontSize,
       fontFamily: settings?.fontFamily || "'Cascadia Code', 'JetBrains Mono', ui-monospace, Menlo, monospace",
@@ -100,39 +101,73 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       const b = term.buffer.active;
       setScrolledUp(b.baseY - b.viewportY > 4);
     });
+    // Fit to the box on every size change, but tell the PC only once the size has settled and
+    // only when it changed: the keyboard animation alone would resize the PC terminal many times
+    // (each one a full redraw of the agent's screen).
+    let sentSize = '';
+    let resizeTimer: number | null = null;
     const syncFit = () => {
       try {
         fit.fit();
-        if (term.cols > 0 && term.rows > 0) window.termdesk.resizeSession(session.id, term.cols, term.rows);
       } catch {
-        // ignore
+        return;
       }
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        const size = `${term.cols}x${term.rows}`;
+        if (term.cols > 0 && term.rows > 0 && size !== sentSize) {
+          sentSize = size;
+          window.termdesk.resizeSession(session.id, term.cols, term.rows);
+        }
+      }, 150);
     };
 
     let alive = true;
     let hydrated = false;
     let pending: Array<{ data: string; seq: number }> = [];
+    let pendingChars = 0;
     const unsub = window.termdesk.onSessionData(({ sessionId, data, seq }) => {
       if (sessionId !== session.id) return;
-      if (!hydrated) pending.push({ data, seq });
-      else term.write(data);
+      if (hydrated) {
+        term.write(data);
+        return;
+      }
+      pending.push({ data, seq });
+      pendingChars += data.length;
+      // waiting for the snapshot (or retrying it): keep only the newest output
+      while (pendingChars > 2_000_000 && pending.length > 1) pendingChars -= pending.shift()!.data.length;
     });
-    window.termdesk
-      .getSessionBuffer(session.id)
-      .then((snap) => {
-        if (!alive) return;
-        if (snap.buffer) term.write(snap.buffer);
-        for (const c of pending) if (c.seq > snap.seq) term.write(c.data);
-        pending = [];
-        hydrated = true;
-        requestAnimationFrame(syncFit);
-      })
-      .catch(() => {});
+    // The first snapshot can fail (a proxy hiccup while the socket stays up): retry, or the
+    // terminal would stay blank for good.
+    let retryTimer: number | null = null;
+    let retryDelay = 1500;
+    const hydrate = () => {
+      window.termdesk
+        .getSessionBuffer(session.id)
+        .then((snap) => {
+          if (!alive) return;
+          if (snap.buffer) term.write(snap.buffer);
+          for (const c of pending) if (c.seq > snap.seq) term.write(c.data);
+          pending = [];
+          pendingChars = 0;
+          hydrated = true;
+          requestAnimationFrame(syncFit);
+        })
+        .catch(() => {
+          if (!alive) return;
+          retryTimer = window.setTimeout(hydrate, retryDelay);
+          retryDelay = Math.min(10000, retryDelay * 2);
+        });
+    };
+    hydrate();
     const ro = new ResizeObserver(syncFit);
     ro.observe(container);
 
     return () => {
       alive = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      if (resizeTimer) window.clearTimeout(resizeTimer);
       ro.disconnect();
       unsub();
       input.dispose();
@@ -151,6 +186,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     term.options.fontSize = fontSize;
     try {
       fitRef.current?.fit();
+      // a new text size or "fit to phone" switched on: send the size now (the first-mount effect
+      // sends it too, so this is only for later changes)
       if (term.cols > 0 && term.rows > 0) window.termdesk.resizeSession(session.id, term.cols, term.rows);
     } catch {
       // ignore

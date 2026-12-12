@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Lock, MoreVertical, Plus, Search, X } from 'lucide-react';
 import type { HistoryItem, RemoteModuleInfo, TerminalSession, WorkspaceFolder } from '../../shared/types';
 import { ToolLogo } from '../ToolIcons';
@@ -18,6 +18,8 @@ interface HomeScreenProps {
   onOpenSession: (id: string) => void;
   onOpenModule: (id: string) => void;
   onResume: (item: HistoryItem) => void;
+  /** A recent chat being reopened on the PC (its row says so and ignores taps). */
+  resumingId?: string | null;
   onNew: () => void;
   onMenu: () => void;
 }
@@ -62,11 +64,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenSession,
   onOpenModule,
   onResume,
+  resumingId,
   onNew,
   onMenu,
 }) => {
   const [query, setQuery] = useState('');
   const [folder, setFolder] = useState<string | null>(null);
+  // "3m" labels are computed at render: re-render once a minute while the page is visible.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setTick((n) => n + 1);
+    }, 60_000);
+    return () => window.clearInterval(t);
+  }, []);
 
   const live = useMemo(
     () =>
@@ -79,7 +90,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     : live;
   const recent = useMemo(() => {
     // Hide chats that are already open as live sessions.
-    const openIds = new Set(sessions.map((s) => s.resumeId).filter(Boolean));
+    // chatId: the chat a Claude session is on now (fresh chats, /clear, /resume); resumeId: where it started
+    const openIds = new Set(sessions.flatMap((s) => [s.chatId, s.resumeId]).filter(Boolean));
     return history
       .filter((h) => !openIds.has(h.id))
       .filter((h) => !folder || h.cwd.toLowerCase() === folder.toLowerCase())
@@ -200,7 +212,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={`${h.tool}-${h.id}`}
                   type="button"
                   className="mx-row"
-                  disabled={readOnly}
+                  disabled={readOnly || resumingId === h.id}
                   onClick={() => onResume(h)}
                 >
                   <span className={`mx-avatar small tool-${h.tool}`}>
@@ -209,8 +221,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <span className="mx-row-main">
                     <span className="mx-row-title">{h.title || 'Untitled chat'}</span>
                     <span className="mx-row-sub">
-                      {folderName(h.cwd)}
-                      {h.messageCount ? ` · ${h.messageCount} messages` : ''}
+                      {resumingId === h.id ? (
+                        'Opening on your PC…'
+                      ) : (
+                        <>
+                          {folderName(h.cwd)}
+                          {h.messageCount ? ` · ${h.messageCount} messages` : ''}
+                        </>
+                      )}
                     </span>
                   </span>
                   <span className="mx-row-side">

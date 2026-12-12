@@ -23,9 +23,13 @@ import type {
 } from '../shared/types';
 import { getTerminalTheme, setCustomThemes } from '../shared/themes';
 import {
+  onRemoteSessionRemoved,
   remoteModules,
+  remotePrompts,
   setRemoteFitToPhone,
+  setRemotePtySubscription,
   subscribeRemoteClientState,
+  type PromptDelivery,
   type RemoteClientState,
 } from '../remote/webTransport';
 import { ToolLogo } from './ToolIcons';
@@ -36,7 +40,7 @@ import { Composer } from './mobile/Composer';
 import { ConnDot, HomeScreen } from './mobile/HomeScreen';
 import { ModuleView } from './mobile/ModuleView';
 import { NewSessionSheet, Sheet, SheetAction } from './mobile/Sheets';
-import { TOOL_LABEL, folderName, sendPrompt, sessionStatus } from './mobile/mobileUtils';
+import { TOOL_LABEL, folderName, sessionStatus } from './mobile/mobileUtils';
 import './mobile/mobile.css';
 
 interface MobileRemoteAppProps {
@@ -49,7 +53,16 @@ type Route =
   | { screen: 'module'; id: string };
 type SheetKind = null | 'new' | 'home-menu' | 'session-menu';
 
+/** A prompt sent from this phone that the chat does not show yet. */
+export interface PendingPrompt {
+  id: string;
+  text: string;
+  state: PromptDelivery;
+  at: number;
+}
+
 const MONO = "'Cascadia Code', 'JetBrains Mono', ui-monospace, Menlo, monospace";
+const EMPTY_PENDING: PendingPrompt[] = [];
 
 /** Keeps --mx-vh equal to the visible viewport, so the composer rides above the iOS keyboard. */
 function useVisualViewportHeight(): void {
@@ -58,6 +71,8 @@ function useVisualViewportHeight(): void {
     const apply = () => {
       const h = vv ? vv.height : window.innerHeight;
       document.documentElement.style.setProperty('--mx-vh', `${Math.round(h)}px`);
+      // keyboard up: the home-indicator gap under the composer is covered by it anyway
+      document.documentElement.toggleAttribute('data-mx-kb', !!vv && window.innerHeight - vv.height > 120);
       // iOS scrolls the layout viewport when the keyboard opens; pin it back.
       if (vv && vv.offsetTop > 0) window.scrollTo(0, 0);
     };
@@ -90,7 +105,10 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(12);
-  const [pending, setPending] = useState<Record<string, string[]>>({});
+  const [pending, setPending] = useState<Record<string, PendingPrompt[]>>({});
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [modulesLoaded, setModulesLoaded] = useState(false);
   const previewSeq = useRef(0);
   const toastTimer = useRef<number | null>(null);
 
@@ -104,55 +122,113 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   }, []);
 
   // --- data ---------------------------------------------------------------------------
+  const loadModules = useCallback(() => {
+    remoteModules
+      .list()
+      .then((list) => {
+        setModules(list);
+        setModulesLoaded(true);
+      })
+      .catch(() => {});
+  }, []);
+  const lastHistoryScan = useRef(0);
+  const historyBusy = useRef(false);
+  const loadHistory = useCallback(() => {
+    // The scan reads every transcript on the PC: never two at once, nor twice in a few seconds.
+    if (historyBusy.current || Date.now() - lastHistoryScan.current < 5000) return;
+    historyBusy.current = true;
+    // History scans can be slow on big machines; never block the session list on them.
+    window.termdesk
+      .scanHistory()
+      .then((h) => {
+        lastHistoryScan.current = Date.now();
+        setHistory(h.items);
+        setFolders(h.folders);
+      })
+      .catch(() => {})
+      .finally(() => {
+        historyBusy.current = false;
+      });
+  }, []);
+
+  /** true when the session list loaded (the screen is usable). */
   const refreshAll = useCallback(async () => {
     const [s, list] = await Promise.all([
       window.termdesk.getSettings().catch(() => null),
       window.termdesk.listSessions().catch(() => null),
     ]);
     if (s) setSettings(s);
-    if (list) setSessions(list);
-    remoteModules
-      .list()
-      .then(setModules)
-      .catch(() => {});
-    // History scans can be slow on big machines; never block the session list on them.
-    window.termdesk
-      .scanHistory()
-      .then((h) => {
-        setHistory(h.items);
-        setFolders(h.folders);
-      })
-      .catch(() => {});
-  }, []);
+    if (list) {
+      setSessions(list);
+      setSessionsLoaded(true);
+    }
+    loadModules();
+    loadHistory();
+    return Boolean(list);
+  }, [loadModules, loadHistory]);
 
+  // Load on start and after every (re)connect; a first load that fails (flaky network while the
+  // page opened) is retried instead of leaving an empty home screen.
+  const connected = conn.connState === 'connected';
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll, conn.reconnectCount]);
+    if (!connected && sessionsLoaded) return;
+    let alive = true;
+    let timer: number | null = null;
+    let delay = 2000;
+    const attempt = () => {
+      refreshAll().then((ok) => {
+        if (!alive || ok) return;
+        timer = window.setTimeout(attempt, delay);
+        delay = Math.min(15000, delay * 2);
+      });
+    };
+    attempt();
+    return () => {
+      alive = false;
+      if (timer) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshAll, connected, conn.reconnectCount]);
+
+  // Recent chats: rescan when the phone comes back to the page (at most every 30 s).
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastHistoryScan.current > 30_000) loadHistory();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadHistory]);
 
   // Modules turned on / off / updated on the PC.
-  useEffect(
-    () =>
-      remoteModules.onListChanged(() => {
-        remoteModules
-          .list()
-          .then(setModules)
-          .catch(() => {});
-      }),
-    []
-  );
+  useEffect(() => remoteModules.onListChanged(loadModules), [loadModules]);
 
   useEffect(() => {
+    // A turn that ends adds to the chat history: rescan a few seconds later (once per burst).
+    let rescan: number | null = null;
+    const scheduleRescan = () => {
+      if (rescan) return;
+      rescan = window.setTimeout(() => {
+        rescan = null;
+        loadHistory();
+      }, 4000);
+    };
     const offStatus = window.termdesk.onSessionStatus((u) =>
-      setSessions((prev) => (prev.some((s) => s.id === u.id) ? prev.map((s) => (s.id === u.id ? { ...s, ...u } : s)) : [...prev, u]))
+      setSessions((prev) => {
+        const old = prev.find((s) => s.id === u.id);
+        if (old && old.status === 'running' && u.status !== 'running') scheduleRescan();
+        return old ? prev.map((s) => (s.id === u.id ? { ...s, ...u } : s)) : [...prev, u];
+      })
     );
-    const offExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) =>
-      setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, status: 'exited', exitCode } : s)))
-    );
+    const offExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
+      scheduleRescan();
+      setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, status: 'exited', exitCode } : s)));
+    });
     return () => {
       offStatus();
       offExit();
+      if (rescan) window.clearTimeout(rescan);
     };
-  }, []);
+  }, [loadHistory]);
 
   // --- navigation (wired to the phone's Back button / gesture) -------------------------
   const routeRef = useRef(route);
@@ -176,11 +252,15 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   const pushNav = () => window.history.pushState({ mx: 1 }, '');
   const back = () => window.history.back();
 
-  const openSession = useCallback((id: string, view: 'chat' | 'terminal' = 'chat') => {
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const openSession = useCallback((id: string, view?: 'chat' | 'terminal') => {
+    // a shell has no chat: it opens on its terminal, like a newly started one
+    const shell = sessionsRef.current.find((s) => s.id === id)?.tool === 'shell';
     setSheet(null);
     setRoute((cur) => {
       if (cur.screen === 'home') pushNav();
-      return { screen: 'session', id, view };
+      return { screen: 'session', id, view: view || (shell ? 'terminal' : 'chat') };
     });
   }, []);
 
@@ -191,6 +271,48 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
       return { screen: 'module', id };
     });
   }, []);
+
+  // A session closed on the PC (or from another device) leaves the list.
+  useEffect(
+    () =>
+      onRemoteSessionRemoved((sid) => {
+        const gone = sessionsRef.current.find((s) => s.id === sid);
+        setSessions((prev) => prev.filter((s) => s.id !== sid));
+        setPending((p) => {
+          if (!p[sid]) return p;
+          const next = { ...p };
+          delete next[sid];
+          return next;
+        });
+        // leaving the screen is done by the routeMissing effect below
+        const r = routeRef.current;
+        if (gone && r.screen === 'session' && r.id === sid) showToast(`“${gone.title}” was closed on your PC`);
+      }),
+    [showToast]
+  );
+
+  // The open session or module is gone (closed, module turned off): return to the list, so the
+  // Back button and the screen agree again.
+  const routeMissing =
+    (route.screen === 'session' && sessionsLoaded && !sessions.some((s) => s.id === route.id)) ||
+    (route.screen === 'module' && modulesLoaded && !modules.some((m) => m.id === route.id));
+  useEffect(() => {
+    if (!routeMissing) return;
+    if (sheetRef.current || previewRef.current) {
+      setSheet(null);
+      setPreview(null);
+      setRoute({ screen: 'home' });
+    } else {
+      window.history.back();
+    }
+  }, [routeMissing]);
+
+  // Terminal output is streamed only for the session on screen (the list needs none of it).
+  const watchedSession = route.screen === 'session' ? route.id : null;
+  useEffect(() => {
+    setRemotePtySubscription(watchedSession ? [watchedSession] : []);
+  }, [watchedSession]);
+  useEffect(() => () => setRemotePtySubscription(null), []);
 
   const openSheet = (k: Exclude<SheetKind, null>) => {
     pushNav();
@@ -230,7 +352,9 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
     try {
       const created = await window.termdesk.createSession({ tool, cwd });
       setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
-      // Replace the sheet's history entry with the session screen.
+      // Replace the sheet's history entry with the session screen; if the sheet was closed while
+      // the PC was starting it, that entry is gone and the session needs its own.
+      if (!sheetRef.current) pushNav();
       setSheet(null);
       setRoute({ screen: 'session', id: created.id, view: tool === 'shell' ? 'terminal' : 'chat' });
     } catch (err) {
@@ -239,12 +363,16 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   };
 
   const resume = async (item: HistoryItem) => {
-    if (conn.readOnly) return;
-    const existing = sessions.find((s) => s.tool === item.tool && s.resumeId === item.id && s.status !== 'exited');
+    // one at a time: a second tap on a slow link would start the same chat twice on the PC
+    if (conn.readOnly || resumingId) return;
+    const existing = sessions.find(
+      (s) => s.tool === item.tool && (s.chatId === item.id || s.resumeId === item.id) && s.status !== 'exited'
+    );
     if (existing) {
       openSession(existing.id);
       return;
     }
+    setResumingId(item.id);
     try {
       const created = await window.termdesk.createSession({
         tool: item.tool,
@@ -257,33 +385,80 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
       openSession(created.id);
     } catch (err) {
       showToast((err as Error).message || 'Could not resume the chat');
+    } finally {
+      setResumingId(null);
     }
   };
 
   const active = route.screen === 'session' ? sessions.find((s) => s.id === route.id) || null : null;
   const activeModule = route.screen === 'module' ? modules.find((m) => m.id === route.id) || null : null;
 
+  /** Sends a prompt to the open session; false (the draft is kept) when it cannot go now. */
   const send = useCallback(
-    (text: string) => {
-      if (!active) return;
-      sendPrompt(active.id, text);
-      if (active.tool !== 'shell') {
-        setPending((p) => ({ ...p, [active.id]: [...(p[active.id] || []), text] }));
+    (text: string): boolean => {
+      if (!active) return false;
+      // While the agent shows a menu (permission, choice), the paste + Enter of a message would
+      // press Enter on that menu and pick its highlighted option.
+      if (active.status === 'waiting' && active.tool !== 'shell') {
+        showToast(`${TOOL_LABEL[active.tool]} is waiting for a choice: pick an option above first`);
+        return false;
       }
+      const id = remotePrompts.send(active.id, text);
+      if (!connected) showToast('Not connected right now: it is sent when your PC is back');
+      if (active.tool !== 'shell') {
+        const entry: PendingPrompt = { id, text, state: 'sending', at: Date.now() };
+        setPending((p) => ({ ...p, [active.id]: [...(p[active.id] || []), entry] }));
+      }
+      return true;
     },
-    [active]
+    [active, connected, showToast]
+  );
+  const retryPrompt = useCallback(
+    (id: string) => {
+      if (!active) return;
+      const old = (pending[active.id] || []).find((p) => p.id === id);
+      // the failed bubble goes only once the new try is under way (a refused retry keeps it)
+      if (!old || !send(old.text)) return;
+      setPending((p) => ({ ...p, [active.id]: (p[active.id] || []).filter((x) => x.id !== id) }));
+    },
+    [active, pending, send]
+  );
+  // Delivery reports from the PC.
+  useEffect(
+    () =>
+      remotePrompts.onChange((id, state) => {
+        if (state === 'failed') showToast('A message could not be sent to your PC');
+        setPending((p) => {
+          let hit = false;
+          const next: Record<string, PendingPrompt[]> = {};
+          for (const [sid, list] of Object.entries(p)) {
+            next[sid] = list.map((x) => (x.id === id ? ((hit = true), { ...x, state }) : x));
+          }
+          return hit ? next : p;
+        });
+      }),
+    [showToast]
   );
   const promptsSeen = useCallback(
-    (texts: string[]) => {
+    (ids: string[]) => {
       if (!active) return;
-      setPending((p) => ({ ...p, [active.id]: (p[active.id] || []).filter((t) => !texts.includes(t)) }));
+      setPending((p) => ({ ...p, [active.id]: (p[active.id] || []).filter((x) => !ids.includes(x.id)) }));
     },
     [active]
   );
-  // A prompt the transcript never shows (e.g. a slash command) should not linger forever.
+  // A delivered prompt the chat never shows (a slash command, a reply typed into a menu) should
+  // not linger: drop it a few minutes after delivery. A queued one (the agent was busy) shows up
+  // in the chat only when the agent takes it, so this is not short.
   useEffect(() => {
-    if (!active || !(pending[active.id] || []).length) return;
-    const t = window.setTimeout(() => setPending((p) => ({ ...p, [active.id]: [] })), 20000);
+    if (!active) return;
+    const delivered = (pending[active.id] || []).filter((x) => x.state === 'delivered');
+    if (!delivered.length) return;
+    const oldest = Math.min(...delivered.map((x) => x.at));
+    const wait = Math.max(1000, oldest + 3 * 60_000 - Date.now());
+    const t = window.setTimeout(() => {
+      const cutoff = Date.now() - 3 * 60_000;
+      setPending((p) => ({ ...p, [active.id]: (p[active.id] || []).filter((x) => !(x.state === 'delivered' && x.at <= cutoff)) }));
+    }, wait);
     return () => window.clearTimeout(t);
   }, [active, pending]);
 
@@ -321,7 +496,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
   }, [theme]);
 
   // --- render -------------------------------------------------------------------------
-  const offline = conn.connState !== 'connected';
+  const offline = !connected;
   const st = active ? sessionStatus(active) : null;
   const extraFolders = Array.from(new Set(sessions.map((s) => s.cwd).filter(Boolean)));
 
@@ -353,6 +528,7 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
           onOpenSession={(id) => openSession(id)}
           onOpenModule={openModule}
           onResume={resume}
+          resumingId={resumingId}
           onNew={() => openSheet('new')}
           onMenu={() => openSheet('home-menu')}
         />
@@ -392,8 +568,9 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
               session={active}
               reconnectCount={conn.reconnectCount}
               readOnly={conn.readOnly}
-              pendingPrompts={pending[active.id] || []}
+              pendingPrompts={pending[active.id] || EMPTY_PENDING}
               onPromptsSeen={promptsSeen}
+              onRetryPrompt={retryPrompt}
               onOpenFile={openFile}
               onOpenTerminal={() => setRoute({ screen: 'session', id: active.id, view: 'terminal' })}
             />
@@ -424,7 +601,13 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
           ) : conn.readOnly ? (
             <div className="mx-ended">Read-only: you can watch, but not type.</div>
           ) : (
-            <Composer session={active} terminalMode={route.view === 'terminal'} onSend={send} onToast={showToast} />
+            <Composer
+              session={active}
+              terminalMode={route.view === 'terminal'}
+              connected={connected}
+              onSend={send}
+              onToast={showToast}
+            />
           )}
         </div>
       )}
@@ -469,7 +652,10 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
             label="Desktop layout"
             sub="The full Vice window, for tablets and big screens"
             onClick={() => {
-              setSheet(null);
+              // close the sheet through history (its entry must not stay behind), then switch;
+              // the desktop layout shows every session's terminal, so it gets all their output
+              closeSheet();
+              setRemotePtySubscription(null);
               onSwitchToDesktop();
             }}
           />
@@ -533,8 +719,10 @@ export const MobileRemoteApp: React.FC<MobileRemoteAppProps> = ({ onSwitchToDesk
                 onClick={() => {
                   const id = active.id;
                   if (!window.confirm(`End “${active.title}” on your PC?`)) return;
-                  // Unwind the sheet's and the session's history entries; popstate returns home.
+                  // Unwind the sheet's and the session's history entries (one popstate for both,
+                  // so the screen is set here rather than left to it).
                   setSheet(null);
+                  setRoute({ screen: 'home' });
                   window.history.go(-2);
                   window.termdesk
                     .killSession(id)

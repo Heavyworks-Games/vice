@@ -18,14 +18,51 @@ import {
   screenTail,
   type ApprovalPrompt,
 } from './screenReader';
+import type { PendingPrompt } from '../MobileRemoteApp';
+
+/** Same prompt? (the transcript keeps the text as typed; whitespace may differ) */
+function sameText(a: string, b: string): boolean {
+  const n = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const x = n(a);
+  const y = n(b);
+  if (x === y) return true;
+  // very long prompts: the start is enough
+  return x.length > 200 && y.length > 200 && x.slice(0, 200) === y.slice(0, 200);
+}
+
+/**
+ * For each phone-sent prompt: the user messages the chat had when it was sent. Kept outside the
+ * component so switching chats and back does not lose it.
+ */
+const PROMPT_BASELINES = new Map<string, { sid: string; ids: Set<string> }>();
+
+/** A cheap fingerprint of a feed: an unchanged feed is not rendered again. */
+function feedKey(f: SessionFeedSnapshot): string {
+  const n = f.messages.length;
+  // older messages by size; the newest ones by content (a terminal-read reply can change in place)
+  return `${f.source}|${f.messages
+    .map((m, i) => {
+      const base = `${m.id}:${m.text.length}:${m.parts?.length || 0}:${m.files?.length || 0}`;
+      return i < n - 2 ? base : `${base}:${hashText(m.text + JSON.stringify(m.parts || []))}`;
+    })
+    .join(',')}`;
+}
+
+function hashText(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return h;
+}
 
 interface ChatViewProps {
   session: TerminalSession;
   reconnectCount: number;
   readOnly: boolean;
   /** Prompts sent from this phone that the transcript does not show yet. */
-  pendingPrompts: string[];
-  onPromptsSeen: (texts: string[]) => void;
+  pendingPrompts: PendingPrompt[];
+  /** Ids of pending prompts the transcript now shows. */
+  onPromptsSeen: (ids: string[]) => void;
+  onRetryPrompt: (id: string) => void;
   onOpenFile: (rawPath: string, baseCwd?: string) => void;
   onOpenTerminal: () => void;
 }
@@ -89,6 +126,13 @@ const ActivityGroup: React.FC<{ tools: FeedToolCall[]; live: boolean }> = ({ too
   );
 };
 
+/** A notice about something that went wrong (shown with a red dot): "failed", "killed"… */
+export function noticeIsBad(text: string): boolean {
+  const t = text.toLowerCase();
+  if (t.includes('exit code 0')) return false;
+  return ['failed', 'error', 'killed', 'timed out'].some((w) => t.includes(w));
+}
+
 function partsOf(msg: FeedMessage): FeedPart[] {
   if (msg.parts && msg.parts.length) return msg.parts;
   const out: FeedPart[] = (msg.tools || []).map((tool) => ({ kind: 'tool', tool }));
@@ -132,21 +176,35 @@ const Attachments: React.FC<{ files: FeedFileRef[]; cwd: string; onOpenFile: Cha
   );
 };
 
-const UserBubble: React.FC<{ text: string; pending?: boolean }> = ({ text, pending }) => {
+const UserBubble: React.FC<{ text: string; pending?: PendingPrompt; onRetry?: () => void }> = ({
+  text,
+  pending,
+  onRetry,
+}) => {
   const long = text.length > 600 || text.split('\n').length > 12;
   const [open, setOpen] = useState(false);
   return (
-    <div className={`mx-user ${pending ? 'pending' : ''}`}>
+    <div className={`mx-user ${pending ? `pending ${pending.state}` : ''}`}>
       <div className={`mx-user-bubble ${long && !open ? 'clamped' : ''}`}>{text}</div>
       {long && (
         <button type="button" className="mx-user-more" onClick={() => setOpen((v) => !v)}>
           {open ? 'Show less' : 'Show more'}
         </button>
       )}
-      {pending && <div className="mx-user-status">Sent</div>}
+      {pending &&
+        (pending.state === 'failed' ? (
+          <button type="button" className="mx-user-status failed" onClick={onRetry}>
+            Not sent · Tap to try again
+          </button>
+        ) : (
+          <div className="mx-user-status">{pending.state === 'delivered' ? 'Sent' : 'Sending…'}</div>
+        ))}
     </div>
   );
 };
+
+/** Identifies one question on the screen (with its context, e.g. the command it is about). */
+const approvalSig = (p: ApprovalPrompt) => `${p.context.join('\n')}|${p.question}|${p.options.map((o) => o.label).join('|')}`;
 
 /** The agent is waiting on the user: show the real menu from its screen as buttons. */
 const ApprovalCard: React.FC<{ session: TerminalSession; readOnly: boolean; onOpenTerminal: () => void }> = ({
@@ -157,13 +215,24 @@ const ApprovalCard: React.FC<{ session: TerminalSession; readOnly: boolean; onOp
   const [prompt, setPrompt] = useState<ApprovalPrompt | null>(null);
   const [tail, setTail] = useState<string[]>([]);
   const [sent, setSent] = useState<number | null>(null);
+  /** What the screen asked when an option was tapped: buttons stay off until the question changes. */
+  const answeredRef = useRef<string | null>(null);
+  const readSeq = useRef(0);
 
   const read = useCallback(async () => {
+    const seq = ++readSeq.current;
     try {
       const screen = await readSessionScreen(session.id);
-      setPrompt(parseApprovalPrompt(screen));
+      // an older read that finishes late must not undo a newer one (or re-enable the buttons)
+      if (seq !== readSeq.current) return;
+      const next = parseApprovalPrompt(screen);
+      setPrompt(next);
       setTail(screenTail(screen));
-      setSent(null);
+      const sig = next ? approvalSig(next) : null;
+      if (answeredRef.current === null || sig !== answeredRef.current) {
+        answeredRef.current = null;
+        setSent(null);
+      }
     } catch {
       // offline: keep the last reading
     }
@@ -186,8 +255,10 @@ const ApprovalCard: React.FC<{ session: TerminalSession; readOnly: boolean; onOp
   }, [read, session.id]);
 
   const choose = (n: number) => {
-    if (!prompt || readOnly) return;
+    if (!prompt || readOnly || sent !== null) return;
     setSent(n);
+    answeredRef.current = approvalSig(prompt);
+    readSeq.current += 1; // a read already in flight saw the screen before this answer
     window.termdesk.writeSession(session.id, keysForOption(prompt, n));
   };
 
@@ -247,35 +318,90 @@ export const ChatView: React.FC<ChatViewProps> = ({
   readOnly,
   pendingPrompts,
   onPromptsSeen,
+  onRetryPrompt,
   onOpenFile,
   onOpenTerminal,
 }) => {
   const [feed, setFeed] = useState<SessionFeedSnapshot | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const atBottomRef = useRef(true);
+  /** A finger is on the chat: never yank the view while the user drags it. */
+  const touchingRef = useRef(false);
 
-  const loadFeed = useCallback(async () => {
-    try {
-      setFeed(await window.termdesk.getSessionFeed(session.id));
-    } catch {
-      // offline: keep what we have
-    } finally {
-      setLoaded(true);
+  // Feed loading: one request at a time (a burst of output asks again once it is done), answers
+  // for another session are dropped, and an unchanged feed is not rendered again.
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  const inflightRef = useRef(false);
+  const againRef = useRef(false);
+  const feedKeyRef = useRef('');
+  const hasFeedRef = useRef(false);
+  const retryTimerRef = useRef<number | null>(null);
+  const loadRef = useRef<() => void>(() => {});
+  loadRef.current = () => {
+    if (inflightRef.current) {
+      againRef.current = true;
+      return;
     }
-  }, [session.id]);
+    inflightRef.current = true;
+    const sid = session.id;
+    window.termdesk
+      .getSessionFeed(sid)
+      .then((next) => {
+        if (sid !== sessionIdRef.current) return;
+        hasFeedRef.current = true;
+        setLoadFailed(false);
+        const k = feedKey(next);
+        if (k !== feedKeyRef.current) {
+          feedKeyRef.current = k;
+          setFeed(next);
+        }
+      })
+      .catch(() => {
+        if (sid !== sessionIdRef.current) return;
+        // nothing shown yet: say so and try again (an idle session sends no output to wake us)
+        if (!hasFeedRef.current) {
+          setLoadFailed(true);
+          if (!retryTimerRef.current) {
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              loadRef.current();
+            }, 3000);
+          }
+        }
+      })
+      .finally(() => {
+        inflightRef.current = false;
+        if (sid === sessionIdRef.current) setLoaded(true);
+        if (againRef.current) {
+          againRef.current = false;
+          loadRef.current();
+        }
+      });
+  };
+  const loadFeed = useCallback(() => loadRef.current(), []);
 
   useEffect(() => {
     setFeed(null);
     setLoaded(false);
+    setLoadFailed(false);
+    feedKeyRef.current = '';
+    hasFeedRef.current = false;
     atBottomRef.current = true;
     setAtBottom(true);
+    return () => {
+      if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    };
   }, [session.id]);
 
   useEffect(() => {
     loadFeed();
-  }, [loadFeed, session.status, reconnectCount]);
+  }, [loadFeed, session.id, session.status, reconnectCount]);
 
   useEffect(() => {
     let timer: number | null = null;
@@ -294,24 +420,62 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const messages = feed?.messages || [];
 
-  // Phone-sent prompts disappear once the transcript has them.
+  // Phone-sent prompts disappear once the transcript has them: a user message that was not in
+  // the chat when the prompt was sent, with the same text (an older "continue" does not count).
   useEffect(() => {
-    if (!pendingPrompts.length) return;
-    const userTexts = messages.filter((m) => m.role === 'user').slice(-6).map((m) => m.text.trim());
-    const seen = pendingPrompts.filter((p) => userTexts.some((t) => t === p.trim() || t.includes(p.trim().slice(0, 80))));
+    const base = PROMPT_BASELINES;
+    for (const [id, b] of Array.from(base.entries()))
+      if (b.sid === session.id && !pendingPrompts.some((p) => p.id === id)) base.delete(id);
+    if (!pendingPrompts.length || !feed) return;
+    const users = feed.messages.filter((m) => m.role === 'user');
+    const seen: string[] = [];
+    for (const p of pendingPrompts) {
+      const before = base.get(p.id)?.ids;
+      if (!before) {
+        // Taken late (sent from the terminal view, or the chat was still loading): the
+        // transcript may have it already, so recent messages do not count as "before".
+        const late = Date.now() - p.at > 1500;
+        const ids = new Set(users.filter((m) => !(late && m.timestamp && m.timestamp >= p.at - 60_000)).map((m) => m.id));
+        base.set(p.id, { sid: session.id, ids });
+        if (late && users.some((m) => !ids.has(m.id) && sameText(m.text, p.text))) seen.push(p.id);
+        continue;
+      }
+      if (users.some((m) => !before.has(m.id) && sameText(m.text, p.text))) seen.push(p.id);
+    }
     if (seen.length) onPromptsSeen(seen);
-  }, [messages, pendingPrompts, onPromptsSeen]);
+  }, [feed, pendingPrompts, onPromptsSeen, session.id]);
 
   const waiting = session.status === 'waiting';
   const working = session.status === 'running' || session.status === 'starting';
 
+  const pinToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && atBottomRef.current && !touchingRef.current) el.scrollTop = el.scrollHeight;
+  }, []);
+
+  useEffect(() => {
+    requestAnimationFrame(pinToBottom);
+  }, [feed, pendingPrompts.length, waiting, working, pinToBottom]);
+
+  // Content also grows without a new feed: images load, a tool row is opened, the approval card
+  // fills in, the keyboard shrinks the view. Stay pinned to the latest message while the user
+  // is at the bottom.
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || !atBottomRef.current) return;
-    requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-  }, [feed, pendingPrompts.length, waiting, working]);
+    const inner = contentRef.current;
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(pinToBottom);
+    ro.observe(inner);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [pinToBottom]);
+
+  // Markdown memoizes on its onOpenFile: keep that function the same across renders.
+  const openFileRef = useRef(onOpenFile);
+  openFileRef.current = onOpenFile;
+  const cwdRef = useRef(session.cwd);
+  cwdRef.current = session.cwd;
+  const openInCwd = useCallback((p: string) => openFileRef.current(p, cwdRef.current), []);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -319,6 +483,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     atBottomRef.current = near;
     setAtBottom(near);
+  };
+  const onTouchStart = () => {
+    touchingRef.current = true;
+  };
+  const onTouchEnd = () => {
+    touchingRef.current = false;
   };
 
   const rendered = useMemo(() => {
@@ -351,7 +521,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         return;
       }
       if (msg.role === 'notice') {
-        const bad = /(failed|error|killed|timed out)/i.test(msg.text) && !/exit code 0/.test(msg.text);
+        const bad = noticeIsBad(msg.text);
         out.push(
           <div key={msg.id} className={`mx-notice${bad ? ' bad' : ''}`}>
             <span className="mx-notice-dot" aria-hidden />
@@ -378,21 +548,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const parts = termParts || partsOf(msg);
       const blocks: React.ReactNode[] = [];
       let run: FeedToolCall[] = [];
-      const flush = (k: string, live: boolean) => {
+      // a group is keyed by its first step, so it keeps its open/closed state when text follows it
+      let runStart = 0;
+      const flush = (live: boolean) => {
         if (!run.length) return;
-        blocks.push(<ActivityGroup key={k} tools={run} live={live} />);
+        blocks.push(<ActivityGroup key={`${msg.id}-g${runStart}`} tools={run} live={live} />);
         run = [];
       };
       parts.forEach((p, pi) => {
         if (p.kind === 'tool') {
+          if (!run.length) runStart = pi;
           run.push(p.tool);
         } else {
-          flush(`${msg.id}-a${pi}`, false);
-          blocks.push(<Markdown key={`${msg.id}-m${pi}`} text={p.text} onOpenFile={(path) => onOpenFile(path, session.cwd)} />);
+          flush(false);
+          blocks.push(<Markdown key={`${msg.id}-m${pi}`} text={p.text} onOpenFile={openInCwd} />);
         }
       });
       if (isLast && working && run.length) liveTail = true;
-      flush(`${msg.id}-end`, isLast && working);
+      flush(isLast && working);
       out.push(
         <div key={msg.id} className="mx-assistant">
           {blocks}
@@ -401,16 +574,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
       );
     });
     return { out, liveTail };
-  }, [messages, session.cwd, onOpenFile, working]);
+  }, [messages, session.cwd, onOpenFile, openInCwd, working]);
 
   return (
     <div className="mx-chat">
-      <div className="mx-chat-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div
+        className="mx-chat-scroll"
+        ref={scrollRef}
+        onScroll={onScroll}
+        onTouchStart={onTouchStart}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
+      >
+        <div ref={contentRef}>
         {!loaded ? (
           <div className="mx-chat-empty">
             <div className="mx-skeleton" />
             <div className="mx-skeleton short" />
             <div className="mx-skeleton" />
+          </div>
+        ) : loadFailed && messages.length === 0 ? (
+          <div className="mx-chat-empty">
+            <div className="mx-chat-empty-title">Could not load the chat</div>
+            <div className="mx-chat-empty-sub">Your PC did not answer. Trying again…</div>
           </div>
         ) : messages.length === 0 && !pendingPrompts.length ? (
           <div className="mx-chat-empty">
@@ -427,8 +613,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ) : (
           rendered.out
         )}
-        {pendingPrompts.map((p, i) => (
-          <UserBubble key={`p-${i}`} text={p} pending />
+        {pendingPrompts.map((p) => (
+          <UserBubble key={p.id} text={p.text} pending={p} onRetry={() => onRetryPrompt(p.id)} />
         ))}
         {working && !waiting && !(rendered.liveTail && !pendingPrompts.length) && (
           <div className="mx-working">
@@ -442,6 +628,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
         {waiting && <ApprovalCard session={session} readOnly={readOnly} onOpenTerminal={onOpenTerminal} />}
         <div className="mx-chat-endpad" />
+        </div>
       </div>
       {!atBottom && (
         <button
@@ -451,9 +638,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
           onClick={() => {
             const el = scrollRef.current;
             if (!el) return;
+            // instant: a smooth scroll reports "not at the bottom" on its way down
             atBottomRef.current = true;
             setAtBottom(true);
-            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+            el.scrollTop = el.scrollHeight;
           }}
         >
           <ArrowDown size={18} />
