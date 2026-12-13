@@ -51,6 +51,9 @@
     },
     {
       "repo": "https://github.com/Heavyworks-Games/vice-agent-memory"
+    },
+    {
+      "repo": "https://github.com/Heavyworks-Games/vice-artboard"
     }
   ]
 }
