@@ -11,6 +11,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 const packaged = process.argv[2];
+// GitHub Actions: what went wrong, shown on the run's page as well
+const problems = [];
+const printError = console.error;
+console.error = (...parts) => {
+  problems.push(parts.join(' '));
+  printError(...parts);
+};
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vice-smoke-'));
 const userData = path.join(profile, 'data');
 fs.mkdirSync(userData);
@@ -248,6 +255,10 @@ try {
   console.error(String(err?.stack || err));
   console.error('--- Vice output ---\n' + log.slice(-4000));
   process.exitCode = 1;
+  if (process.env.CI) {
+    const text = problems.join('\n').slice(0, 3500);
+    console.log('::error::' + text.replace(/%/g, '%25').replace(/\r/g, '').replace(/\n/g, '%0A'));
+  }
 } finally {
   ws?.close();
   // Only the instance started above

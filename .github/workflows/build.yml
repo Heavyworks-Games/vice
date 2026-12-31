@@ -81,7 +81,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build && npx electron-builder --mac --x64 --arm64
+      - name: Package
+        run: |
+          npm run build
+          if ! npx electron-builder --mac --x64 --arm64 > package.log 2>&1; then
+            cat package.log
+            echo "::error::$(tail -n 25 package.log | cut -c1-400 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit 1
+          fi
+          cat package.log
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false' # not signed with an Apple certificate yet
       - name: Start the packaged app
