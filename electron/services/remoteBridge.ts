@@ -24,6 +24,7 @@ import { getDailyUsageSummary, getSessionContextUsage } from './usageStats';
 import { listProjectDir, searchProjectFiles } from './fileExplorer';
 import { isSecretPath, pathPolicy, resolveClaudeScratchImage } from './pathPolicy';
 import { systemExe } from './fsUtil';
+import { findProgram } from './platform';
 import {
   disableServe,
   enableServe,
@@ -168,11 +169,32 @@ const TAILSCALE_PROBE_TTL_MS = 15 * 1000;
 /** Device cookies are re-issued (sliding expiry) at most this often per request path. */
 const COOKIE_REFRESH_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
-// cloudflared is pinned to a specific release and verified (size, SHA-256, Authenticode signer)
+// cloudflared is pinned to a specific release and verified (size, SHA-256, on Windows its signer)
 // before it is ever placed where findCloudflaredBinary() will pick it up.
 const CLOUDFLARED_VERSION = '2026.11.0';
-const CLOUDFLARED_WIN_URL = `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-windows-amd64.exe`;
-const CLOUDFLARED_WIN_SHA256 = 'd5c1d82031da6253dcdcff64c944cd0fe063016edeb2e4fd088075fc9bd52d0a';
+/** Release file per `process.platform-process.arch` and its SHA-256 (macOS: a .tgz with the program). */
+const CLOUDFLARED_FILES: Record<string, { file: string; sha256: string }> = {
+  'win32-x64': {
+    file: 'cloudflared-windows-amd64.exe',
+    sha256: 'd5c1d82031da6253dcdcff64c944cd0fe063016edeb2e4fd088075fc9bd52d0a',
+  },
+  'linux-x64': {
+    file: 'cloudflared-linux-amd64',
+    sha256: '51f7c68b57ed7269164075d7e789efce5b59355982f06392deeb037d982a51fd',
+  },
+  'linux-arm64': {
+    file: 'cloudflared-linux-arm64',
+    sha256: 'abe54a006acf9faf2d19ee9d953cb0d0804e92f59c5382a162e57b84d086f56f',
+  },
+  'darwin-x64': {
+    file: 'cloudflared-darwin-amd64.tgz',
+    sha256: '8a59d51120cebbe902f0a8d6e1b7a7fd4f9a5bb4dcb3e0f05872483e75e7db6b',
+  },
+  'darwin-arm64': {
+    file: 'cloudflared-darwin-arm64.tgz',
+    sha256: '8c2f90277ef06a6080bb40b964d33f09f1188102f8798f2e344174b6cf41accf',
+  },
+};
 const CLOUDFLARED_MAX_BYTES = 100 * 1024 * 1024;
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
@@ -321,6 +343,7 @@ function shortUserAgent(ua: string): string {
 }
 
 function getManagedCloudflaredPath(): string {
+  if (process.platform !== 'win32') return path.join(app.getPath('userData'), 'bin', 'cloudflared');
   const base = process.env.LOCALAPPDATA || app.getPath('userData');
   return path.join(base, 'Vice', 'bin', 'cloudflared.exe');
 }
@@ -352,12 +375,7 @@ function findCloudflaredBinary(): string | undefined {
       // not in PATH
     }
   } else {
-    try {
-      const out = execFileSync('which', ['cloudflared'], { encoding: 'utf8', timeout: 2500 }).trim();
-      if (out && fs.existsSync(out)) return out;
-    } catch {
-      // not in PATH
-    }
+    return findProgram('cloudflared');
   }
   return undefined;
 }
@@ -1088,14 +1106,13 @@ export class RemoteBridge extends EventEmitter {
     const targetPath = getManagedCloudflaredPath();
     const tmpPath = `${targetPath}.${crypto.randomBytes(4).toString('hex')}.download`;
     try {
-      if (process.platform !== 'win32') {
-        throw new Error('Automatic cloudflared install is only supported on Windows.');
-      }
+      const release = CLOUDFLARED_FILES[`${process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`}`];
+      if (!release) throw new Error(`There is no cloudflared download for ${process.platform} ${process.arch}.`);
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
       this.pushLog(`Downloading cloudflared ${CLOUDFLARED_VERSION} from GitHub Releases...`);
       this.emitStatus();
 
-      const res = await fetch(CLOUDFLARED_WIN_URL, { redirect: 'follow' });
+      const res = await fetch(`https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/${release.file}`, { redirect: 'follow' });
       if (!res.ok || !res.body) {
         throw new Error(`HTTP ${res.status} downloading cloudflared`);
       }
@@ -1127,16 +1144,26 @@ export class RemoteBridge extends EventEmitter {
       }
 
       const digest = hash.digest('hex');
-      if (digest !== CLOUDFLARED_WIN_SHA256) {
+      if (digest !== release.sha256) {
         throw new Error(
           `SHA-256 mismatch for cloudflared ${CLOUDFLARED_VERSION} (got ${digest.slice(0, 16)}...).`
         );
       }
-      await this.verifyAuthenticode(tmpPath);
-      fs.renameSync(tmpPath, targetPath);
+      if (process.platform === 'win32') {
+        await this.verifyAuthenticode(tmpPath);
+        fs.renameSync(tmpPath, targetPath);
+      } else {
+        if (release.file.endsWith('.tgz')) {
+          execFileSync('/usr/bin/tar', ['-xzf', tmpPath, '-C', path.dirname(targetPath), 'cloudflared'], { timeout: 60000 });
+          fs.rmSync(tmpPath, { force: true });
+        } else {
+          fs.renameSync(tmpPath, targetPath);
+        }
+        fs.chmodSync(targetPath, 0o755);
+      }
 
       this.pushLog(
-        `cloudflared ${CLOUDFLARED_VERSION} verified (SHA-256 + Cloudflare signature), installed at ${targetPath}`
+        `cloudflared ${CLOUDFLARED_VERSION} verified (SHA-256${process.platform === 'win32' ? ' + Cloudflare signature' : ''}), installed at ${targetPath}`
       );
       this.lastError = undefined;
       this.emitStatus();
@@ -2805,7 +2832,7 @@ export class RemoteBridge extends EventEmitter {
 
   private sanitizeSettingsForRemote(s: AppSettings): AppSettings {
     const { remoteAccess: _stripped, ...safe } = s;
-    return { ...safe, webhookUrl: maskSecret(safe.webhookUrl) };
+    return { ...safe, webhookUrl: maskSecret(safe.webhookUrl), hostPlatform: process.platform };
   }
 
   /** Path argument of a remote RPC must resolve inside the shared roots (see pathPolicy). */
@@ -2870,7 +2897,8 @@ export class RemoteBridge extends EventEmitter {
         return this.ptyManager.listSessions();
       case 'createSession':
         requireWrite();
-        return this.ptyManager.createSession(args[0] as CreateSessionRequest);
+        // Installing programs is decided at the PC, not from a phone
+        return this.ptyManager.createSession({ ...(args[0] as CreateSessionRequest), installTool: undefined });
       case 'renameSession':
         requireWrite();
         return this.ptyManager.renameSession(String(args[0] || ''), String(args[1] || ''));

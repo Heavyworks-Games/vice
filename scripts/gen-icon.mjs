@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 // Renders assets/icon.svg into assets/icon.png (512x512) and assets/icon.ico (16..256), with no
@@ -19,6 +20,11 @@ function findBrowser() {
     path.join(env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     path.join(env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
     path.join(env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
   ];
   const found = candidates.find((p) => p && fs.existsSync(p));
   if (!found) throw new Error('No Edge or Chrome found (set VICE_ICON_BROWSER to a Chromium browser).');
@@ -40,7 +46,7 @@ function render(browser, svg, size, dir) {
       '--default-background-color=00000000',
       `--window-size=${size},${size}`,
       `--screenshot=${out}`,
-      `file:///${html.replace(/\\/g, '/')}`,
+      pathToFileURL(html).href,
     ],
     { stdio: 'ignore', timeout: 60000 }
   );

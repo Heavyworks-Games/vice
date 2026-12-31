@@ -13,7 +13,7 @@ import type { UpdateCheckResult, UpdateInstallKind } from '../../src/shared/type
  *    whatever still runs from the install folder, runs the installer silently and starts Vice again
  *    itself (not --force-run: that NSIS plugin crashes when elevated). Nothing needs Node.js, Git or
  *    a compiler on the user's PC.
- * Portable (zip) copies and development builds open the release page instead.
+ * Portable (zip) copies, macOS, Linux and development builds open the release page instead.
  */
 
 const REPO = 'Heavyworks-Games/vice';
@@ -103,6 +103,14 @@ function setupAsset(release: Release): ReleaseAsset | undefined {
   return (release.assets || []).find((a) => a && SETUP_ASSET_RE.test(a.name) && /^https:\/\//.test(a.browser_download_url));
 }
 
+/** Does the release have a download for this computer? */
+export function hasDownloadFor(names: string[], platform: string = process.platform, arch: string = process.arch): boolean {
+  if (platform === 'win32') return names.some((n) => SETUP_ASSET_RE.test(n));
+  if (platform === 'darwin') return names.some((n) => n.endsWith('.dmg') && n.includes(`-mac-${arch}`));
+  // The archive install.sh uses: it runs on every glibc distribution
+  return names.some((n) => n.endsWith(`-linux-${arch}.tar.gz`));
+}
+
 /** Expected SHA-256 of `asset`: GitHub's own digest, else the release's SHA256SUMS.txt. */
 async function expectedSha256(release: Release, asset: ReleaseAsset): Promise<string | null> {
   const digest = typeof asset.digest === 'string' ? asset.digest.trim().toLowerCase() : '';
@@ -138,7 +146,7 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
       latestNotes: notes ? notes.slice(0, 4000) : undefined,
       latestDate: release.published_at || undefined,
       releaseUrl: release.html_url || RELEASES_PAGE,
-      updateAvailable: compareVersions(latestVersion, currentVersion) > 0 && Boolean(setupAsset(release)),
+      updateAvailable: compareVersions(latestVersion, currentVersion) > 0 && hasDownloadFor((release.assets || []).map((a) => a?.name || '')),
       installKind: kind,
     };
   } catch (err) {

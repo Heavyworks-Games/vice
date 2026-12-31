@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { shellLabel } from '../shared/hostUi';
+import { hk } from '../shared/keys';
 import {
   BellRing,
   Blocks,
@@ -233,7 +235,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {
           id: 'new-shell',
           group: 'Quick Launch',
-          label: 'New PowerShell Terminal',
+          label: `New ${shellLabel()} Terminal`,
           sublabel: selectedFolder,
           icon: <ToolLogo tool="shell" size={14} />,
           run: () => onLaunchNew('shell', selectedFolder),
@@ -273,7 +275,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'open-new-tab',
         group: 'Actions',
         label: 'Open New Tab Dialog',
-        sublabel: 'Ctrl+Shift+T',
+        sublabel: hk('Ctrl+Shift+T'),
         icon: <Plus size={14} color="var(--accent-primary)" />,
         run: onOpenNewTab,
       },
@@ -281,7 +283,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'open-file-preview',
         group: 'Actions',
         label: 'Open File in Preview Tab...',
-        sublabel: 'Ctrl+Shift+O — Preview images, PDFs, code, markdown, video',
+        sublabel: hk('Ctrl+Shift+O — Preview images, PDFs, code, markdown, video'),
         icon: <Eye size={14} color="var(--accent-primary)" />,
         run: onOpenFileInTab,
       },
@@ -289,7 +291,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'toggle-broadcast',
         group: 'Actions',
         label: 'Toggle Multi-Prompt Broadcast Bar',
-        sublabel: 'Ctrl+Shift+B',
+        sublabel: hk('Ctrl+Shift+B'),
         icon: <Radio size={14} color="var(--accent-primary)" />,
         run: onToggleBroadcast,
       },
@@ -297,7 +299,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'toggle-zoom',
         group: 'Actions',
         label: 'Maximize / Restore Active Pane',
-        sublabel: 'Ctrl+Shift+Z',
+        sublabel: hk('Ctrl+Shift+Z'),
         icon: <Maximize2 size={14} color="var(--text-secondary)" />,
         run: onToggleZoom,
       },
@@ -406,7 +408,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           id: `workspace-switch-${w.id}`,
           group: 'Workspaces',
           label: `Switch to Workspace: ${w.name}`,
-          sublabel: 'Ctrl+PageUp / Ctrl+PageDown',
+          sublabel: hk('Ctrl+PageUp / Ctrl+PageDown'),
           icon: <LayoutGrid size={14} color="var(--text-secondary)" />,
           run: () => onSwitchWorkspace(w.id),
         });
@@ -593,7 +595,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             placeholder={
               mode === 'files'
                 ? selectedFolder
-                  ? `Open file in ${selectedFolder.split('\\').pop()}...`
+                  ? `Open file in ${selectedFolder.split(/[\\/]/).pop()}...`
                   : 'Select a workspace folder first to browse files...'
                 : 'Search commands, chats, files, themes...'
             }
@@ -623,7 +625,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             <button
               className={`seg-pill ${mode === 'files' ? 'active' : ''}`}
               onClick={() => setMode('files')}
-              title="Quick File Open (Ctrl+Shift+P)"
+              title={hk('Quick File Open (Ctrl+Shift+P)')}
             >
               Files
             </button>

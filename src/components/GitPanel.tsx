@@ -243,7 +243,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     <span>{wt.branch}</span>
                     {wt.isMain && <span className="worktree-main-tag">main</span>}
                   </div>
-                  <div className="worktree-path">{wt.path.split('\\').pop()}</div>
+                  <div className="worktree-path">{wt.path.split(/[\\/]/).pop()}</div>
                 </div>
 
                 <div className="worktree-acts">

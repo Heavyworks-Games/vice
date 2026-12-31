@@ -116,3 +116,11 @@ export function systemExe(name: string): string {
   const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
   return path.join(root, 'System32', name);
 }
+
+/**
+ * Path as a comparison key: Windows and macOS file systems ignore case, Linux does not (there
+ * `Project` and `project` are two folders, also for access checks).
+ */
+export function pathKey(p: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p;
+}

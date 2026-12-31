@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { systemExe } from './fsUtil';
+import { findProgram } from './platform';
 import { compareVersions, parseVersion } from '../../src/shared/semver';
 import type { TailscaleInfo } from '../../src/shared/types';
 
@@ -51,13 +52,7 @@ export function findTailscaleBinary(): string | undefined {
     const app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
     if (fs.existsSync(app)) return app;
   }
-  try {
-    const out = execFileSync('which', ['tailscale'], { encoding: 'utf8', timeout: 2500 }).trim();
-    if (out && fs.existsSync(out)) return out;
-  } catch {
-    // not in PATH
-  }
-  return undefined;
+  return findProgram('tailscale');
 }
 
 function run(bin: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS): Promise<{ stdout: string; stderr: string }> {

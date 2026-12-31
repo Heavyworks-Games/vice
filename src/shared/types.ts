@@ -135,6 +135,8 @@ export interface TerminalSession {
 }
 
 export interface CreateSessionRequest {
+  /** Run the vendor's installer for this CLI instead of a shell (the user agreed to it). */
+  installTool?: AgentTool;
   /** New sessions only: fail with "Folder not found" instead of falling back to the home folder. */
   strictCwd?: boolean;
   tool: ToolKind;
@@ -420,6 +422,8 @@ export interface AppSettings {
   notifyOnDone: boolean;
   soundAlerts: boolean;
   autoRestoreWorkspace: boolean;
+  /** Remote clients only: the OS of the computer Vice runs on. */
+  hostPlatform?: string;
   startWithWindows: boolean;
   startMinimizedToTray: boolean;
   quakeShortcut: string;
@@ -459,6 +463,21 @@ export interface HistoryScanResult {
     codexCount?: number;
     errors: string[];
   };
+}
+
+/** An agent CLI Vice can launch and install. */
+export type AgentTool = 'claude' | 'codex' | 'agy';
+
+export interface ToolInstallInfo {
+  tool: AgentTool;
+  found: boolean;
+  label: string;
+  vendor: string;
+  /** The vendor's install script Vice would run. */
+  url: string;
+  docs: string;
+  /** Settings names another program for this tool: installing the CLI would not provide it. */
+  customCommand?: string;
 }
 
 export interface ToolAvailability {
@@ -1025,6 +1044,10 @@ export interface TermDeskAPI {
   openExternal: (url: string) => Promise<void>;
   getGitStatus: (cwd: string, force?: boolean) => Promise<GitFolderStatus>;
   checkTools: () => Promise<ToolAvailability>;
+  /** Looks for one CLI again and says how it would be installed. */
+  getToolInstallInfo: (tool: AgentTool) => Promise<ToolInstallInfo>;
+  /** OS Vice runs on; 'web' in a remote browser (settings.hostPlatform has the computer's). */
+  platform: string;
   saveTranscript: (defaultFilename: string, content: string) => Promise<{ saved: boolean; path?: string }>;
 
   // PTY Sessions

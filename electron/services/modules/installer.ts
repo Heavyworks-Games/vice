@@ -7,6 +7,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { app, net } from 'electron';
 import { resolveGitExecutable } from '../gitService';
 import { systemExe } from '../fsUtil';
+import { findProgram, IS_WINDOWS, shQuote } from '../platform';
 import { isUncOrDevicePath } from '../pathPolicy';
 import { isInsideDir, MANIFEST_FILE } from './manifest';
 import { parseGithubRepo } from './registry';
@@ -82,7 +83,7 @@ const GIT_SAFE = [
 
 function requireGit(): string {
   const git = resolveGitExecutable();
-  if (!git) throw new Error('Git was not found. Install Git for Windows (https://git-scm.com) to install modules.');
+  if (!git) throw new Error('Git was not found. Install it from https://git-scm.com to install modules.');
   return git;
 }
 
@@ -106,7 +107,7 @@ async function fetchBuffer(url: string, timeoutMs: number, maxBytes: number, acc
       headers: { Accept: accept, 'User-Agent': 'Vice-Modules' },
     } as RequestInit);
     if (res.status === 404 || res.status === 401) {
-      throw Object.assign(new Error('Repository not found. Private repositories need Git for Windows (https://git-scm.com).'), {
+      throw Object.assign(new Error('Repository not found. Private repositories need Git (https://git-scm.com).'), {
         code: 'REPO_NOT_FOUND',
       });
     }
@@ -406,12 +407,17 @@ export function resolveNodeAndNpm(): { node: string; npmCli: string } {
       path.join(os.homedir(), 'scoop', 'apps', 'nodejs-lts', 'current', 'node.exe')
     );
   } else {
-    candidates.push('/usr/local/bin/node', '/usr/bin/node', '/opt/homebrew/bin/node');
+    const own = findProgram('node');
+    if (own) candidates.push(own);
   }
   for (const node of candidates) {
     if (!isLocalExistingFile(node)) continue;
-    const npmCli = path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-    if (isLocalExistingFile(npmCli)) {
+    // Windows: npm sits next to node.exe; elsewhere <prefix>/bin/node has <prefix>/lib/node_modules
+    const npmCli = [
+      path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      path.join(path.dirname(node), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    ].find(isLocalExistingFile);
+    if (npmCli) {
       cachedNode = { node: path.resolve(node), npmCli };
       return cachedNode;
     }
@@ -444,13 +450,15 @@ function bundledNpmCli(): string | null {
 }
 
 /**
- * Folder holding a `node.cmd` that runs Vice's own Node (ELECTRON_RUN_AS_NODE), put first on PATH
+ * Folder holding a `node` (Windows: `node.cmd`) that runs Vice's own Node (ELECTRON_RUN_AS_NODE), put first on PATH
  * so npm lifecycle scripts that call `node` work on PCs without Node.js.
  */
 function viceNodeShimDir(): string {
   const dir = path.join(app.getPath('userData'), 'node-shim');
-  const file = path.join(dir, 'node.cmd');
-  const content = `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`;
+  const file = path.join(dir, IS_WINDOWS ? 'node.cmd' : 'node');
+  const content = IS_WINDOWS
+    ? `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`
+    : `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${shQuote(process.execPath)} "$@"\n`;
   let current = '';
   try {
     current = fs.readFileSync(file, 'utf8');
@@ -459,7 +467,7 @@ function viceNodeShimDir(): string {
   }
   if (current !== content) {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, content, 'utf8');
+    fs.writeFileSync(file, content, { encoding: 'utf8', mode: 0o755 });
   }
   return dir;
 }

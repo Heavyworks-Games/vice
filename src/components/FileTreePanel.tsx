@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { fileManagerName } from '../shared/hostUi';
+import { hk } from '../shared/keys';
 import {
   ChevronDown,
   ChevronRight,
@@ -124,7 +126,7 @@ export const FileTreePanel: React.FC<FileTreePanelProps> = ({
               </button>
               <button
                 className="mini-action-btn"
-                title="Reveal in Explorer"
+                title={`Reveal in ${fileManagerName()}`}
                 onClick={() => onOpenExplorer(entry.path)}
               >
                 <FolderOpen size={11} />
@@ -154,7 +156,7 @@ export const FileTreePanel: React.FC<FileTreePanelProps> = ({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter files... (or Ctrl+P)"
+            placeholder={hk('Filter files... (or Ctrl+P)')}
           />
           {query && (
             <button className="inline-clear-btn" onClick={() => setQuery('')}>

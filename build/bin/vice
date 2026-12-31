@@ -1,0 +1,15 @@
+#!/bin/sh
+# vice [folder]: opens Vice, in that folder. Link it into a folder on your PATH, for example:
+#   ln -s /Applications/Vice.app/Contents/Resources/bin/vice /usr/local/bin/vice
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+bin=$(cd "$(dirname "$self")" && pwd)
+if [ "$(uname)" = Darwin ]; then app="$bin/../../MacOS/Vice"; else app="$bin/../../vice"; fi
+unset ELECTRON_RUN_AS_NODE
+# From the home folder: programs are never looked up in the project
+cwd=$(pwd)
+cd "$HOME" || exit 1
+nohup "$app" "--launch-cwd=$cwd" "$@" >/dev/null 2>&1 &

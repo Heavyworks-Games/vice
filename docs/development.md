@@ -2,19 +2,34 @@
 
 ## Setup
 
-Needs **Node.js 20+** on Windows 10/11. Nothing is compiled: `node-pty` ships prebuilt binaries
-that work in Electron as they are (N-API), so Python and the C++ build tools are not needed.
+Needs **Node.js 20+** on Windows 10/11, macOS or Linux. On Windows and macOS nothing is compiled:
+`node-pty` ships prebuilt binaries that work in Electron as they are (N-API). On Linux `npm install`
+compiles it, which needs `python3`, `make` and `g++`.
 
 ```powershell
 npm install
 npm start            # build electron + renderer, then run
 npm run dev          # Vite dev server + Electron (renderer hot reload)
 npm run typecheck    # TypeScript
+npm test             # unit tests
+npm run test:smoke   # starts the built app with a throwaway profile (Node 22+)
 ```
 
 `Start-Vice.cmd` starts the last build from this folder.
 
-## Installing your build
+## Operating systems
+
+- `electron/services/platform.ts` holds what differs per OS: finding programs, PATH, the shell.
+  Ask it (or `pathKey` in `fsUtil.ts` to compare paths) instead of testing `process.platform`.
+- `electron/services/cliInstaller.ts` has the vendors' install commands for missing CLIs.
+- `src/shared/keys.ts` maps shortcuts (Cmd on a Mac).
+- [`build.yml`](../.github/workflows/build.yml) tests all three systems, builds the macOS and Linux
+  downloads, and starts the Linux archive on Debian, Ubuntu, Fedora, Rocky, Arch, openSUSE and Void.
+- The Linux build runs in Debian 11 so `node-pty` needs no newer glibc than 2.28.
+
+`npm run dist:mac` and `npm run dist:linux` build those downloads locally, each on its own OS.
+
+## Installing your build (Windows)
 
 ```powershell
 npm run install:dev    # = .\scripts\install-dev.ps1 [-SkipWin11Menu] [-NoLaunch]
@@ -55,6 +70,7 @@ and publishes:
 
 - `Vice-Setup-X.Y.Z.exe`: the installer (per user, no admin rights);
 - `Vice-X.Y.Z-x64.zip`: the portable build;
+- `Vice-X.Y.Z-mac-*.dmg` / `.zip` and `Vice-X.Y.Z-linux-*` (`install.sh` uses the `.zip` and `.tar.gz`);
 - `SHA256SUMS.txt`.
 
 The release notes list the commits since the previous tag. **Actions → Release → Run workflow**

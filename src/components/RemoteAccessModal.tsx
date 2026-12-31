@@ -685,7 +685,7 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({
                   <code>cloudflared</code> binary not found
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                  Download Cloudflare&apos;s official Windows tunnel binary into{' '}
+                  Download Cloudflare&apos;s official tunnel binary into{' '}
                   <code>%LOCALAPPDATA%\Vice\bin</code> with 1 click.
                 </div>
               </div>

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { fileManagerName } from '../shared/hostUi';
+import { hk } from '../shared/keys';
 import {
   Check,
   ChevronDown,
@@ -465,7 +467,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
     },
     {
       id: 'open-folder',
-      label: 'Open folder in Explorer',
+      label: `Open folder in ${fileManagerName()}`,
       icon: <FolderOpen size={13} />,
       onSelect: () => {
         window.termdesk.openInExplorer(tab.cwd);
@@ -477,7 +479,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
       id: 'zoom',
       label: isZoomed ? 'Restore split layout' : 'Maximize pane',
       icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
-      hint: 'Ctrl+Shift+Z',
+      hint: hk('Ctrl+Shift+Z'),
       separatorBefore: true,
       onSelect: () => onToggleZoom(leafId),
     });
@@ -488,7 +490,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
       id: 'close',
       label: 'Close tab',
       icon: <X size={13} />,
-      hint: 'Ctrl+Shift+W',
+      hint: hk('Ctrl+Shift+W'),
       separatorBefore: !canZoom,
       onSelect: () => onClose(tab.id),
     });
@@ -517,7 +519,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
         <button
           type="button"
           className="icon-btn sm pane-close-btn"
-          title="Close tab (Ctrl+Shift+W)"
+          title={hk('Close tab (Ctrl+Shift+W)')}
           aria-label="Close tab"
           onClick={() => onClose(tab.id)}
         >
@@ -601,7 +603,7 @@ const GitDiffPaneInner: React.FC<GitDiffPaneProps> = ({
               rows={2}
               value={commitMsg}
               onChange={(e) => setCommitMsg(e.target.value)}
-              placeholder="Commit message... (Ctrl+Enter to commit)"
+              placeholder={hk('Commit message... (Ctrl+Enter to commit)')}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault();

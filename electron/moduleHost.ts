@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type {
   HostInitPayload,
@@ -655,10 +656,31 @@ class NativeThemeShim extends EventEmitter {
 }
 const nativeTheme = new NativeThemeShim();
 
+/** macOS / Linux clipboard, with whichever tool the desktop has. */
+function readClipboardText(): string {
+  const tools: Array<[string, string[]]> =
+    process.platform === 'darwin'
+      ? [['/usr/bin/pbpaste', []]]
+      : [
+          ['wl-paste', ['--no-newline']],
+          ['xclip', ['-selection', 'clipboard', '-o']],
+          ['xsel', ['--clipboard', '--output']],
+        ];
+  for (const [file, args] of tools) {
+    try {
+      return execFileSync(file, args, { encoding: 'utf8', timeout: 3000, cwd: '/', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      // not installed, or no text there
+    }
+  }
+  return '';
+}
+
 const clipboard = inert('clipboard', {
   writeText: (text: string) => fireAndForget('clipboard.writeText', { text: String(text ?? '') }),
   readText: (): string => {
     try {
+      if (process.platform !== 'win32') return readClipboardText();
       return runPowerShell(
         '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $t = Get-Clipboard -Raw; if ($t) { [Console]::Out.Write($t) }',
         ''
@@ -683,11 +705,24 @@ function dpapi(op: 'Protect' | 'Unprotect', data: Buffer): Buffer {
   const out = runPowerShell(script, data.toString('base64'));
   return Buffer.from(out.trim(), 'base64');
 }
+/** macOS / Linux: AES-256-GCM with the module's key, which main keeps in the OS key store. */
+const AES_PREFIX = Buffer.from('vae1', 'utf8');
+function aesSeal(text: string): Buffer {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', Buffer.from(init.secretKey, 'base64'), iv);
+  const body = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return Buffer.concat([AES_PREFIX, iv, c.getAuthTag(), body]);
+}
+function aesOpen(b: Buffer): string {
+  const d = createDecipheriv('aes-256-gcm', Buffer.from(init.secretKey, 'base64'), b.subarray(4, 16));
+  d.setAuthTag(b.subarray(16, 32));
+  return Buffer.concat([d.update(b.subarray(32)), d.final()]).toString('utf8');
+}
 const DPAPI_PREFIX = Buffer.from('vdp1', 'utf8');
 const safeStorage = inert('safeStorage', {
   isEncryptionAvailable(): boolean {
     if (encryptionAvailable !== null) return encryptionAvailable;
-    if (process.platform !== 'win32') return (encryptionAvailable = false);
+    if (process.platform !== 'win32') return (encryptionAvailable = Boolean(init.secretKey));
     try {
       const probe = Buffer.from('vice-probe', 'utf8');
       encryptionAvailable = dpapi('Unprotect', dpapi('Protect', probe)).equals(probe);
@@ -701,10 +736,22 @@ const safeStorage = inert('safeStorage', {
   },
   encryptString(text: string): Buffer {
     if (typeof text !== 'string') throw new Error('safeStorage.encryptString expects a string');
+    if (process.platform !== 'win32') {
+      if (!init.secretKey) throw new Error('Encryption is not available.');
+      return aesSeal(text);
+    }
     return Buffer.concat([DPAPI_PREFIX, dpapi('Protect', Buffer.from(text, 'utf8'))]);
   },
   decryptString(buf: Buffer): string {
     const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf as any);
+    if (process.platform !== 'win32') {
+      try {
+        if (!init.secretKey || !b.subarray(0, 4).equals(AES_PREFIX)) throw new Error('unknown format');
+        return aesOpen(b);
+      } catch {
+        throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.');
+      }
+    }
     const body = b.subarray(0, DPAPI_PREFIX.length).equals(DPAPI_PREFIX) ? b.subarray(DPAPI_PREFIX.length) : b;
     try {
       return dpapi('Unprotect', body).toString('utf8');
@@ -714,7 +761,7 @@ const safeStorage = inert('safeStorage', {
   },
   setUsePlainTextEncryption(): void {},
   getSelectedStorageBackend(): string {
-    return 'dpapi';
+    return process.platform === 'win32' ? 'dpapi' : 'vice';
   },
 });
 

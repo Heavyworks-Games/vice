@@ -6,15 +6,30 @@ import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as pty from 'node-pty';
 import type {
+  AgentTool,
   ClaudeProfile,
   CreateSessionRequest,
   SessionBufferSnapshot,
   SessionStatus,
   TerminalSession,
   ToolAvailability,
+  ToolInstallInfo,
 } from '../../src/shared/types';
 import { normalizeWinPath, SettingsStore } from './settingsStore';
-import { CLAUDE_SESSION_ID_RE, encodeClaudeProjectDir, systemExe } from './fsUtil';
+import { CLAUDE_SESSION_ID_RE, encodeClaudeProjectDir, pathKey, systemExe } from './fsUtil';
+import {
+  defaultShell,
+  findProgram,
+  getPathDirs,
+  IS_MAC,
+  IS_WINDOWS,
+  NODE_NAME,
+  psQuote,
+  resetPathCache,
+  shQuote,
+  WINDOWS_POWERSHELL,
+} from './platform';
+import { installInfo, installSpawn, isAgentTool } from './cliInstaller';
 
 interface ResolvedSpawn {
   file: string;
@@ -109,8 +124,6 @@ interface ClaudeFileCandidate {
 const CLAUDE_WORKING_RE = /…\s*\((?:\d+h\s*)?(?:\d+m\s*)?\d+s\s*·/;
 
 const MAX_BUFFER_CHARS = 260_000;
-// Absolute fallback; a bare 'powershell.exe' could be resolved from the (untrusted) project cwd
-const WINDOWS_POWERSHELL = systemExe('WindowsPowerShell\\v1.0\\powershell.exe');
 const NOTIFY_COOLDOWN_MS = 15_000;
 
 // eslint-disable-next-line no-control-regex
@@ -127,79 +140,6 @@ const WAITING_PATTERNS = [
 
 function stripAnsi(input: string): string {
   return input.replace(ANSI_REGEX, '');
-}
-
-let cachedPathDirs: { dirs: string[]; at: number } | null = null;
-
-function expandEnvVars(input: string): string {
-  return input.replace(/%([^%]+)%/g, (_m, name: string) => {
-    const val = process.env[name] || process.env[name.toUpperCase()];
-    return val ?? `%${name}%`;
-  });
-}
-
-function readRegistryPath(hiveKey: string): string {
-  try {
-    const out = execFileSync(systemExe('reg.exe'), ['query', hiveKey, '/v', 'Path'], {
-      encoding: 'utf8',
-      timeout: 2000,
-      windowsHide: true,
-      cwd: os.homedir(),
-    });
-    const m = out.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.+)/i);
-    return m ? expandEnvVars(m[1].trim()) : '';
-  } catch {
-    return '';
-  }
-}
-
-function getFreshWindowsPathDirs(): string[] {
-  if (cachedPathDirs && Date.now() - cachedPathDirs.at < 30_000) {
-    return cachedPathDirs.dirs;
-  }
-  const home = os.homedir();
-  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-
-  const rawSegments: string[] = [];
-  if (process.env.PATH) rawSegments.push(...process.env.PATH.split(';'));
-  if (process.platform === 'win32') {
-    const userPath = readRegistryPath('HKCU\\Environment');
-    const machinePath = readRegistryPath(
-      'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'
-    );
-    if (userPath) rawSegments.push(...userPath.split(';'));
-    if (machinePath) rawSegments.push(...machinePath.split(';'));
-  }
-
-  // Standard Windows CLI install locations
-  rawSegments.push(
-    path.join(appData, 'npm'),
-    path.join(localAppData, 'pnpm'),
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.bun', 'bin'),
-    path.join(home, '.cargo', 'bin'),
-    path.join(home, '.volta', 'bin'),
-    path.join(home, 'scoop', 'shims'),
-    path.join(home, '.codex', 'bin'),
-    path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
-    path.join(localAppData, 'Microsoft', 'WindowsApps')
-  );
-
-  const seen = new Set<string>();
-  const dirs: string[] = [];
-  for (const seg of rawSegments) {
-    const clean = seg.trim().replace(/^"|"$/g, '');
-    // Relative PATH entries (e.g. '.') would resolve against the project cwd -> binary planting
-    if (!clean || !path.isAbsolute(clean)) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    dirs.push(clean);
-  }
-
-  cachedPathDirs = { dirs, at: Date.now() };
-  return dirs;
 }
 
 function findBundledCodexBinary(): string | undefined {
@@ -226,11 +166,21 @@ function findBundledCodexBinary(): string | undefined {
         if (!entry.isDirectory()) continue;
         if (!/^openai\.(chatgpt|codex)/i.test(entry.name)) continue;
         const base = path.join(root, entry.name);
-        const subPaths = [
-          path.join(base, 'bin', 'windows-x86_64', 'codex.exe'),
-          path.join(base, 'bin', 'windows-aarch64', 'codex.exe'),
-          path.join(base, 'bin', 'codex.exe'),
-        ];
+        const subPaths = IS_WINDOWS
+          ? [
+              path.join(base, 'bin', 'windows-x86_64', 'codex.exe'),
+              path.join(base, 'bin', 'windows-aarch64', 'codex.exe'),
+              path.join(base, 'bin', 'codex.exe'),
+            ]
+          : [
+              path.join(
+                base,
+                'bin',
+                `${IS_MAC ? 'macos' : 'linux'}-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}`,
+                'codex'
+              ),
+              path.join(base, 'bin', 'codex'),
+            ];
         for (const p of subPaths) {
           if (fs.existsSync(p)) {
             const st = fs.statSync(p);
@@ -248,6 +198,8 @@ function findBundledCodexBinary(): string | undefined {
     return candidates[0].file;
   }
 
+  if (!IS_WINDOWS) return undefined;
+
   // 2) Global npm @openai/codex binary fallback
   const npmCodexPaths = [
     path.join(appData, 'npm', 'codex.cmd'),
@@ -263,63 +215,12 @@ function findBundledCodexBinary(): string | undefined {
   return undefined;
 }
 
+/** Absolute path of a program, with Codex's extra hiding places. */
 function whereFirst(command: string): string | undefined {
-  if (!command) return undefined;
-  if (path.isAbsolute(command) && fs.existsSync(command)) {
-    return command;
-  }
-
-  // 1) Fast direct lookup across live Registry PATH + current PATH + standard Windows CLI dirs
-  const hasExt = /\.(exe|cmd|bat|ps1)$/i.test(command);
-  const exts = hasExt ? [''] : ['.exe', '.cmd', '.bat', '.ps1', ''];
-  const dirs = getFreshWindowsPathDirs();
-
-  for (const ext of exts) {
-    for (const dir of dirs) {
-      const candidate = path.join(dir, `${command}${ext}`);
-      try {
-        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-          return candidate;
-        }
-      } catch {
-        // ignore permission error on protected dir
-      }
-    }
-  }
-
-  // 2) Fallback to where.exe (absolute System32 path; `$PATH:` restricts the search to PATH so
-  //    the current directory is never searched)
-  try {
-    const out = execFileSync(systemExe('where.exe'), [`$PATH:${command}`], {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      cwd: os.homedir(),
-    });
-    const lines = out
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && path.isAbsolute(l));
-    const exe = lines.find((l) => l.toLowerCase().endsWith('.exe'));
-    if (exe) return exe;
-    const cmd = lines.find((l) => l.toLowerCase().endsWith('.cmd'));
-    if (cmd) return cmd;
-    if (lines[0]) return lines[0];
-  } catch {
-    // not in current PATH
-  }
-
-  // 3) Special auto-discovery for OpenAI Codex CLI (VS Code/Cursor extension or npm global)
-  if (/^codex(\.exe|\.cmd)?$/i.test(command.trim())) {
-    const bundled = findBundledCodexBinary();
-    if (bundled) return bundled;
-  }
-
+  const found = findProgram(command);
+  if (found) return found;
+  if (/^codex(\.exe|\.cmd)?$/i.test(command.trim())) return findBundledCodexBinary();
   return undefined;
-}
-
-function psQuoteArg(arg: string): string {
-  return `'${arg.replace(/'/g, "''")}'`;
 }
 
 /** Command line that runs `command args...` in the given shell (PowerShell, cmd or POSIX sh). */
@@ -328,29 +229,36 @@ function buildShellRunLine(shellFile: string, command: string, args: string[]): 
   if (parts.some((p) => typeof p !== 'string' || /[\r\n\0]/.test(p))) return null;
   const shell = path.basename(shellFile).toLowerCase();
   if (shell.includes('powershell') || shell.includes('pwsh')) {
-    return `& ${parts.map(psQuoteArg).join(' ')}`;
+    return `& ${parts.map(psQuote).join(' ')}`;
   }
   if (shell === 'cmd.exe' || shell === 'cmd') {
     return parts.map((p) => (p === '' || /[\s"&|<>^%]/.test(p) ? `"${p.replace(/"/g, '""')}"` : p)).join(' ');
   }
-  return parts.map((p) => `'${p.replace(/'/g, `'\\''`)}'`).join(' ');
+  return parts.map(shQuote).join(' ');
 }
 
-function probeViaPowerShell(commandName: string): { found: boolean; path?: string } {
-  const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || WINDOWS_POWERSHELL;
+/** Is it a function / alias / profile-only program of the user's shell? Slow: starts the shell. */
+function probeViaShell(commandName: string): { found: boolean; path?: string } {
   try {
-    const out = execFileSync(
-      psShell,
-      [
-        '-NoLogo',
-        '-Command',
-        `$c = Get-Command ${psQuoteArg(commandName)} -ErrorAction SilentlyContinue; if ($c) { if ($c.Source) { $c.Source } elseif ($c.Definition) { "PowerShell: " + $c.CommandType } }`,
-      ],
-      { encoding: 'utf8', timeout: 4000, windowsHide: true }
-    ).trim();
-    if (out) return { found: true, path: out };
+    const out = IS_WINDOWS
+      ? execFileSync(
+          whereFirst('pwsh.exe') || WINDOWS_POWERSHELL,
+          [
+            '-NoLogo',
+            '-Command',
+            `$c = Get-Command ${psQuote(commandName)} -ErrorAction SilentlyContinue; if ($c) { if ($c.Source) { $c.Source } elseif ($c.Definition) { "PowerShell: " + $c.CommandType } }`,
+          ],
+          { encoding: 'utf8', timeout: 4000, windowsHide: true, cwd: os.homedir() }
+        )
+      : execFileSync(defaultShell(), ['-lc', `command -v ${shQuote(commandName)}`], {
+          encoding: 'utf8',
+          timeout: 4000,
+          cwd: os.homedir(),
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+    if (out.trim()) return { found: true, path: out.trim() };
   } catch {
-    // not found in PowerShell either
+    // the shell does not know it either
   }
   return { found: false };
 }
@@ -379,8 +287,12 @@ export function viceAgentScriptPath(name: 'viceAgent.mjs' | 'viceAgentPrint.mjs'
  */
 export function claudeExecutableForSdk(command: string): string | undefined {
   try {
-    const resolved = resolveWindowsCommand(command, []);
+    const resolved = resolveCommand(command, []);
     const file = resolved.file;
+    if (!IS_WINDOWS) {
+      // npm links `claude` to its cli.js: the SDK needs the script's real name to run it on node
+      return findProgram(command) ? fs.realpathSync(file) : undefined;
+    }
     const base = path.basename(file).toLowerCase();
     if (/\.exe$/i.test(file) && !['node.exe', 'pwsh.exe', 'powershell.exe', 'cmd.exe'].includes(base)) {
       return file;
@@ -410,7 +322,7 @@ export function viceAgentPrintLaunch(profile: ClaudeProfile, claudeCommand: stri
   const script = viceAgentScriptPath('viceAgentPrint.mjs');
   if (!script) throw new Error('This Vice build has no Vice Agent (dist-electron/viceAgentPrint.mjs).');
   // A console program must host it: Vice.exe is a GUI exe (no stdio as a child in a console)
-  const node = whereFirst('node.exe');
+  const node = whereFirst(NODE_NAME);
   if (!node) throw new Error('Vice Agent needs Node.js 18.14 or newer on PATH (https://nodejs.org).');
   const env: Record<string, string> = { ANTHROPIC_API_KEY: profile.apiKey };
   if (!profile.isDefault) env.CLAUDE_CONFIG_DIR = profile.configDir;
@@ -424,14 +336,22 @@ export function viceAgentPrintLaunch(profile: ClaudeProfile, claudeCommand: stri
  * to avoid cmd.exe wrapper quirks ("Terminate batch job (Y/N)?") on Windows ConPTY.
  * Falls back to PowerShell (with user $PROFILE) if not found in cmd PATH so .ps1 shims,
  * PowerShell aliases/functions, and $PROFILE PATH additions all launch seamlessly.
+ * macOS / Linux: the program itself, or the user's login shell for aliases and functions.
  */
-function resolveWindowsCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
+function resolveCommand(commandName: string, extraArgs: string[]): ResolvedSpawn {
   const found = whereFirst(commandName);
+
+  if (!IS_WINDOWS) {
+    if (found) return { file: found, args: extraArgs };
+    // Unquoted when it is a plain word: a quoted name never expands to an alias
+    const name = /^[\w.+-]+$/.test(commandName) ? commandName : shQuote(commandName);
+    return { file: defaultShell(), args: ['-ilc', [name, ...extraArgs.map(shQuote)].join(' ')] };
+  }
 
   if (!found) {
     const psShell = whereFirst('pwsh.exe') || whereFirst('powershell.exe') || WINDOWS_POWERSHELL;
-    const quotedArgs = extraArgs.map(psQuoteArg).join(' ');
-    const cmdExpr = /\s/.test(commandName) ? `& ${psQuoteArg(commandName)}` : `& ${commandName}`;
+    const quotedArgs = extraArgs.map(psQuote).join(' ');
+    const cmdExpr = /\s/.test(commandName) ? `& ${psQuote(commandName)}` : `& ${commandName}`;
     const psCmd = quotedArgs ? `${cmdExpr} ${quotedArgs}` : cmdExpr;
     return {
       file: psShell,
@@ -497,15 +417,12 @@ export class PtyManager extends EventEmitter {
     const claudePath = whereFirst(settings.claudeCommand || 'claude');
     const agyPath = whereFirst(settings.agyCommand || 'agy');
     const codexPath = whereFirst(settings.codexCommand || 'codex');
-    const shellPath =
-      whereFirst(settings.shellPath || 'powershell.exe') ||
-      whereFirst('pwsh.exe') ||
-      WINDOWS_POWERSHELL;
+    const shellPath = this.shellProgram();
 
     let claudeVersion: string | undefined;
     if (claudePath) {
       try {
-        const resolved = resolveWindowsCommand(settings.claudeCommand || 'claude', ['--version']);
+        const resolved = resolveCommand(settings.claudeCommand || 'claude', ['--version']);
         claudeVersion = execFileSync(resolved.file, resolved.args, {
           encoding: 'utf8',
           timeout: 4000,
@@ -519,7 +436,7 @@ export class PtyManager extends EventEmitter {
     let agyVersion: string | undefined;
     if (agyPath) {
       try {
-        const resolved = resolveWindowsCommand(settings.agyCommand || 'agy', ['--version']);
+        const resolved = resolveCommand(settings.agyCommand || 'agy', ['--version']);
         agyVersion = execFileSync(resolved.file, resolved.args, {
           encoding: 'utf8',
           timeout: 4000,
@@ -532,18 +449,18 @@ export class PtyManager extends EventEmitter {
 
     let codexFound = Boolean(codexPath);
     let resolvedCodexPath = codexPath;
-    if (!codexFound) {
-      const psProbe = probeViaPowerShell(settings.codexCommand || 'codex');
-      if (psProbe.found) {
+    if (!codexFound && IS_WINDOWS) {
+      const probe = probeViaShell(settings.codexCommand || 'codex');
+      if (probe.found) {
         codexFound = true;
-        resolvedCodexPath = psProbe.path || 'PowerShell Profile';
+        resolvedCodexPath = probe.path || 'PowerShell Profile';
       }
     }
 
     let codexVersion: string | undefined;
     if (codexFound) {
       try {
-        const resolved = resolveWindowsCommand(settings.codexCommand || 'codex', ['--version']);
+        const resolved = resolveCommand(settings.codexCommand || 'codex', ['--version']);
         codexVersion = execFileSync(resolved.file, resolved.args, {
           encoding: 'utf8',
           timeout: 5000,
@@ -560,6 +477,22 @@ export class PtyManager extends EventEmitter {
       codex: { found: codexFound, path: resolvedCodexPath, version: codexVersion },
       shell: { found: Boolean(shellPath), path: shellPath },
     };
+  }
+
+  private shellProgram(): string {
+    const own = whereFirst(this.settingsStore.get().shellPath || defaultShell());
+    if (own) return own;
+    return IS_WINDOWS ? whereFirst('pwsh.exe') || WINDOWS_POWERSHELL : defaultShell();
+  }
+
+  /** A fresh look for one CLI (it may have been installed since the start) and how to install it. */
+  toolInstallInfo(tool: AgentTool): ToolInstallInfo {
+    if (!isAgentTool(tool)) throw new Error('Unknown tool.');
+    const settings = this.settingsStore.get();
+    const command =
+      (tool === 'claude' ? settings.claudeCommand : tool === 'codex' ? settings.codexCommand : settings.agyCommand) || tool;
+    resetPathCache();
+    return installInfo(tool, Boolean(whereFirst(command)) || probeViaShell(command).found, command);
   }
 
   listSessions(): TerminalSession[] {
@@ -621,8 +554,8 @@ export class PtyManager extends EventEmitter {
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';
     env.FORCE_COLOR = '1';
-    // Inject fresh Windows Registry PATH + standard CLI dirs so newly installed tools work immediately
-    const freshPath = getFreshWindowsPathDirs().join(';');
+    // Fresh PATH (Windows: from the registry) + standard CLI dirs so newly installed tools work immediately
+    const freshPath = getPathDirs().join(path.delimiter);
     if (freshPath) {
       for (const k of Object.keys(env)) {
         if (k.toLowerCase() === 'path') delete env[k];
@@ -631,6 +564,14 @@ export class PtyManager extends EventEmitter {
     }
 
     const userArgs = Array.isArray(req.extraArgs) ? req.extraArgs.filter(Boolean) : [];
+
+    // The vendor's installer for a missing CLI, after the user agreed (fixed commands only)
+    if (req.installTool !== undefined) {
+      if (!isAgentTool(req.installTool)) throw new Error('Unknown tool to install.');
+      // The user already said yes in Vice
+      env.CODEX_NON_INTERACTIVE = '1';
+      return { spawn: installSpawn(req.installTool, WINDOWS_POWERSHELL), env };
+    }
 
     if (req.tool === 'claude') {
       const profile = this.settingsStore.getProfileById(req.profileId);
@@ -667,21 +608,23 @@ export class PtyManager extends EventEmitter {
         const profileMeta = { id: profile.id, name: profile.name, color: profile.color };
         // A console program must host it: Vice.exe is a GUI-subsystem exe, so run as Node inside a
         // pty it gets no console, sees no input and exits at once. The user's node.exe is one.
-        const node = whereFirst('node.exe');
+        const node = whereFirst(NODE_NAME);
         if (!node) {
           const msg =
             'Vice Agent needs Node.js 18.14 or newer on PATH (https://nodejs.org). ' +
             'Install it, or turn off "Run through Agent SDK" for this profile in Accounts.';
           return {
-            spawn: {
-              file: WINDOWS_POWERSHELL,
-              args: [
-                '-NoLogo',
-                '-NoProfile',
-                '-Command',
-                `Write-Host ${psQuoteArg(msg)} -ForegroundColor Red; Read-Host 'Press Enter to close' | Out-Null`,
-              ],
-            },
+            spawn: IS_WINDOWS
+              ? {
+                  file: WINDOWS_POWERSHELL,
+                  args: [
+                    '-NoLogo',
+                    '-NoProfile',
+                    '-Command',
+                    `Write-Host ${psQuote(msg)} -ForegroundColor Red; Read-Host 'Press Enter to close' | Out-Null`,
+                  ],
+                }
+              : { file: '/bin/sh', args: ['-c', `echo ${shQuote(msg)}; echo 'Press Enter to close'; read _`] },
             env,
             profileMeta,
           };
@@ -693,7 +636,7 @@ export class PtyManager extends EventEmitter {
       }
 
       return {
-        spawn: resolveWindowsCommand(settings.claudeCommand || 'claude', args),
+        spawn: resolveCommand(settings.claudeCommand || 'claude', args),
         env,
         profileMeta: { id: profile.id, name: profile.name, color: profile.color },
       };
@@ -709,7 +652,7 @@ export class PtyManager extends EventEmitter {
       args.push(...userArgs);
 
       return {
-        spawn: resolveWindowsCommand(settings.agyCommand || 'agy', args),
+        spawn: resolveCommand(settings.agyCommand || 'agy', args),
         env,
       };
     }
@@ -724,17 +667,19 @@ export class PtyManager extends EventEmitter {
       args.push(...userArgs);
 
       return {
-        spawn: resolveWindowsCommand(settings.codexCommand || 'codex', args),
+        spawn: resolveCommand(settings.codexCommand || 'codex', args),
         env,
       };
     }
 
-    // Plain shell (PowerShell / pwsh / cmd)
-    const shellCmd = settings.shellPath || 'powershell.exe';
-    const resolvedShell = whereFirst(shellCmd) || WINDOWS_POWERSHELL;
-    const shellArgs = resolvedShell.toLowerCase().includes('powershell') || resolvedShell.toLowerCase().includes('pwsh')
+    // Plain shell. macOS terminals start login shells (that is where its PATH setup lives).
+    const resolvedShell = this.shellProgram();
+    const shellName = path.basename(resolvedShell).toLowerCase();
+    const shellArgs = /powershell|pwsh/.test(shellName)
       ? ['-NoLogo', ...userArgs]
-      : userArgs;
+      : IS_MAC && /^(zsh|bash|fish)$/.test(shellName)
+        ? ['-l', ...userArgs]
+        : userArgs;
 
     return {
       spawn: { file: resolvedShell, args: shellArgs },
@@ -749,7 +694,7 @@ export class PtyManager extends EventEmitter {
   ): void {
     try {
       const allProfiles = this.settingsStore.get().profiles;
-      const targetNorm = normalizeWinPath(targetConfigDir).toLowerCase();
+      const targetNorm = pathKey(normalizeWinPath(targetConfigDir));
       const targetProjects = path.join(targetConfigDir, 'projects');
 
       // Find source <resumeId>.jsonl (prefer explicit sourceProfileId, else search all other profiles)
@@ -765,7 +710,7 @@ export class PtyManager extends EventEmitter {
       let srcMtime = 0;
 
       for (const p of orderedSources) {
-        if (normalizeWinPath(p.configDir).toLowerCase() === targetNorm) continue;
+        if (pathKey(normalizeWinPath(p.configDir)) === targetNorm) continue;
         const projRoot = path.join(p.configDir, 'projects');
         if (!fs.existsSync(projRoot)) continue;
         let entries: fs.Dirent[];
@@ -1170,7 +1115,7 @@ export class PtyManager extends EventEmitter {
     if (fs.existsSync(exact)) return exact;
     try {
       for (const d of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
-        if (d.isDirectory() && d.name.toLowerCase() === encoded.toLowerCase()) {
+        if (d.isDirectory() && pathKey(d.name) === pathKey(encoded)) {
           return path.join(projectsRoot, d.name);
         }
       }
@@ -1182,7 +1127,7 @@ export class PtyManager extends EventEmitter {
 
   private claudeDirKey(live: LiveSession): string {
     const profile = this.settingsStore.getProfileById(live.meta.profileId);
-    return `${normalizeWinPath(profile.configDir).toLowerCase()}|${encodeClaudeProjectDir(live.meta.cwd).toLowerCase()}`;
+    return `${pathKey(normalizeWinPath(profile.configDir))}|${pathKey(encodeClaudeProjectDir(live.meta.cwd))}`;
   }
 
   /** Transcript files already latched by OTHER live sessions. */
@@ -1190,7 +1135,7 @@ export class PtyManager extends EventEmitter {
     const claimed = new Set<string>();
     for (const other of this.sessions.values()) {
       if (other === except || !other.claudeSessionFile) continue;
-      claimed.add(other.claudeSessionFile.toLowerCase());
+      claimed.add(pathKey(other.claudeSessionFile));
     }
     return claimed;
   }
@@ -1207,7 +1152,7 @@ export class PtyManager extends EventEmitter {
       if (!entry.endsWith('.jsonl')) continue;
       if (!CLAUDE_SESSION_ID_RE.test(entry.slice(0, -6))) continue;
       const full = path.join(dir, entry);
-      if (exclude.has(full.toLowerCase())) continue;
+      if (exclude.has(pathKey(full))) continue;
       try {
         const st = fs.statSync(full);
         out.push({ path: full, birth: st.birthtimeMs || st.mtimeMs, mtime: st.mtimeMs });
@@ -1287,7 +1232,7 @@ export class PtyManager extends EventEmitter {
       return;
     }
     const exclude = this.claimedClaudeFiles(live);
-    exclude.add(current.toLowerCase());
+    exclude.add(pathKey(current));
     const newer = this.listClaudeCandidates(path.dirname(current), exclude).filter(
       (f) => f.birth > curBirth && f.mtime >= curMtime
     );
@@ -1326,7 +1271,7 @@ export class PtyManager extends EventEmitter {
       if (!dir) return null;
       const exclude = this.claimedClaudeFiles(live);
       if (resumeId && live.request.forkSession) {
-        exclude.add(path.join(dir, `${resumeId}.jsonl`).toLowerCase());
+        exclude.add(pathKey(path.join(dir, `${resumeId}.jsonl`)));
       }
       const candidates = this.listClaudeCandidates(dir, exclude).filter(
         (f) => f.mtime >= live.meta.createdAt - 15_000

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { shellLabel } from '../shared/hostUi';
 import { Columns2, FolderOpen, Plus, X, Zap } from 'lucide-react';
 import type { ClaudeProfile, ToolKind, WorkspaceFolder } from '../shared/types';
 import { AgyIcon, ClaudeIcon, CodexIcon, ShellIcon } from './ToolIcons';
@@ -189,7 +190,7 @@ export const NewTabModal: React.FC<NewTabModalProps> = ({
                 <ShellIcon size={18} />
               </div>
               <div className="newtab-card-body">
-                <div className="newtab-card-title">PowerShell / Shell</div>
+                <div className="newtab-card-title">{shellLabel() === 'Shell' ? 'Shell' : 'PowerShell / Shell'}</div>
                 <div className="newtab-card-sub">Plain terminal (git, npm, build)</div>
               </div>
             </button>

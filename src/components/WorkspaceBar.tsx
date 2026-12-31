@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { hk } from '../shared/keys';
 import { Pencil, Plus, X } from 'lucide-react';
 
 /** MIME of a dragged dock tab (same as the tab strips). */
@@ -99,7 +100,7 @@ export const WorkspaceBar: React.FC<WorkspaceBarProps> = ({
             tabIndex={0}
             className={`ws-chip ${active ? 'active' : ''} ${dropOn === ws.id ? 'drop-on' : ''}`}
             title={`${ws.name} · ${ws.tabCount} tab${ws.tabCount === 1 ? '' : 's'}${
-              active ? '' : ' (Ctrl+PageUp / PageDown)'
+              active ? '' : hk(' (Ctrl+PageUp / PageDown)')
             }`}
             draggable={editing !== ws.id && !isDefault}
             onClick={() => onSwitch(ws.id)}

@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { app, safeStorage } from 'electron';
 import { FileStatCache, writeFileAtomicSync } from './fsUtil';
+import { defaultShell } from './platform';
 import { isInsideRoot, isStrictChildOf, isUncOrDevicePath } from './pathPolicy';
 import { isMaskedSecret } from '../../src/shared/types';
 import { sanitizeCustomThemes } from '../../src/shared/customThemes';
@@ -330,7 +331,7 @@ function createDefaultSettings(): AppSettings {
     chatAliases: {},
     pinnedChats: [],
     trashedChats: [],
-    shellPath: process.env.PWSH_PATH || 'powershell.exe',
+    shellPath: defaultShell(),
     claudeCommand: 'claude',
     agyCommand: 'agy',
     codexCommand: 'codex',

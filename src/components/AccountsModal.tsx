@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { fileManagerName } from '../shared/hostUi';
 import {
   Check,
   CheckCircle2,
@@ -400,7 +401,7 @@ export const AccountsModal: React.FC<AccountsModalProps> = ({
                         </button>
                         <button
                           className="icon-btn"
-                          title="Open config folder in Explorer"
+                          title={`Open config folder in ${fileManagerName()}`}
                           onClick={() => window.termdesk.openInExplorer(profile.configDir)}
                         >
                           <FolderOpen size={13} />

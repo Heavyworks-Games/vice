@@ -1,20 +1,22 @@
 # Vice
 
-**A Windows terminal built for AI coding agents.** Run Claude Code, OpenAI Codex, Antigravity and
+**A terminal built for AI coding agents, for Windows, macOS and Linux.** Run Claude Code, OpenAI Codex, Antigravity and
 your shell side by side, see at a glance which session needs you, keep every chat in one history,
 reach it all from your phone, and add tools like boards, notes and a git client as modules that
 your agents can use too.
 
-Vice runs the real `claude`, `codex` and `agy` CLIs in Windows ConPTY. There is no proxy and no
-extra token use: nothing leaves your PC except what the CLIs themselves send.
+Vice runs the real `claude`, `codex` and `agy` CLIs in a real terminal. There is no proxy and no
+extra token use: nothing leaves your computer except what the CLIs themselves send.
 
 ![Vice with a Claude Code chat and a Codex review side by side in one workspace](docs/images/vice.png)
 
-**[Download for Windows](https://github.com/Heavyworks-Games/vice/releases/latest)** ·
+**[Download](https://github.com/Heavyworks-Games/vice/releases/latest)** ·
 [Install](#install) · [Features](#features) · [Modules](#modules) · [Shortcuts](#keyboard-shortcuts) ·
 [Phone access](docs/remote-access.md) · [Build a module](docs/modules.md)
 
 ## Install
+
+### Windows
 
 Windows 10 or 11 (64-bit). Download **Vice-Setup-x.y.z.exe** from the
 [latest release](https://github.com/Heavyworks-Games/vice/releases/latest) and run it, or paste
@@ -34,9 +36,32 @@ desktop, plus a `vice` command (`vice`, `vice .`, `vice <folder>`).
   downloads it, checks its SHA-256 and restarts (it asks first, because running terminals close).
 - **Portable:** `Vice-x.y.z-x64.zip` on the release page runs from any folder.
 
-**What you need for the agents:** install the CLIs you want to use, e.g.
-[Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex)
-or Antigravity. Vice finds them on your PATH.
+### macOS and Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.sh | sh
+```
+
+Run it again to update; add `-s -- --uninstall` after `sh` to remove Vice.
+
+- **macOS:** Apple Silicon and Intel. Vice is not signed with an Apple certificate yet: if you
+  download the `.dmg` in a browser instead, allow it once under
+  **System Settings → Privacy & Security → Open Anyway**.
+- **Linux:** made for every distribution with glibc 2.28 or newer (2018), on x64 and ARM64: Debian,
+  Ubuntu, Mint, Fedora, RHEL / Rocky, Arch, Manjaro, openSUSE, Void, Gentoo, … The release page also
+  has an AppImage and `.deb`, `.rpm` and `.pacman` packages.
+  - **Alpine** and other musl distributions: Electron does not support musl, so run Vice in a glibc
+    container such as [Distrobox](https://distrobox.it).
+  - **NixOS:** set `programs.nix-ld.enable = true`, or use the AppImage with `appimage-run`.
+  - Vice keeps tokens in your key ring (GNOME Keyring, KWallet). Without one they are not protected
+    by a password.
+
+### The agents
+
+Click an agent in Vice: if its CLI is missing, Vice asks whether to download it with the vendor's own
+installer and then starts your session. CLIs you already have
+([Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex),
+Antigravity) are found on your PATH.
 
 Optional extras:
 - [Git](https://git-scm.com) for the Git review tab.
@@ -45,7 +70,7 @@ Optional extras:
 ## Features
 
 ### Terminals and agents
-- **Real terminals** for `claude`, `codex`, `agy` and PowerShell. The CLIs' own shortcuts
+- **Real terminals** for `claude`, `codex`, `agy` and your shell. The CLIs' own shortcuts
   (`Ctrl+O`, `Ctrl+T`, `Ctrl+B`, …) pass straight through.
 - **Status on every tab:** working, idle or **waiting for you**. `Alt+W` jumps to the next
   session that needs input; desktop notifications, sounds and Discord / Slack / Telegram webhooks
@@ -83,8 +108,8 @@ straight into the prompt, and notifications when an agent needs you. Connect thr
 **Tailscale** (recommended), a Cloudflare tunnel or your Wi-Fi, and pair with a one-time QR code.
 See [docs/remote-access.md](docs/remote-access.md).
 
-### Windows integration
-- **Explorer right-click menu:** right-click a folder → **Vice ▸** Open here / Claude / Codex /
+### Desktop integration
+- **Explorer right-click menu (Windows):** right-click a folder → **Vice ▸** Open here / Claude / Codex /
   Antigravity / Shell (under *Show more options* on Windows 11).
 - **Quake hotkey, tray and autostart:** `Alt+Space` shows or hides Vice from anywhere.
 - **Sharp on 4K:** Auto picks a larger interface on high-resolution screens (90–150%).
@@ -145,21 +170,24 @@ in the library and read the [module guide](docs/modules.md).
 | `Ctrl` `+` / `−` | Terminal font size |
 | `Alt+Space` | Show / hide Vice (global, configurable) |
 
+On a Mac, use `Cmd` instead of `Ctrl` for Vice's own shortcuts; `Ctrl` goes to the terminal.
+
 ## Privacy and security
 
 - Everything runs locally. Chats, usage numbers and history are read from the CLIs' own files;
   Vice has no telemetry and runs no servers of its own.
-- Webhook URLs and remote-access tokens are encrypted with Windows DPAPI.
+- Webhook URLs and remote-access tokens are encrypted by the system (Windows DPAPI, macOS Keychain, or
+  your Linux key ring).
 - Remote access listens on `127.0.0.1` only (except in Wi-Fi mode); phones pair with one-time
   codes and can be revoked one by one. Details in [docs/remote-access.md](docs/remote-access.md).
 - The interface runs sandboxed with a strict Content Security Policy.
 - Updates are downloaded from this repository's releases and checked against their SHA-256
   before they run.
-- Modules run with your Windows user's permissions. Install modules only from people you trust.
+- Modules run with your user's permissions. Install modules only from people you trust.
 
 ## Uninstall
 
-**Settings → Apps → Installed apps → Vice → Uninstall.** This removes the app, the `vice`
+**Windows: Settings → Apps → Installed apps → Vice → Uninstall.** This removes the app, the `vice`
 command and the Explorer menu. Your settings and modules (`%APPDATA%\Vice Terminal`), Claude
 profiles (`~/.vice`) and the agents' own data (`~/.claude`, …) stay.
 
@@ -171,7 +199,7 @@ npm start               # build and run
 npm run install:dev     # build the installer from this checkout and install it
 ```
 
-Needs Node.js 20+. See [docs/development.md](docs/development.md) for the project layout,
+Needs Node.js 20+ (`install:dev` is for Windows). See [docs/development.md](docs/development.md) for the project layout,
 cutting a release and the optional Windows 11 Explorer menu.
 
 ## License

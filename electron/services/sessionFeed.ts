@@ -15,7 +15,8 @@ import type {
   SessionFeedSnapshot,
   TerminalSession,
 } from '../../src/shared/types';
-import { FileStatCache } from './fsUtil';
+import { FileStatCache, pathKey } from './fsUtil';
+import { findPosixPaths } from '../../src/shared/pathText';
 import { IncrementalJsonlReader } from './jsonlIncremental';
 
 function stripInjectedTags(raw: string): string {
@@ -64,6 +65,7 @@ function extractFileRefsFromText(text: string, baseCwd: string, forRemote: boole
   while ((m = extRe.exec(text)) !== null) {
     candidates.push(m[1].trim());
   }
+  if (process.platform !== 'win32') candidates.push(...findPosixPaths(text).map((h) => h.text));
 
   for (const raw of candidates) {
     if (refs.length >= 6) break;
@@ -74,7 +76,7 @@ function extractFileRefsFromText(text: string, baseCwd: string, forRemote: boole
       : baseCwd
         ? path.resolve(baseCwd, cleanPath)
         : cleanPath;
-    const key = resolved.toLowerCase();
+    const key = pathKey(resolved);
     if (seen.has(key)) continue;
 
     try {
@@ -154,7 +156,7 @@ interface RawFeedMessage {
   media?: string[];
 }
 
-const IMAGE_PATH_RE = /^[A-Za-z]:[\\/].+\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+const IMAGE_PATH_RE = /^(?:[A-Za-z]:[\\/]|\/).+\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 /** Image files an assistant tool call opened or sent to the user. */
 function toolMedia(name: string, input: Record<string, unknown>): string[] {
@@ -467,7 +469,7 @@ function buildTerminalReaderFeed(
   };
 
   for (const line of recentLines) {
-    const promptMatch = line.match(/^(?:[❯›]\s+|PS\s+[A-Za-z]:\\[^>]*>\s*)(.+)$/);
+    const promptMatch = line.match(/^(?:[❯›]\s+|PS\s+[A-Za-z]:\\[^>]*>\s*|[\w.-]+@[\w.-]+[: ][^$%#]*[$%#]\s+)(.+)$/);
     if (promptMatch && promptMatch[1].trim().length > 0 && promptMatch[1].trim().length < 220) {
       flush();
       curRole = 'user';

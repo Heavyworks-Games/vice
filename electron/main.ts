@@ -57,8 +57,11 @@ import {
   getFileExtension,
   parsePathAndLine,
 } from '../src/shared/filePreview';
+import { opensAsProgram, setStartAtLogin } from './services/desktop';
+import { adoptLoginShellPath, IS_MAC } from './services/platform';
 import { isMaskedSecret, maskSecret } from '../src/shared/types';
 import type {
+  AgentTool,
   AppSettings,
   CreateSessionRequest,
   FileInspectResult,
@@ -307,8 +310,11 @@ function createTray(): void {
   tray.on('double-click', showWindow);
 }
 
+// Asked early, awaited before anything is looked up on PATH (no-op on Windows)
+const loginShellPath = adoptLoginShellPath().catch(() => {});
+
 let registeredQuakeShortcut = '';
-const launchedMinimized = process.argv.includes('--minimized');
+let launchedMinimized = process.argv.includes('--minimized');
 
 function toggleQuakeWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -358,19 +364,17 @@ let lastExplorerMenuEnabled: boolean | null = null;
 
 function applySystemIntegrationSettings(s: AppSettings): void {
   applyUiScale();
+  // Test instance (scripts/smoke.mjs): leave the machine's menus, login items and hotkeys alone
+  if (process.env.VICE_SMOKE) return;
   const explorerMenu = s.explorerContextMenu !== false;
   if (explorerMenu !== lastExplorerMenuEnabled) {
     lastExplorerMenuEnabled = explorerMenu;
     syncExplorerContextMenu(explorerMenu).catch(() => {});
   }
-  // 1) Start with Windows (packaged app only so dev electron.exe isn't registered)
-  if (process.platform === 'win32' && app.isPackaged) {
+  // 1) Start at login (packaged app only so dev electron isn't registered)
+  if (app.isPackaged) {
     try {
-      app.setLoginItemSettings({
-        openAtLogin: Boolean(s.startWithWindows),
-        path: process.execPath,
-        args: s.startMinimizedToTray ? ['--minimized'] : [],
-      });
+      setStartAtLogin(Boolean(s.startWithWindows), Boolean(s.startMinimizedToTray));
     } catch {
       // non-fatal
     }
@@ -397,6 +401,18 @@ function applySystemIntegrationSettings(s: AppSettings): void {
   }
 }
 
+/** The standard macOS menu: without it Cmd+Q, Cmd+H and copy / paste in text fields do nothing. */
+function setMacMenu(): void {
+  if (!IS_MAC) return;
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] },
+    ])
+  );
+}
+
 function createWindow(): void {
   const bounds = loadWindowBounds();
   const useSavedPos =
@@ -414,7 +430,8 @@ function createWindow(): void {
     minHeight: 620,
     backgroundColor: '#0d0e11',
     ...(appIcon ? { icon: appIcon } : {}),
-    frame: false,
+    // macOS keeps its own window buttons (the title bar leaves room for them)
+    ...(IS_MAC ? { trafficLightPosition: { x: 13, y: 11 } } : { frame: false }),
     titleBarStyle: 'hidden',
     show: false,
     webPreferences: {
@@ -593,24 +610,6 @@ function registerPathPolicyProviders(): void {
   pathPolicy.addSecretFile(getBoundsPath());
 }
 
-// Extensions that ShellExecute would *run* rather than open as a document.
-const EXECUTABLE_EXTENSIONS = new Set([
-  '.exe', '.com', '.bat', '.cmd', '.lnk', '.hta', '.msi', '.msp', '.scr', '.url', '.pif',
-  '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.reg', '.cpl', '.msc',
-  '.jar', '.appref-ms', '.settingcontent-ms', '.application', '.gadget', '.inf', '.scf',
-]);
-
-function isExecutableLike(filePath: string): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  if (!ext) return false;
-  if (EXECUTABLE_EXTENSIONS.has(ext)) return true;
-  const pathExt = (process.env.PATHEXT || '')
-    .split(';')
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  return pathExt.includes(ext);
-}
-
 function isUncPath(p: string): boolean {
   return p.startsWith('\\\\') || p.startsWith('//');
 }
@@ -736,14 +735,13 @@ function registerIpc(): void {
           shell.showItemInFolder(cleaned);
           return { ok: true };
         }
-        const isDir = fs.statSync(cleaned).isDirectory();
-        if (!isDir && isExecutableLike(cleaned)) {
+        if (opensAsProgram(cleaned)) {
           // ShellExecute would *run* this file: ask first, default to just revealing it.
           const choice = await showDialog({
             type: 'warning',
             title: 'Run file?',
             message: `"${path.basename(cleaned)}" is a program or script.`,
-            detail: `Opening it will run it on your PC:\n${cleaned}\n\nOnly run files you trust.`,
+            detail: `Opening it will run it on your computer:\n${cleaned}\n\nOnly run files you trust.`,
             buttons: ['Run', 'Show in folder', 'Cancel'],
             defaultId: 1,
             cancelId: 2,
@@ -881,6 +879,7 @@ function registerIpc(): void {
   ipcMain.handle('workspace:consumeLaunchRequests', () => pendingLaunchRequests.splice(0));
   ipcMain.handle('history:purgeTrash', () => purgeExpiredTrashedChats(settingsStore));
   ipcMain.handle('tools:check', () => ptyManager.checkTools());
+  ipcMain.handle('tools:installInfo', (_e, tool: AgentTool) => ptyManager.toolInstallInfo(tool));
   ipcMain.handle('transcript:save', async (_e, defaultFilename: string, content: string) => {
     const safeName = (defaultFilename || 'terminal-log.txt').replace(/[<>:"/\\|?*]+/g, '_');
     const opts: Electron.SaveDialogOptions = {
@@ -1246,7 +1245,9 @@ if (!gotSingleInstanceLock) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+  setMacMenu();
+  await loginShellPath;
   protocol.handle('vice-file', (request) => {
     try {
       const u = new URL(request.url);
@@ -1267,6 +1268,10 @@ if (!gotSingleInstanceLock) {
   });
 
   settingsStore = new SettingsStore();
+  // macOS passes no arguments to login items
+  if (IS_MAC && app.getLoginItemSettings().wasOpenedAtLogin && settingsStore.get().startMinimizedToTray) {
+    launchedMinimized = true;
+  }
   ptyManager = new PtyManager(settingsStore);
   remoteBridge = new RemoteBridge(settingsStore, ptyManager);
   pendingLaunchFolder = initialLaunchFolder;

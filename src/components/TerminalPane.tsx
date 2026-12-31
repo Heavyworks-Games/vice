@@ -1,5 +1,8 @@
 import { workspaceShortcuts } from '../shared/workspaces';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { hk, IS_MAC_CLIENT, modKey, primaryKey } from '../shared/keys';
+import { fileManagerName, isWindowsHost } from '../shared/hostUi';
+import { findPosixPaths } from '../shared/pathText';
 import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -449,12 +452,15 @@ function quotePathForTerminal(filePath: string): string {
   if (/\s/.test(filePath)) {
     return `"${filePath.replace(/"/g, '\\"')}"`;
   }
+  // Characters a macOS / Linux shell would act on
+  if (!isWindowsHost() && /[^\w@%+=:,./~-]/.test(filePath)) return `'${filePath.replace(/'/g, `'\\''`)}'`;
   return filePath;
 }
 
 function isAppLevelShortcut(ev: KeyboardEvent): boolean {
   const key = ev.key.toLowerCase();
-  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+  if (ev.ctrlKey && key === 'tab') return true;
+  if (modKey(ev) && !ev.altKey) {
     // Keep Ctrl+O, Ctrl+T, Ctrl+B free so Claude Code receives its native sub-agent/task/transcript shortcuts!
     if (!ev.shiftKey && (key === 'k' || key === '\\')) return true;
     if (ev.shiftKey && (key === 'd' || key === 'w' || key === 'z' || key === 'b' || key === 't' || key === 'o' || key === 'p')) {
@@ -466,7 +472,7 @@ function isAppLevelShortcut(ev: KeyboardEvent): boolean {
     if (!ev.shiftKey && /^[1-9]$/.test(key)) return true;
     if (ev.key === '=' || ev.key === '+' || ev.key === '-' || ev.key === '0') return true;
   }
-  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && key === 'w') return true;
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (key === 'w' || ev.code === 'KeyW')) return true;
   return false;
 }
 
@@ -505,10 +511,10 @@ interface DetectedWinPath {
 }
 
 /**
- * Finds Windows file/folder paths on a terminal line, including paths with spaces
+ * Finds file/folder paths on a terminal line (Windows ones, and /… on macOS / Linux), including paths with spaces
  * (e.g. "E:\Unity Projects\Quorum\unity\Builds\Mono\Crosshaven.exe").
  */
-function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
+function findPathsInLine(lineText: string): DetectedWinPath[] {
   const results: DetectedWinPath[] = [];
   const used: Array<[number, number]> = [];
 
@@ -546,6 +552,8 @@ function findWindowsPathsInLine(lineText: string): DetectedWinPath[] {
   while ((m = plainRe.exec(lineText)) !== null) {
     addMatch(m.index, m.index + m[1].length, m[1]);
   }
+
+  if (!isWindowsHost()) for (const h of findPosixPaths(lineText)) addMatch(h.index, h.index + h.text.length, h.text);
 
   return results;
 }
@@ -922,7 +930,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     if (!el) return;
     let lastWheelAt = 0;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !modKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       const now = Date.now();
@@ -1039,7 +1047,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         }
         // A path the program wrapped over several rows is found on its joined logical line
         const { text, segs } = logicalLineAt(buf, bufferLineNumber - 1, term.cols);
-        const matches = findWindowsPathsInLine(text)
+        const matches = findPathsInLine(text)
           .map((hit) => ({ hit, start: cellAt(segs, hit.startIndex, false), end: cellAt(segs, hit.endIndex, true) }))
           .filter(({ start, end }) => start.y <= bufferLineNumber && end.y >= bufferLineNumber);
         if (matches.length === 0) {
@@ -1091,14 +1099,14 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         return false;
       }
 
-      if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
+      if (modKey(ev) && !ev.shiftKey && ev.key.toLowerCase() === 'f') {
         ev.preventDefault();
         setSearchOpen(true);
         setTimeout(() => searchInputRef.current?.focus(), 20);
         return false;
       }
 
-      if (ev.ctrlKey && ev.key.toLowerCase() === 'c' && (ev.shiftKey || term.hasSelection())) {
+      if (primaryKey(ev) && ev.key.toLowerCase() === 'c' && (ev.shiftKey || term.hasSelection())) {
         const selected = term.getSelection();
         if (selected) {
           navigator.clipboard.writeText(selected).catch(() => {});
@@ -1107,7 +1115,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         }
       }
 
-      if (ev.ctrlKey && ev.key.toLowerCase() === 'v') {
+      if (primaryKey(ev) && ev.key.toLowerCase() === 'v') {
         ev.preventDefault();
         pasteFromClipboardRef.current().catch(() => {});
         return false;
@@ -1474,7 +1482,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     }
 
     const droppedText = e.dataTransfer.getData('text/plain');
-    if (droppedText && /^[A-Za-z]:[\\/]/.test(droppedText.trim())) {
+    if (droppedText && /^([A-Za-z]:[\\/]|\/[^/\r\n]+[^\r\n]*$)/.test(droppedText.trim())) {
       const token = `${quotePathForTerminal(droppedText.trim())} `;
       if (termRef.current) {
         termRef.current.paste(token);
@@ -1506,8 +1514,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
 
   const isLive = session.status === 'running' || session.status === 'waiting';
   const closeTitle = isLive
-    ? 'Hide pane — keeps running in Sidebar → Active (Ctrl+Shift+W)'
-    : 'Close & free RAM — chat history stays in Chats (Ctrl+Shift+W)';
+    ? hk('Hide pane — keeps running in Sidebar → Active (Ctrl+Shift+W)')
+    : hk('Close & free RAM — chat history stays in Chats (Ctrl+Shift+W)');
   const handleClosePane = () => {
     if (isLive) onHideFromDock(leafId);
     else onTerminate(session.id);
@@ -1645,7 +1653,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     },
     {
       id: 'open-folder',
-      label: 'Open folder in Explorer',
+      label: `Open folder in ${fileManagerName()}`,
       icon: <FolderOpen size={13} />,
       onSelect: () => {
         window.termdesk.openInExplorer(session.cwd);
@@ -1657,7 +1665,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       id: 'zoom',
       label: isZoomed ? 'Restore split layout' : 'Maximize pane',
       icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
-      hint: 'Ctrl+Shift+Z',
+      hint: hk('Ctrl+Shift+Z'),
       separatorBefore: true,
       onSelect: () => onToggleZoom(leafId),
     });
@@ -1678,7 +1686,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       id: 'close',
       label: isLive ? 'Close tab (keeps running)' : 'Close tab & free RAM',
       icon: isLive ? <EyeOff size={13} /> : <X size={13} />,
-      hint: 'Ctrl+Shift+W',
+      hint: hk('Ctrl+Shift+W'),
       onSelect: handleClosePane,
     });
   }
@@ -1711,7 +1719,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       <button
         type="button"
         className={`icon-btn sm ${searchOpen ? 'active' : ''}`}
-        title="Find in terminal (Ctrl+F)"
+        title={hk('Find in terminal (Ctrl+F)')}
         aria-label="Find in terminal"
         onClick={(e) => {
           e.stopPropagation();
@@ -2061,7 +2069,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             </button>
             <button
               className="path-pill-btn"
-              title="Show in Explorer"
+              title={`Show in ${fileManagerName()}`}
               onClick={() => {
                 window.termdesk.openLocalPath(hoveredPath.path, true, session.cwd).catch(() => {});
                 setHoveredPath(null);
@@ -2176,7 +2184,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <span className="ctx-item-left">
               <Copy size={13} /> Copy
             </span>
-            <span className="ctx-kbd">Ctrl+Shift+C</span>
+            <span className="ctx-kbd">{hk('Ctrl+Shift+C')}</span>
           </button>
 
           <button
@@ -2190,7 +2198,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <span className="ctx-item-left">
               <ClipboardPaste size={13} /> Paste (Text / Image)
             </span>
-            <span className="ctx-kbd">Ctrl+V</span>
+            <span className="ctx-kbd">{hk('Ctrl+V')}</span>
           </button>
 
           <button
@@ -2219,7 +2227,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <span className="ctx-item-left">
               <Search size={13} /> Find in Terminal
             </span>
-            <span className="ctx-kbd">Ctrl+F</span>
+            <span className="ctx-kbd">{hk('Ctrl+F')}</span>
           </button>
 
           <button
@@ -2268,21 +2276,21 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             <div className="ctx-font-btns">
               <button
                 className="mini-action-btn"
-                title="Decrease (Ctrl+Scroll / Ctrl+-)"
+                title={hk('Decrease (Ctrl+Scroll / Ctrl+-)')}
                 onClick={() => onAdjustFontSize(-1)}
               >
                 A−
               </button>
               <button
                 className="mini-action-btn"
-                title="Reset (Ctrl+0)"
+                title={hk('Reset (Ctrl+0)')}
                 onClick={() => onAdjustFontSize('reset')}
               >
                 {fontSize}px
               </button>
               <button
                 className="mini-action-btn"
-                title="Increase (Ctrl+Scroll / Ctrl++)"
+                title={hk('Increase (Ctrl+Scroll / Ctrl++)')}
                 onClick={() => onAdjustFontSize(1)}
               >
                 A+
@@ -2300,7 +2308,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
             }}
           >
             <span className="ctx-item-left">
-              <FolderOpen size={13} /> Open Folder in Explorer
+              <FolderOpen size={13} /> Open Folder in {fileManagerName()}
             </span>
           </button>
 

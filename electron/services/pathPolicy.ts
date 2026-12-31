@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathKey } from './fsUtil';
 
 /**
  * Shared filesystem access policy for everything that hands file contents or file
@@ -41,7 +42,7 @@ const SECRET_BASENAMES = new Set(
 const SECRET_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker']);
 
 function norm(p: string): string {
-  return path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+  return pathKey(path.resolve(p).replace(/[\\/]+$/, ''));
 }
 
 export function isUncOrDevicePath(p: string): boolean {
@@ -71,7 +72,7 @@ export function isSecretPath(p: string): boolean {
 }
 
 /**
- * A picture Claude Code made or sent from its own scratch folder (%TEMP%\claude): the phone chat
+ * A picture Claude Code made or sent from its own scratch folder (%TEMP%\claude, /tmp/claude-<uid>): the phone chat
  * may show it. Images only (png/jpg/gif/webp), never other files of that folder.
  */
 export function resolveClaudeScratchImage(raw: string | undefined | null): string | null {
@@ -83,8 +84,20 @@ export function resolveClaudeScratchImage(raw: string | undefined | null): strin
     const real = fs.realpathSync.native(path.resolve(trimmed));
     if (isUncOrDevicePath(real) || isSecretPath(real)) return null;
     if (!/\.(png|jpe?g|gif|webp)$/i.test(real)) return null;
-    const root = path.join(os.tmpdir(), 'claude');
-    return isStrictChildOf(real, root) && fs.statSync(real).isFile() ? real : null;
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    const roots = [path.join(os.tmpdir(), 'claude')];
+    // Only this user's folder: /tmp is shared, others could plant files in it
+    if (uid !== null) roots.push(path.join(os.tmpdir(), `claude-${uid}`), `/tmp/claude-${uid}`);
+    const inside = roots.some((root) => {
+      try {
+        const st = fs.statSync(root);
+        if (uid !== null && st.uid !== uid) return false;
+        return isStrictChildOf(real, fs.realpathSync.native(root));
+      } catch {
+        return false;
+      }
+    });
+    return inside && fs.statSync(real).isFile() ? real : null;
   } catch {
     return null;
   }

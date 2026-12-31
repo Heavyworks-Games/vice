@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { fileManagerName, shellLabel } from '../shared/hostUi';
+import { hk } from '../shared/keys';
 import {
   AlertTriangle,
   Blocks,
@@ -703,7 +705,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const PrimaryIcon = primaryMeta.Icon;
   const primarySummary = flagSummary(primaryTool);
   const primaryTitle = [
-    `New ${primaryTool === 'shell' ? 'PowerShell terminal' : `${primaryMeta.label} session`}${
+    `New ${primaryTool === 'shell' ? `${shellLabel()} terminal` : `${primaryMeta.label} session`}${
       primaryTool === 'claude' ? ` (${activeProfile.name})` : ''
     }`,
     `in ${selectedFolder || 'default folder'}`,
@@ -1116,7 +1118,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <span className="sb-proj-actions" onClick={(e) => e.stopPropagation()}>
               {selectedFolder ? (
-                <button className="icon-btn sm" title="Open in Explorer" onClick={() => onOpenExplorer(selectedFolder)}>
+                <button className="icon-btn sm" title={`Open in ${fileManagerName()}`} onClick={() => onOpenExplorer(selectedFolder)}>
                   <FolderOpen size={13} />
                 </button>
               ) : (
@@ -1128,7 +1130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <ChevronsUpDown size={14} className="sb-proj-caret" />
           </div>
           {onCollapse && (
-            <button className="icon-btn sm sb-collapse-btn" title="Collapse sidebar (Ctrl+\)" onClick={onCollapse}>
+            <button className="icon-btn sm sb-collapse-btn" title={hk('Collapse sidebar (Ctrl+\\)')} onClick={onCollapse}>
               <PanelLeftClose size={14} />
             </button>
           )}
@@ -1181,7 +1183,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     tool === 'claude'
                       ? activeProfile.name
                       : tool === 'shell'
-                        ? 'PowerShell'
+                        ? shellLabel()
                         : '';
                   return (
                     <React.Fragment key={tool}>
@@ -1796,7 +1798,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                     <button
                       className="icon-btn sm"
-                      title="Open in Explorer"
+                      title={`Open in ${fileManagerName()}`}
                       onClick={() => onOpenExplorer(folder.path)}
                     >
                       <FolderOpen size={12} />

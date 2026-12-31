@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { fileManagerName } from '../shared/hostUi';
+import { hk } from '../shared/keys';
 import {
   Check,
   ClipboardCopy,
@@ -593,7 +595,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
     },
     {
       id: 'reveal',
-      label: 'Reveal in Explorer',
+      label: `Reveal in ${fileManagerName()}`,
       icon: <FolderOpen size={13} />,
       onSelect: () => {
         window.termdesk.openLocalPath(tab.path, true).catch(() => {});
@@ -611,7 +613,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
       id: 'zoom',
       label: isZoomed ? 'Restore split layout' : 'Maximize pane',
       icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
-      hint: 'Ctrl+Shift+Z',
+      hint: hk('Ctrl+Shift+Z'),
       separatorBefore: true,
       onSelect: () => onToggleZoom(leafId),
     });
@@ -622,7 +624,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
       id: 'close',
       label: 'Close preview tab',
       icon: <X size={13} />,
-      hint: 'Ctrl+Shift+W',
+      hint: hk('Ctrl+Shift+W'),
       separatorBefore: !canZoom,
       onSelect: () => onClose(tab.id),
     });
@@ -651,7 +653,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
         <button
           type="button"
           className="icon-btn sm pane-close-btn"
-          title="Close preview tab (Ctrl+Shift+W)"
+          title={hk('Close preview tab (Ctrl+Shift+W)')}
           aria-label="Close preview tab"
           onClick={() => onClose(tab.id)}
         >
@@ -735,7 +737,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
                 className="btn sm"
                 onClick={() => window.termdesk.openLocalPath(tab.path, true).catch(() => {})}
               >
-                <FolderOpen size={12} /> Reveal in Explorer
+                <FolderOpen size={12} /> Reveal in {fileManagerName()}
               </button>
             </div>
           </div>
@@ -933,7 +935,7 @@ const PreviewPaneInner: React.FC<PreviewPaneProps> = ({
                 className="btn sm"
                 onClick={() => window.termdesk.openLocalPath(info.path, true).catch(() => {})}
               >
-                <FolderOpen size={12} /> Reveal in Explorer
+                <FolderOpen size={12} /> Reveal in {fileManagerName()}
               </button>
             </div>
           </div>

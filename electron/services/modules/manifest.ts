@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathKey } from '../fsUtil';
 import { isUncOrDevicePath } from '../pathPolicy';
 import { isValidRange } from '../../../src/shared/semver';
 import type { ViceModuleManifest, ViceModulePermission } from '../../../src/shared/types';
@@ -33,10 +34,10 @@ export function isValidModuleId(id: unknown): id is string {
 }
 
 function norm(p: string): string {
-  return path.resolve(p).replace(/[\\/]+$/, '').toLowerCase();
+  return pathKey(path.resolve(p).replace(/[\\/]+$/, ''));
 }
 
-/** true when `target` is `root` itself or inside it (case-insensitive, Windows). */
+/** true when `target` is `root` itself or inside it (ignoring case where the OS does). */
 export function isInsideDir(target: string, root: string): boolean {
   const rel = path.relative(norm(root), norm(target));
   if (rel === '') return true;

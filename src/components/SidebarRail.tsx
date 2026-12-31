@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { hk } from '../shared/keys';
 import { Blocks, Folder, FolderOpen, PanelLeftClose, PanelLeftOpen, Ungroup } from 'lucide-react';
 import type { InstalledModule } from '../shared/types';
 import {
@@ -246,7 +247,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
     >
       <button
         className={`sb-rail-btn ${sidebarOpen ? 'on' : ''}`}
-        data-tip={sidebarOpen ? 'Hide chats (Ctrl+\\)' : 'Show chats (Ctrl+\\)'}
+        data-tip={sidebarOpen ? hk('Hide chats (Ctrl+\\)') : hk('Show chats (Ctrl+\\)')}
         aria-label={sidebarOpen ? 'Hide the chat panel' : 'Show the chat panel'}
         aria-expanded={sidebarOpen}
         onClick={onToggleSidebar}

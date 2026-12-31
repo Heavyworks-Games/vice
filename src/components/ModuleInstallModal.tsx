@@ -41,7 +41,7 @@ export const PERMISSION_INFO: Record<
   },
   notifications: {
     label: 'Notifications',
-    desc: 'Can show Windows notifications.',
+    desc: 'Can show desktop notifications.',
     Icon: Bell,
   },
   network: {
@@ -62,7 +62,7 @@ export const PERMISSION_INFO: Record<
 };
 
 export const TRUST_NOTE =
-  "Modules run with your Windows user's permissions — install only from people you trust.";
+  "Modules run with your user account's permissions — install only from people you trust.";
 
 /** Compact permission icons for a card / row. */
 export const PermissionIcons: React.FC<{ permissions?: ViceModulePermission[] }> = ({ permissions }) => {

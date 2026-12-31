@@ -9,7 +9,7 @@ import type {
   HistoryScanResult,
 } from '../../src/shared/types';
 import type { SettingsStore } from './settingsStore';
-import { CLAUDE_SESSION_ID_RE, writeFileAtomicSync } from './fsUtil';
+import { CLAUDE_SESSION_ID_RE, pathKey, writeFileAtomicSync } from './fsUtil';
 import {
   buildScanResult,
   codexIdFromFilename,
@@ -293,8 +293,8 @@ function uniqueProfileConfigDirs(settings: AppSettings): string[] {
   const dirs: string[] = [];
   for (const p of settings.profiles || []) {
     const norm = normalizeWinPath(p.configDir);
-    if (!norm || seen.has(norm.toLowerCase())) continue;
-    seen.add(norm.toLowerCase());
+    if (!norm || seen.has(pathKey(norm))) continue;
+    seen.add(pathKey(norm));
     dirs.push(norm);
   }
   return dirs;

@@ -15,6 +15,9 @@ import {
   type WebContents,
 } from 'electron';
 import { getTerminalTheme, setCustomThemes } from '../../../src/shared/themes';
+import { opensAsProgram } from '../desktop';
+import { pathKey } from '../fsUtil';
+import { moduleSecretKey } from './secretKey';
 import { isStrictChildOf, isUncOrDevicePath, pathPolicy } from '../pathPolicy';
 import { sendWebhookNotification } from '../notifier';
 import { getGitStatus, resolveGitExecutable } from '../gitService';
@@ -116,13 +119,11 @@ const ENV_WHITELIST = [
   'CommonProgramFiles(x86)', 'CommonProgramW6432', 'PUBLIC', 'ALLUSERSPROFILE', 'COMPUTERNAME',
   'OS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'NUMBER_OF_PROCESSORS', 'LANG', 'TZ',
   'HOME', 'USER', 'SHELL', 'LOGNAME',
+  // macOS / Linux: locale, temp and config folders, the desktop session (opening links, notifications)
+  'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'DISPLAY', 'WAYLAND_DISPLAY',
+  'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'SSH_AUTH_SOCK',
 ];
-
-const EXECUTABLE_EXT = new Set([
-  '.exe', '.com', '.bat', '.cmd', '.lnk', '.hta', '.msi', '.msp', '.scr', '.url', '.pif', '.ps1',
-  '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.reg', '.cpl', '.msc', '.jar',
-  '.appref-ms', '.settingcontent-ms', '.application', '.gadget', '.inf', '.scf',
-]);
 
 const TERMINAL_TOOLS: readonly ModuleTerminalTool[] = ['claude', 'codex', 'agy', 'shell'];
 const AUTO_OPEN_SUPPRESS_MS = 15_000;
@@ -743,6 +744,7 @@ export class ModuleManager {
       ],
       modules: this.hostModuleList(),
       viceExecutable: process.execPath,
+      secretKey: moduleSecretKey(id),
     };
     return { launch: { hostPath: this.deps.hostScriptPath, cwd: dir, env, init } };
   }
@@ -892,8 +894,7 @@ export class ModuleManager {
           return null;
         }
         if (
-          !fs.statSync(resolved).isDirectory() &&
-          EXECUTABLE_EXT.has(path.extname(resolved).toLowerCase()) &&
+          opensAsProgram(resolved) &&
           !this.isPathAllowedForModule(id, resolved)
         ) {
           const choice = await this.showBox({
@@ -1139,7 +1140,7 @@ export class ModuleManager {
         // Must be inside a git work tree (subfolders of a repo are fine): no empty diff tabs.
         const git = await getGitStatus(folder, true);
         if (!git.isRepo) {
-          if (!resolveGitExecutable()) throw new Error('Git executable not found. Install Git for Windows (https://git-scm.com).');
+          if (!resolveGitExecutable()) throw new Error('Git executable not found. Install it from https://git-scm.com.');
           throw new Error(`Not a git repository: ${folder}`);
         }
         pathPolicy.addRoot(folder);
@@ -1284,12 +1285,12 @@ export class ModuleManager {
   /** '' = default Claude profile (CLAUDE_CONFIG_DIR unset), then every extra profile's config dir. */
   private claudeConfigDirs(): string[] {
     const out = [''];
-    const seen = new Set<string>([getDefaultClaudeDir().toLowerCase()]);
+    const seen = new Set<string>([pathKey(getDefaultClaudeDir())]);
     for (const profile of this.deps.getSettings().profiles || []) {
       if (profile.isDefault || !profile.configDir || !path.isAbsolute(profile.configDir)) continue;
       if (isUncOrDevicePath(profile.configDir)) continue;
       const dir = normalizeWinPath(profile.configDir);
-      const key = dir.toLowerCase();
+      const key = pathKey(dir);
       if (seen.has(key)) continue;
       seen.add(key);
       try {

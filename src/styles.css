@@ -161,6 +161,12 @@ button {
   -webkit-app-region: drag;
 }
 
+/* macOS: room for the system's close / minimize / zoom buttons */
+.titlebar.is-mac {
+  padding-left: 92px;
+  padding-right: 8px;
+}
+
 .titlebar-left,
 .titlebar-center,
 .titlebar-right {

@@ -559,6 +559,8 @@ export function installRemoteBrowserTransport(): void {
     },
     getGitStatus: (cwd, force) => callRpc('getGitStatus', cwd, force),
     checkTools: () => callRpc('checkTools'),
+    getToolInstallInfo: () => Promise.reject(new Error('Install CLIs on the PC')),
+    platform: 'web',
     saveTranscript: () => Promise.resolve({ saved: false }),
 
     createSession: (req) => callRpc('createSession', req),

@@ -136,7 +136,7 @@ Lifecycle:
 | `Notification` | Windows notification (needs `notifications`); `click` focuses the module tab, then fires your handler. |
 | `nativeTheme.shouldUseDarkColors` | Follows the Vice theme; emits `updated` when it changes. |
 | `clipboard.readText / writeText / clear` | Supported (`readText` is synchronous but slow-ish, ~0.3 s). |
-| `safeStorage.isEncryptionAvailable / encryptString / decryptString` | Windows DPAPI (current user), synchronous. |
+| `safeStorage.isEncryptionAvailable / encryptString / decryptString` | Encrypted for the current user (Windows DPAPI; a key in the macOS Keychain or Linux key ring), synchronous. Check `isEncryptionAvailable()`: it is false on Linux without a key ring. |
 | `Tray`, `Menu`, `MenuItem`, `globalShortcut`, `nativeImage`, `screen`, `powerSaveBlocker`, `crashReporter` | Inert stubs (`globalShortcut.register()` returns `false`, `screen` reports one 1920×1080 display). |
 | `net`, `systemPreferences`, `MessageChannelMain` | The real Electron APIs of the utility process. |
 | `session`, `protocol`, `webContents`, `BrowserView`, `desktopCapturer`, ... | Throw `electron.<name> is not available in Vice modules.` when used. |

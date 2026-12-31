@@ -1,0 +1,145 @@
+# Tests Vice on Windows, macOS and Linux and builds the macOS and Linux downloads. The Linux archive
+# is then installed with install.sh and started on different distribution families.
+# Runs for pull requests and branches; release.yml calls it for releases.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Start the app
+        if: runner.os != 'Linux'
+        run: npm run test:smoke
+      - name: Start the app
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:smoke
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build && npx electron-builder --mac --x64 --arm64
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false' # not signed with an Apple certificate yet
+      - name: Start the packaged app
+        run: node scripts/smoke.mjs release/mac-arm64/Vice.app/Contents/MacOS/Vice
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vice-mac
+          path: |
+            release/Vice-*-mac-*.dmg
+            release/Vice-*-mac-*.zip
+          retention-days: 14
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: ubuntu-latest, targets: AppImage tar.gz deb rpm pacman }
+          # electron-builder's deb / rpm tool exists for x64 only
+          - { arch: arm64, runner: ubuntu-24.04-arm, targets: AppImage tar.gz }
+    runs-on: ${{ matrix.runner }}
+    # node-pty is compiled here: an old glibc makes it work on older and newer distributions alike
+    container: node:22-bullseye
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y --no-install-recommends rpm libarchive-tools binutils
+      - run: npm ci
+      - name: node-pty runs on glibc 2.28 and newer
+        run: |
+          need=$(objdump -T node_modules/node-pty/build/Release/pty.node | grep -o 'GLIBC_[0-9.]*' | cut -d_ -f2 | sort -Vu | tail -n 1)
+          echo "needs glibc $need"
+          test "$(printf '%s\n2.28\n' "$need" | sort -V | tail -n 1)" = 2.28
+      - run: npm run build && npx electron-builder --linux ${{ matrix.targets }} --${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vice-linux-${{ matrix.arch }}
+          path: |
+            release/Vice-*-linux-*
+          retention-days: 14
+
+  distros:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:11
+            setup: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar gzip procps xvfb libgtk-3-0 libnss3 libasound2 libgbm1
+          - image: debian:12
+            setup: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar gzip procps xvfb libgtk-3-0 libnss3 libasound2 libgbm1
+          - image: ubuntu:20.04
+            setup: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar gzip procps xvfb libgtk-3-0 libnss3 libasound2 libgbm1
+          - image: ubuntu:24.04
+            setup: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar gzip procps xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+          - image: fedora:latest
+            setup: dnf install -y curl tar gzip procps-ng xorg-x11-server-Xvfb gtk3 nss alsa-lib mesa-libgbm
+          - image: rockylinux:8
+            setup: dnf install -y curl tar gzip procps-ng xorg-x11-server-Xvfb gtk3 nss alsa-lib mesa-libgbm
+          - image: rockylinux:9
+            setup: dnf install -y --allowerasing curl tar gzip procps-ng xorg-x11-server-Xvfb gtk3 nss alsa-lib mesa-libgbm
+          - image: archlinux:latest
+            setup: pacman -Syu --noconfirm curl tar gzip procps-ng xorg-server-xvfb gtk3 nss alsa-lib mesa
+          - image: opensuse/tumbleweed
+            setup: zypper -n install curl tar gzip procps xorg-x11-server-Xvfb libgtk-3-0 mozilla-nss libasound2 libgbm1
+          - image: ghcr.io/void-linux/void-glibc-full:latest
+            setup: xbps-install -Syu xbps && xbps-install -Syu curl tar gzip procps-ng xorg-server-xvfb gtk+3 nss alsa-lib libgbm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: vice-linux-x64
+          path: release
+      # docker run instead of `container:`: GitHub's own actions do not run on every distribution
+      - name: Install and start on ${{ matrix.image }}
+        env:
+          SETUP: ${{ matrix.setup }}
+        run: |
+          docker run --rm --shm-size=1g -e SETUP -v "$PWD:/src:ro" -v "$(dirname "$(dirname "$(command -v node)")"):/node:ro" ${{ matrix.image }} sh -c '
+            set -e
+            eval "$SETUP"
+            VICE_ARCHIVE=$(ls /src/release/Vice-*-linux-x64.tar.gz) sh /src/install.sh
+            Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+            export DISPLAY=:99
+            sleep 2
+            cd /tmp
+            /node/bin/node /src/scripts/smoke.mjs "$HOME/.local/share/vice-terminal/vice"
+            sh /src/install.sh --uninstall
+          '

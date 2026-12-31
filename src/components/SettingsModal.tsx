@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { hk, modKey } from '../shared/keys';
+import { isWindowsHost } from '../shared/hostUi';
 import {
   Bell,
   Check,
@@ -23,6 +25,7 @@ import type {
   AppSettings,
   PromptSnippet,
   TerminalThemeId,
+  AgentTool,
   ToolAvailability,
   ToolKind,
 } from '../shared/types';
@@ -80,6 +83,8 @@ type SettingsTab = 'appearance' | 'system' | 'notifications' | 'snippets' | 'dia
 interface SettingsModalProps {
   settings: AppSettings;
   tools: ToolAvailability | null;
+  /** Offers to download a missing CLI (closes the settings). */
+  onInstallTool: (tool: AgentTool) => void;
   onClose: () => void;
   onSave: (patch: Partial<AppSettings>) => Promise<void>;
   onApplyThemeLive?: (themeId: TerminalThemeId) => void;
@@ -321,6 +326,7 @@ const ThemeCard: React.FC<{
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   tools,
+  onInstallTool,
   onClose,
   onSave,
   onApplyThemeLive,
@@ -470,7 +476,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         claudeCommand: claudeCommand.trim() || 'claude',
         agyCommand: agyCommand.trim() || 'agy',
         codexCommand: codexCommand.trim() || 'codex',
-        shellPath: shellPath.trim() || 'powershell.exe',
+        shellPath: shellPath.trim() || (isWindowsHost() ? 'powershell.exe' : ''),
         notifyOnWaiting,
         notifyOnDone,
         soundAlerts,
@@ -503,7 +509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey;
+      const mod = modKey(e);
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void saveRef.current();
@@ -833,11 +839,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </>
   );
 
-  const diagTools: Array<{ id: string; name: string; found: boolean; detail: string }> = tools
+  const diagTools: Array<{ id: string; name: string; found: boolean; detail: string; install?: AgentTool }> = tools
     ? [
         {
           id: 'diag-claude',
           name: 'Claude Code',
+          install: 'claude',
           found: tools.claude.found,
           detail: tools.claude.found
             ? `${tools.claude.version || 'Found'} · ${tools.claude.path}`
@@ -846,6 +853,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {
           id: 'diag-agy',
           name: 'AGY (Antigravity)',
+          install: 'agy',
           found: tools.agy.found,
           detail: tools.agy.found
             ? `${tools.agy.version ? `v${tools.agy.version} · ` : ''}${tools.agy.path}`
@@ -856,14 +864,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {
                 id: 'diag-codex',
                 name: 'OpenAI Codex CLI',
+                install: 'codex' as const,
                 found: tools.codex.found,
                 detail: tools.codex.found
                   ? `${tools.codex.version || 'Found'} · ${tools.codex.path}`
-                  : 'Not found in PATH (install: npm i -g @openai/codex)',
+                  : 'Not found in PATH',
               },
             ]
           : []),
-        { id: 'diag-shell', name: 'Windows Shell', found: true, detail: tools.shell.path },
+        { id: 'diag-shell', name: 'Shell', found: true, detail: tools.shell.path },
       ]
     : [];
 
@@ -971,7 +980,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: 'hotkey',
       tab: 'system',
       title: 'Global hotkey',
-      description: 'Summon or hide Vice instantly from any app on Windows.',
+      description: 'Summon or hide Vice instantly from any app.',
       rows: [
         {
           id: 'quake-shortcut',
@@ -1004,16 +1013,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       id: 'startup',
       tab: 'system',
       title: 'Startup & workspace',
-      description: 'What happens when Windows signs in and when Vice launches.',
+      description: 'What happens when you sign in and when Vice launches.',
       rows: [
         {
           id: 'start-with-windows',
-          label: 'Start with Windows',
+          label: isWindowsHost() ? 'Start with Windows' : 'Start at login',
           help: 'Launch Vice automatically when you sign in.',
           keywords: 'boot login autostart launch startup',
           control: toggle(
             'start-with-windows',
-            'Start with Windows',
+            isWindowsHost() ? 'Start with Windows' : 'Start at login',
             startWithWindows,
             setStartWithWindows
           ),
@@ -1022,8 +1031,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           id: 'start-minimized',
           label: 'Start minimized to tray',
           help: startWithWindows
-            ? 'Stay in the system tray on Windows startup until summoned.'
-            : 'Requires “Start with Windows”.',
+            ? 'Stay in the system tray at sign-in until summoned.'
+            : `Requires “${isWindowsHost() ? 'Start with Windows' : 'Start at login'}”.`,
           keywords: 'tray hidden background minimized startup',
           disabled: !startWithWindows,
           control: toggle(
@@ -1034,7 +1043,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             !startWithWindows
           ),
         },
-        {
+        ...(isWindowsHost() ? [{
           id: 'explorer-menu',
           label: 'Explorer right-click menu',
           help: 'Right-click a folder → Vice ▸ Claude / Codex / AGY / Shell. Brings the running (tray) Vice to front, or starts it, and opens that CLI in the folder. Windows 11: shown in the new menu when the installer set up the Explorer package, otherwise under “Show more options”.',
@@ -1045,7 +1054,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             explorerContextMenu,
             setExplorerContextMenu
           ),
-        },
+        }] : []),
         {
           id: 'auto-restore',
           label: 'Restore open sessions',
@@ -1143,7 +1152,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           keywords: 'cli powershell pwsh cmd bash shell path terminal',
           control: textInput('cmd-shell', shellPath, setShellPath, {
             mono: true,
-            placeholder: 'powershell.exe',
+            placeholder: isWindowsHost() ? 'powershell.exe' : 'Your login shell',
           }),
         },
       ],
@@ -1240,7 +1249,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       tab: 'snippets',
       title: 'Saved prompts',
       description:
-        "Saved immediately — use them from any terminal header's Prompts menu or Ctrl+K. 0 extra tokens.",
+        hk('Saved immediately — use them from any terminal header\'s Prompts menu or Ctrl+K. 0 extra tokens.'),
       rows:
         snippets.length === 0
           ? [
@@ -1364,7 +1373,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             ) : (
               <XCircle size={15} color="var(--accent-danger)" />
             ),
-            control: (
+            control: !t.found && t.install ? (
+              <button className="btn" onClick={() => onInstallTool(t.install as AgentTool)}>
+                Install
+              </button>
+            ) : (
               <span className={`sx-pill ${t.found ? 'ok' : 'err'}`}>
                 {t.found ? 'Found' : 'Missing'}
               </span>
@@ -1460,7 +1473,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <X size={12} />
               </button>
             ) : (
-              <kbd className="sx-kbd">Ctrl F</kbd>
+              <kbd className="sx-kbd">{hk('Ctrl F')}</kbd>
             )}
           </div>
           <button className="icon-btn" onClick={onClose} aria-label="Close settings">
@@ -1536,7 +1549,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           ) : (
             <span className="sx-footer-hint">
               <span>
-                <kbd className="sx-kbd">Ctrl S</kbd> save
+                <kbd className="sx-kbd">{hk('Ctrl S')}</kbd> save
               </span>
               <span>
                 <kbd className="sx-kbd">Esc</kbd> close

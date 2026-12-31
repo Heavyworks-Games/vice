@@ -54,4 +54,4 @@ is on.
   phone's Vice session, and their files are served with a per-device link that ends with the
   pairing.
 - Phones can only open files inside your project folders.
-- Remote-access tokens are encrypted with Windows DPAPI.
+- Remote-access tokens are encrypted by the system (Windows DPAPI, macOS Keychain, Linux key ring).

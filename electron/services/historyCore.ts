@@ -15,7 +15,7 @@ import type {
   TrashedChatEntry,
   WorkspaceFolder,
 } from '../../src/shared/types';
-import { FileStatCache, writeFileAtomicSync } from './fsUtil';
+import { FileStatCache, pathKey, writeFileAtomicSync } from './fsUtil';
 import { IncrementalJsonlReader } from './jsonlIncremental';
 
 /** Settings subset the scanner needs (structured-clone friendly, sent to the worker). */
@@ -338,8 +338,10 @@ function extractPathFromUnknown(val: unknown): string {
     if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
       return normalizeWinPath(trimmed);
     }
+    if (process.platform !== 'win32' && /^\/[^/]/.test(trimmed)) return normalizeWinPath(trimmed);
     if (trimmed.startsWith('file:///')) {
       try {
+        if (process.platform !== 'win32') return normalizeWinPath(decodeURIComponent(trimmed.slice('file://'.length)));
         let p = decodeURIComponent(trimmed.replace(/^file:\/\/\//, ''));
         p = p.replace(/\//g, path.sep);
         if (/^[a-zA-Z]:\\/.test(p)) return normalizeWinPath(p);
@@ -384,11 +386,11 @@ let resolvedExternalNode: string | null | undefined;
 export function resolveExternalNode(): string | null {
   if (resolvedExternalNode !== undefined) return resolvedExternalNode;
   const exeName = process.platform === 'win32' ? 'node.exe' : 'node';
-  const cwd = path.resolve(process.cwd()).toLowerCase();
-  const home = path.resolve(os.homedir()).toLowerCase();
-  const cwdIsProjectLike = cwd !== home && path.parse(cwd).root.toLowerCase() !== cwd;
+  const cwd = pathKey(path.resolve(process.cwd()));
+  const home = pathKey(path.resolve(os.homedir()));
+  const cwdIsProjectLike = cwd !== home && pathKey(path.parse(cwd).root) !== cwd;
   const insideCwd = (dir: string): boolean => {
-    const rel = path.relative(cwd, dir.toLowerCase());
+    const rel = path.relative(cwd, pathKey(dir));
     return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel));
   };
 
@@ -589,6 +591,10 @@ function readAgyTranscriptMeta(transcriptPath: string, stat: fs.Stats): { cwd: s
         } else {
           const cmdDir = line.match(/Command Working Directory:\s*([a-zA-Z]:[^\\n"']+)/);
           if (cmdDir) cwd = normalizeWinPath(cmdDir[1].replace(/\\\\/g, '\\'));
+        }
+        if (!cwd && process.platform !== 'win32') {
+          const posix = line.match(/(?:Active Workspaces:[^/]*?|Command Working Directory:\s*)(\/[^\\\r\n"']+)/);
+          if (posix) cwd = normalizeWinPath(posix[1]);
         }
       }
       if (!title && line.includes('USER_REQUEST')) {
@@ -1049,8 +1055,8 @@ export async function collectHistoryItems(
   const seenConfigDirs = new Set<string>();
   for (const profile of profiles) {
     const normDir = normalizeWinPath(profile.configDir);
-    if (!normDir || seenConfigDirs.has(normDir.toLowerCase())) continue;
-    seenConfigDirs.add(normDir.toLowerCase());
+    if (!normDir || seenConfigDirs.has(pathKey(normDir))) continue;
+    seenConfigDirs.add(pathKey(normDir));
     items.push(...scanClaudeProfileHistory(profile, errors, seenFiles, fileIndex));
   }
   const claudeCount = items.length;
@@ -1101,7 +1107,7 @@ export function buildScanResult(raw: RawHistoryScan, settings: HistorySettingsLi
   const ensureFolder = (rawPath: string, pinned: boolean, discovered: boolean): WorkspaceFolder | null => {
     if (!rawPath) return null;
     const norm = normalizeWinPath(rawPath);
-    const key = norm.toLowerCase();
+    const key = pathKey(norm);
     const existing = folderMap.get(key);
     if (existing) {
       existing.pinned = existing.pinned || pinned;
@@ -1281,8 +1287,8 @@ export async function searchHistoryCore(
   if (q.length < 2) return [];
 
   const scan = buildScanResult(await collectHistoryItems(settings.profiles), settings);
-  const folderNorm = folderFilter ? normalizeWinPath(folderFilter).toLowerCase() : null;
-  const candidates = scan.items.filter((it) => !folderNorm || it.cwd.toLowerCase() === folderNorm);
+  const folderNorm = folderFilter ? pathKey(normalizeWinPath(folderFilter)) : null;
+  const candidates = scan.items.filter((it) => !folderNorm || pathKey(it.cwd) === folderNorm);
 
   const hits: FullTextSearchHit[] = [];
   const MAX_HITS = 40;

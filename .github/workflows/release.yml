@@ -1,4 +1,4 @@
-# Builds the Windows installer and publishes it as a GitHub Release when a version tag is pushed
+# Builds the Windows installer and the macOS and Linux downloads (build.yml) and publishes them as a GitHub Release when a version tag is pushed
 # (npm run release -- patch|minor|major). Installed copies of Vice update from these releases.
 # Run it by hand (Actions > Release > Run workflow) to build without publishing: the files are
 # attached to the run as an artifact.
@@ -17,6 +17,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  others:
+    uses: ./.github/workflows/build.yml
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -27,7 +30,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Tag matches package.json
@@ -52,16 +55,9 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false' # not code-signed yet
 
-      - name: Checksums
+      - name: Installer was built
         shell: pwsh
-        run: |
-          Set-Location release
-          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^Vice-.*\.(exe|zip)$' }
-          if (-not ($files | Where-Object { $_.Name -like 'Vice-Setup-*.exe' })) { throw 'Installer missing' }
-          $files | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content SHA256SUMS.txt -Encoding ascii
-          Get-Content SHA256SUMS.txt
+        run: if (-not (Test-Path release/Vice-Setup-*.exe)) { throw 'Installer missing' }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,7 +65,39 @@ jobs:
           path: |
             release/Vice-Setup-*.exe
             release/Vice-*-x64.zip
-            release/SHA256SUMS.txt
+          retention-days: 14
+
+  publish:
+    needs: [windows, others]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release notes list the commits since the previous tag
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vice-*
+          path: release
+          merge-multiple: true
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Set-Location release
+          $files = Get-ChildItem -File | Where-Object { $_.Name -match '^Vice-' }
+          foreach ($kind in 'Vice-Setup-*.exe', '*-mac-arm64.zip', '*-mac-x64.zip', '*-linux-x64.tar.gz', '*-linux-arm64.tar.gz') {
+            if (-not ($files | Where-Object { $_.Name -like $kind })) { throw "$kind is missing" }
+          }
+          $files | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: release/SHA256SUMS.txt
           retention-days: 14
 
       - name: Publish release
@@ -91,10 +119,16 @@ jobs:
             ''
             '## Install'
             ''
-            "Download **Vice-Setup-$version.exe** below and run it, or in PowerShell:"
+            "**Windows:** download **Vice-Setup-$version.exe** below and run it, or in PowerShell:"
             ''
             '```powershell'
             'irm https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.ps1 | iex'
+            '```'
+            ''
+            '**macOS and Linux** (any glibc distribution), in a terminal:'
+            ''
+            '```sh'
+            'curl -fsSL https://raw.githubusercontent.com/Heavyworks-Games/vice/main/install.sh | sh'
             '```'
             ''
             'Windows may show "Windows protected your PC" because the installer is not code-signed yet: choose **More info > Run anyway**. Already installed? Use the **Update** button in Vice''s title bar.'
@@ -103,6 +137,6 @@ jobs:
           ) -join "`n"
           $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
-          $assets = @(Get-ChildItem release -File | Where-Object { $_.Name -match '^Vice-.*\.(exe|zip)$' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
+          $assets = @(Get-ChildItem release -File | Where-Object { $_.Name -match '^Vice-' -or $_.Name -eq 'SHA256SUMS.txt' } | ForEach-Object { $_.FullName })
           gh release create $tag @assets --title "Vice $version" --notes-file $notesFile --verify-tag
           if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }

@@ -1,3 +1,4 @@
+import { pathKey } from './fsUtil';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -186,7 +187,7 @@ function detectMaxContext(opts: {
 
   // 6) If live context already exceeded 200k, the session is definitely using 1M context.
   //    Remember it: other sessions of this model on this profile get the same window.
-  const learnKey = opts.model ? `${opts.profileConfigDir.toLowerCase()}|${baseModel(opts.model)}` : '';
+  const learnKey = opts.model ? `${pathKey(opts.profileConfigDir)}|${baseModel(opts.model)}` : '';
   if (opts.lastContext > 200_000) {
     if (learnKey) seenOneMillion.add(learnKey);
     return { maxContextTokens: 1_000_000, limitEstimated: false };
@@ -215,7 +216,7 @@ const compactOfferCache = new Map<string, { mtimeMs: number; size: number; accou
 function claudeJsonFiles(configDir: string): string[] {
   const files = [path.join(configDir, '.claude.json')];
   const def = path.join(os.homedir(), '.claude');
-  if (path.resolve(configDir).toLowerCase() === path.resolve(def).toLowerCase()) {
+  if (pathKey(path.resolve(configDir)) === pathKey(path.resolve(def))) {
     files.push(path.join(os.homedir(), '.claude.json'));
   }
   return files;
@@ -373,7 +374,7 @@ async function fetchOAuthUsage(
   configDir: string,
   force = false
 ): Promise<OAuthUsageResult | null> {
-  const key = configDir.toLowerCase();
+  const key = pathKey(configDir);
   const cached = oauthCache.get(key);
   const ttl = force ? 15_000 : OAUTH_CACHE_TTL_MS;
   if (cached && Date.now() - cached.fetchedAt < ttl) {

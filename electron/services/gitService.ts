@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { systemExe } from './fsUtil';
+import { pathKey, systemExe } from './fsUtil';
 import type {
   GitChangedFile,
   GitDiffSummary,
@@ -96,7 +96,7 @@ export function resolveGitExecutable(): string | null {
 async function runGit(cwd: string, args: string[], timeout = 8000): Promise<string> {
   const gitExe = resolveGitExecutable();
   if (!gitExe) {
-    throw new Error('Git executable not found. Install Git for Windows (https://git-scm.com).');
+    throw new Error('Git executable not found. Install it from https://git-scm.com.');
   }
   const { stdout } = await execFileAsync(gitExe, args, {
     cwd,
@@ -128,7 +128,7 @@ function toRepoRelative(root: string, filePath: string): string {
 }
 
 export function invalidateGitCache(cwd: string): void {
-  if (cwd) cache.delete(cwd.toLowerCase());
+  if (cwd) cache.delete(pathKey(cwd));
 }
 
 export async function getGitStatus(cwd: string, force = false): Promise<GitFolderStatus> {
@@ -136,7 +136,7 @@ export async function getGitStatus(cwd: string, force = false): Promise<GitFolde
     return { isRepo: false };
   }
 
-  const key = cwd.toLowerCase();
+  const key = pathKey(cwd);
   const cached = cache.get(key);
   if (!force && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return cached.data;
@@ -489,8 +489,8 @@ export async function gitRemoveWorktree(
   try {
     // Only remove a (non-main) worktree that git itself reports for this repository
     const known = await gitListWorktrees(cwd);
-    const target = path.resolve(String(worktreePath || '')).toLowerCase();
-    const match = known.find((w) => !w.isMain && path.resolve(w.path).toLowerCase() === target);
+    const target = pathKey(path.resolve(String(worktreePath || '')));
+    const match = known.find((w) => !w.isMain && pathKey(path.resolve(w.path)) === target);
     if (!match) {
       return { ok: false, error: 'Not a linked worktree of this repository.' };
     }

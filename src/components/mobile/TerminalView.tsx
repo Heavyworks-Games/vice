@@ -6,8 +6,9 @@ import { ArrowDown } from 'lucide-react';
 import type { AppSettings, TerminalSession } from '../../shared/types';
 import { getTerminalTheme, setCustomThemes } from '../../shared/themes';
 import { isPathPreviewableByName } from '../../shared/filePreview';
+import { findPosixPaths } from '../../shared/pathText';
 
-function findPathsInLine(lineText: string): Array<{ start: number; end: number; text: string }> {
+function findPathsInLine(lineText: string, windowsHost: boolean): Array<{ start: number; end: number; text: string }> {
   const results: Array<{ start: number; end: number; text: string }> = [];
   const used: Array<[number, number]> = [];
   const overlaps = (s: number, e: number) => used.some(([us, ue]) => s < ue && e > us);
@@ -30,6 +31,7 @@ function findPathsInLine(lineText: string): Array<{ start: number; end: number; 
     const cand = m[1].trim();
     add(m.index + m[0].indexOf(cand), cand);
   }
+  if (!windowsHost) for (const h of findPosixPaths(lineText)) add(h.index, h.text);
   return results;
 }
 
@@ -82,7 +84,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       provideLinks: (lineNo, cb) => {
         const line = term.buffer.active.getLine(lineNo - 1);
         if (!line) return cb(undefined);
-        const hits = findPathsInLine(line.translateToString(true)).filter((h) => isPathPreviewableByName(h.text));
+        const hits = findPathsInLine(line.translateToString(true), settings?.hostPlatform === 'win32').filter((h) => isPathPreviewableByName(h.text));
         if (!hits.length) return cb(undefined);
         cb(
           hits.map((h) => ({

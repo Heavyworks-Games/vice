@@ -1,4 +1,5 @@
 import React, { createElement, useCallback, useEffect, useRef, useState } from 'react';
+import { hk } from '../shared/keys';
 import {
   Blocks,
   Bug,
@@ -519,7 +520,7 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
       id: 'zoom',
       label: isZoomed ? 'Restore split layout' : 'Maximize pane',
       icon: isZoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />,
-      hint: 'Ctrl+Shift+Z',
+      hint: hk('Ctrl+Shift+Z'),
       separatorBefore: true,
       onSelect: () => onToggleZoom(leafId),
     });
@@ -528,7 +529,7 @@ const ModulePaneInner: React.FC<ModulePaneProps> = ({
     id: 'close',
     label: 'Close tab',
     icon: <X size={13} />,
-    hint: 'Ctrl+Shift+W',
+    hint: hk('Ctrl+Shift+W'),
     separatorBefore: !(canZoom && leafId),
     onSelect: () => onClose(tabId),
   });

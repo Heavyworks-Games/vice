@@ -25,6 +25,8 @@ const api: TermDeskAPI = {
   openExternal: (url) => ipcRenderer.invoke('workspace:openExternal', url),
   getGitStatus: (cwd, force) => ipcRenderer.invoke('git:status', cwd, force),
   checkTools: () => ipcRenderer.invoke('tools:check'),
+  getToolInstallInfo: (tool) => ipcRenderer.invoke('tools:installInfo', tool),
+  platform: process.platform,
   saveTranscript: (defaultFilename, content) =>
     ipcRenderer.invoke('transcript:save', defaultFilename, content),
 

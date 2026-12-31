@@ -1,0 +1,4 @@
+# Unix scripts must keep LF, also when checked out on Windows
+*.sh text eol=lf
+build/bin/vice text eol=lf
+*.tpl text eol=lf

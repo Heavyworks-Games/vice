@@ -74,6 +74,8 @@ export interface HostInitPayload {
   modules: HostModuleInfo[];
   /** process.execPath of Vice's main process (vice.agents.viceExecutable). */
   viceExecutable: string;
+  /** macOS / Linux: key of this module's safeStorage (base64), '' when the OS has no key store. */
+  secretKey: string;
 }
 
 /** main -> host */

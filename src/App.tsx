@@ -1,4 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hk, modKey, primaryKey } from './shared/keys';
+import { fileManagerName, hostPlatform, isWindowsHost, shellLabel } from './shared/hostUi';
+import { ToolInstallDialog } from './components/ToolInstallDialog';
 import './app-shell.css';
 import {
   Activity,
@@ -61,7 +64,9 @@ import type {
   SavedWorkspaceState,
   TerminalSession,
   TerminalThemeId,
+  AgentTool,
   ToolAvailability,
+  ToolInstallInfo,
   ToolKind,
   TrashedChatEntry,
   UpdateCheckResult,
@@ -432,17 +437,24 @@ const START_TOOLS: Array<{ tool: ToolKind; label: string; hint: string; key: str
 ];
 
 const START_SHORTCUTS: Array<{ keys: string[]; label: string }> = [
-  { keys: ['Ctrl', 'K'], label: 'Command palette' },
-  { keys: ['Ctrl', 'Shift', 'T'], label: 'New tab' },
-  { keys: ['Ctrl', 'Shift', 'P'], label: 'Find file' },
-  { keys: ['Ctrl', 'Tab'], label: 'Next tab in pane' },
-  { keys: ['Ctrl', '1–9'], label: 'Jump to tab in pane' },
-  { keys: ['Alt', 'W'], label: 'Next waiting session' },
-  { keys: ['Ctrl', 'Shift', 'Z'], label: 'Maximize pane' },
-  { keys: ['Ctrl', 'Shift', 'B'], label: 'Broadcast prompt' },
-  { keys: ['Ctrl', '\\'], label: 'Toggle sidebar' },
-  { keys: ['Ctrl', '+ / −'], label: 'Font size' },
+  { keys: [hk('Ctrl'), 'K'], label: 'Command palette' },
+  { keys: [hk('Ctrl'), 'Shift', 'T'], label: 'New tab' },
+  { keys: [hk('Ctrl'), 'Shift', 'P'], label: 'Find file' },
+  { keys: [hk('Ctrl'), 'Tab'], label: 'Next tab in pane' },
+  { keys: [hk('Ctrl'), '1–9'], label: 'Jump to tab in pane' },
+  { keys: [hk('Alt'), 'W'], label: 'Next waiting session' },
+  { keys: [hk('Ctrl'), 'Shift', 'Z'], label: 'Maximize pane' },
+  { keys: [hk('Ctrl'), 'Shift', 'B'], label: 'Broadcast prompt' },
+  { keys: [hk('Ctrl'), '\\'], label: 'Toggle sidebar' },
+  { keys: [hk('Ctrl'), '+ / −'], label: 'Font size' },
 ];
+
+/** The CLI is not installed and the user did not (or could not) install it. */
+class ToolMissingError extends Error {
+  constructor(tool: string) {
+    super(`${tool} is not installed.`);
+  }
+}
 
 function greetingForNow(): string {
   const h = new Date().getHours();
@@ -593,7 +605,7 @@ function StartPage({
           <button className="start-palette-btn" onClick={onOpenPalette} title="Command palette">
             <Search size={12} />
             <span>Search everything</span>
-            <span className="kbd">Ctrl K</span>
+            <span className="kbd">{hk('Ctrl K')}</span>
           </button>
         </header>
 
@@ -607,7 +619,7 @@ function StartPage({
                 onClick={() => onLaunch(t.tool, launchCwd, leafId)}
                 title={
                   missing
-                    ? `${t.hint} was not found on PATH — launching may fail`
+                    ? `${t.hint} is not installed — click to download it`
                     : `Start ${t.hint}${launchCwd ? ` in ${launchCwd}` : ''} (${t.key})`
                 }
               >
@@ -618,7 +630,7 @@ function StartPage({
                   <span className="start-launch-name">{t.label}</span>
                   <span className="start-launch-hint">
                     {missing
-                      ? 'Not installed'
+                      ? 'Not installed · get it'
                       : t.tool === 'claude'
                         ? activeProfile.name
                         : t.hint}
@@ -843,6 +855,16 @@ interface ToastItem {
 export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [tools, setTools] = useState<ToolAvailability | null>(null);
+  const toolsRef = useRef<ToolAvailability | null>(null);
+  toolsRef.current = tools;
+  const [installPrompt, setInstallPrompt] = useState<{
+    info: ToolInstallInfo;
+    answer: (install: boolean) => void;
+  } | null>(null);
+  /** Installs asked for or running: a second launch of the same tool waits for the first. */
+  const pendingInstallsRef = useRef(new Map<AgentTool, Promise<boolean>>());
+  /** Install tabs being waited for: session id -> told the exit code (null = tab closed). */
+  const installExitRef = useRef(new Map<string, (exitCode: number | null) => void>());
   const [folders, setFolders] = useState<WorkspaceFolder[]>([]);
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
@@ -1489,6 +1511,7 @@ export default function App() {
     });
 
     const unsubExit = window.termdesk.onSessionExit(({ sessionId, exitCode }) => {
+      installExitRef.current.get(sessionId)?.(exitCode);
       const exited = sessionsRef.current.find((s) => s.id === sessionId);
       if (!exited && !terminatedIdsRef.current.has(sessionId)) return;
       // Only ever mark known sessions as exited (prev.map never adds unknown ids)
@@ -1622,7 +1645,7 @@ export default function App() {
   useEffect(() => {
     let lastAt = 0;
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !modKey(e)) return;
       e.preventDefault();
       const now = Date.now();
       if (now - lastAt < 55) return;
@@ -1928,6 +1951,7 @@ export default function App() {
       const killed = terminatedIdsRef.current;
       const alreadyPending = killed.has(sessionId);
       killed.add(sessionId);
+      installExitRef.current.get(sessionId)?.(null);
       try {
         await window.termdesk.killSession(sessionId);
       } catch (err) {
@@ -2383,11 +2407,87 @@ export default function App() {
     }
   }, []);
 
+  /** Offers the vendor's installer for a missing CLI and runs it in a tab. true: ready to launch. */
+  const offerInstall = useCallback(
+    async (tool: AgentTool): Promise<boolean> => {
+      const refreshTools = () => window.termdesk.checkTools().then(setTools).catch(() => {});
+      const info = await window.termdesk.getToolInstallInfo(tool);
+      if (info.found) {
+        void refreshTools();
+        return true;
+      }
+      if (info.customCommand) {
+        pushToast(
+          `${info.label} was not found`,
+          `Settings points it to "${info.customCommand}". Fix it under Settings → System → CLI commands.`,
+          9000
+        );
+        return false;
+      }
+      const agreed = await new Promise<boolean>((resolve) => {
+        setInstallPrompt({
+          info,
+          answer: (install) => {
+            setInstallPrompt(null);
+            resolve(install);
+          },
+        });
+      });
+      if (!agreed) return false;
+
+      const created = await window.termdesk.createSession({
+        tool: 'shell',
+        cwd: '',
+        title: `Install ${info.label}`,
+        installTool: tool,
+      });
+      const exit = new Promise<number | null>((resolve) => installExitRef.current.set(created.id, resolve));
+      setSessions((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, created]));
+      showSessionInDock(created.id);
+      // It may have ended before anyone listened (no network tool, for example)
+      const now = (await window.termdesk.listSessions()).find((s) => s.id === created.id);
+      if (now?.status === 'exited') installExitRef.current.get(created.id)?.(now.exitCode ?? 1);
+      const code = await exit;
+      installExitRef.current.delete(created.id);
+      if (code === null) return false;
+
+      const after = await window.termdesk.getToolInstallInfo(tool);
+      void refreshTools();
+      if (code !== 0 || !after.found) {
+        pushToast(
+          `${info.label} was not installed`,
+          code !== 0 ? 'The installer failed: its tab says why.' : 'The installer ended, but Vice cannot find the program.',
+          9000
+        );
+        return false;
+      }
+      await handleTerminateSession(created.id);
+      return true;
+    },
+    [handleTerminateSession, pushToast, showSessionInDock]
+  );
+
+  /** Before starting `tool`: true when its CLI is there (or was just installed). */
+  const ensureTool = useCallback(
+    async (tool: ToolKind): Promise<boolean> => {
+      if (tool === 'shell' || hostPlatform() === 'web') return true;
+      if (toolsRef.current?.[tool]?.found !== false) return true;
+      let pending = pendingInstallsRef.current.get(tool);
+      if (!pending) {
+        pending = offerInstall(tool).finally(() => pendingInstallsRef.current.delete(tool));
+        pendingInstallsRef.current.set(tool, pending);
+      }
+      return pending;
+    },
+    [offerInstall]
+  );
+
   const createAndShowSession = useCallback(
     async (
       req: CreateSessionRequest,
       opts?: { inNewPane?: boolean; targetLeafId?: string }
     ) => {
+      if (!(await ensureTool(req.tool))) throw new ToolMissingError(req.tool);
       setPendingRestore(null);
       const created = await window.termdesk.createSession(req);
       terminatedIdsRef.current.delete(created.id);
@@ -2399,7 +2499,7 @@ export default function App() {
       showSessionInDock(created.id, opts);
       return created;
     },
-    [showSessionInDock]
+    [ensureTool, showSessionInDock]
   );
 
   const activeProfile = useMemo<ClaudeProfile>(() => {
@@ -2470,6 +2570,7 @@ export default function App() {
           { inNewPane: opts.inNewPane, targetLeafId: opts.targetLeafId }
         );
       } catch (err) {
+        if (err instanceof ToolMissingError) return; // the user was asked, and knows
         const msg = String((err as Error)?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
         if (/Folder not found/i.test(msg)) {
           // Moved project: a same-named folder elsewhere is offered as a one-click switch
@@ -2511,6 +2612,7 @@ export default function App() {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
       const comp = mod?.manifest.ui?.companion;
       if (!mod || !comp) return;
+      if (!(await ensureTool(comp.tool))) return;
       let cwd = cwdIn;
       if (!cwd) {
         const focused = sessionsRef.current.find((s) => s.id === focusedSessionIdRef.current);
@@ -2535,7 +2637,7 @@ export default function App() {
       addCompanionTab(mod, cwd, created.id);
       modulesApi?.launch?.(moduleId, { cwd, sessionId: created.id }).catch(() => {});
     },
-    [activeProfile.id, addCompanionTab, createAndShowSession, modulesApi, newWorkspace, pushToast, renameWorkspace]
+    [activeProfile.id, addCompanionTab, createAndShowSession, ensureTool, modulesApi, newWorkspace, pushToast, renameWorkspace]
   );
 
   /** Sidebar / rail: open a module in the selected project (a companion module gets its chat). */
@@ -2591,6 +2693,7 @@ export default function App() {
 
   const handleLaunchDual = useCallback(
     async (cwd: string) => {
+      if (!(await ensureTool('claude')) || !(await ensureTool('agy'))) return;
       setPendingRestore(null);
       const claudeSess = await window.termdesk.createSession({
         tool: 'claude',
@@ -2615,7 +2718,7 @@ export default function App() {
       setFocusedLeafId(dual.children[0].id);
       setZoomedLeafId(null);
     },
-    [activeProfile.id]
+    [activeProfile.id, ensureTool]
   );
 
   // 1-Click Agent Handoff: transfers clean recent transcript to another tool/account in a split pane (0 extra API calls)
@@ -2714,6 +2817,7 @@ export default function App() {
   const handleLaunchPreset = useCallback(
     async (preset: WorkspacePreset) => {
       if (!preset.panes.length) return;
+      for (const tool of new Set(preset.panes.map((p) => p.tool))) if (!(await ensureTool(tool))) return;
       setPendingRestore(null);
       let tree: DockNode = createEmptyDock();
       let focusId = tree.id;
@@ -2748,7 +2852,7 @@ export default function App() {
       setFocusedLeafId(focusId);
       setZoomedLeafId(null);
     },
-    [activeProfile.id, selectedFolder]
+    [activeProfile.id, ensureTool, selectedFolder]
   );
 
   const handleResumeHistory = useCallback(
@@ -2998,29 +3102,29 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
 
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'k') {
+      if (modKey(e) && !e.shiftKey && key === 'k') {
         e.preventDefault();
         setPaletteMode('all');
         setPaletteOpen((v) => !v);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'p') {
+      if (modKey(e) && e.shiftKey && key === 'p') {
         e.preventDefault();
         setPaletteMode('files');
         setPaletteOpen(true);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 't') {
+      if (modKey(e) && e.shiftKey && key === 't') {
         e.preventDefault();
         setNewTabModalOpen(true);
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'o') {
+      if (modKey(e) && e.shiftKey && key === 'o') {
         e.preventDefault();
         handlePickAndOpenFile().catch(() => {});
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && key === 'b') {
+      if (modKey(e) && e.shiftKey && key === 'b') {
         e.preventDefault();
         setBroadcastOpen((v) => {
           const next = !v;
@@ -3029,18 +3133,18 @@ export default function App() {
         });
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && key === '\\') {
+      if (modKey(e) && !e.shiftKey && key === '\\') {
         e.preventDefault();
         setSidebarOpen((v) => !v);
         return;
       }
-      if (e.ctrlKey && e.shiftKey && key === 'z') {
+      if (primaryKey(e) && e.shiftKey && key === 'z') {
         e.preventDefault();
         toggleZoomFocusedPane();
         return;
       }
       // Ctrl+Shift+W -> Close preview tab OR hide focused terminal from dock (keeps process running safely!)
-      if (e.ctrlKey && e.shiftKey && key === 'w' && focusedSessionIdRef.current) {
+      if (primaryKey(e) && e.shiftKey && key === 'w' && focusedSessionIdRef.current) {
         e.preventDefault();
         const curPreview = previewTabsRef.current.find(
           (t) => t.id === focusedSessionIdRef.current
@@ -3075,7 +3179,8 @@ export default function App() {
         }
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && key === 'w') {
+      // (macOS: Option+W types a character, so look at the key itself too)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && (key === 'w' || e.code === 'KeyW')) {
         e.preventDefault();
         jumpToNextWaiting();
         return;
@@ -3096,17 +3201,17 @@ export default function App() {
         return;
       }
       // Ctrl+PageUp / Ctrl+PageDown: previous / next workspace
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
+      if (primaryKey(e) && !e.altKey && !e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
         if (cycleWorkspace(e.key === 'PageUp' ? -1 : 1)) e.preventDefault();
         return;
       }
-      if (e.ctrlKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
+      if (primaryKey(e) && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '0')) {
         e.preventDefault();
         handleAdjustFontSize(e.key === '0' ? 'reset' : e.key === '-' ? -1 : 1);
         return;
       }
       // Ctrl+1..8: Nth tab of the focused group, Ctrl+9: its last tab (VS Code / browser style)
-      if (e.ctrlKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      if (primaryKey(e) && !e.shiftKey && /^[1-9]$/.test(e.key)) {
         const group = findLeafById(dockTreeRef.current, focusedLeafIdRef.current);
         const list = group?.tabs || [];
         const n = Number(e.key);
@@ -3825,7 +3930,7 @@ export default function App() {
                 ))}
               </div>
               <div className="empty-pane-hint">
-                <span className="kbd">Ctrl</span>
+                <span className="kbd">{hk('Ctrl')}</span>
                 <span className="kbd">Shift</span>
                 <span className="kbd">W</span>
                 <span>closes the focused pane</span>
@@ -3900,7 +4005,7 @@ export default function App() {
     const isActive = leaf.sessionId === tabId;
     const stateClass = isActive ? (groupFocused ? 'focused' : 'visible') : 'background';
     const isClosing = closingTabIds.has(tabId);
-    const kbdHint = idx < 8 ? `Ctrl+${idx + 1}` : idx === leaf.tabs.length - 1 ? 'Ctrl+9' : '';
+    const kbdHint = idx < 8 ? hk(`Ctrl+${idx + 1}`) : idx === leaf.tabs.length - 1 ? hk('Ctrl+9') : '';
     const mark = dropMarkClass(leaf, idx);
 
     const sess = sessionMap.get(tabId);
@@ -4200,7 +4305,7 @@ export default function App() {
 
         <button
           className={`new-tab-icon-btn ${endDrop && leaf.tabs.length > 0 ? 'drag-over-end' : ''}`}
-          title="New tab in this pane (Ctrl+Shift+T)"
+          title={hk('New tab in this pane (Ctrl+Shift+T)')}
           onClick={() => {
             setFocusedLeafId(leaf.id);
             focusedLeafIdRef.current = leaf.id;
@@ -4216,7 +4321,7 @@ export default function App() {
           <button
             className="zoom-indicator-pill"
             onClick={() => setZoomedLeafId(null)}
-            title="Restore split layout (Ctrl+Shift+Z)"
+            title={hk('Restore split layout (Ctrl+Shift+Z)')}
           >
             <Maximize2 size={11} />
             <span className="zoom-pill-label">Maximized · Restore</span>
@@ -4299,7 +4404,7 @@ export default function App() {
       style={shellThemeVars}
     >
       {/* Ultra-Calm Minimal Titlebar (Ghostty / Warp style) */}
-      <header className="titlebar">
+      <header className={`titlebar ${hostPlatform() === 'darwin' ? 'is-mac' : ''}`}>
         <div className="titlebar-left">
           <div className="brand-menu-wrap" ref={brandMenuRef}>
             <button
@@ -4324,7 +4429,7 @@ export default function App() {
                   <span className="ctx-item-left">
                     <Plus size={13} /> New Terminal Tab...
                   </span>
-                  <span className="ctx-kbd">Ctrl+Shift+T</span>
+                  <span className="ctx-kbd">{hk('Ctrl+Shift+T')}</span>
                 </button>
                 {!isRemoteBrowser && (
                   <button
@@ -4381,7 +4486,7 @@ export default function App() {
                   }}
                 >
                   <span className="ctx-item-left">
-                    <ShellIcon size={13} className="tool-svg-shell" /> New PowerShell
+                    <ShellIcon size={13} className="tool-svg-shell" /> New {shellLabel()}
                   </span>
                 </button>
                 <div className="dropdown-sep" />
@@ -4395,7 +4500,7 @@ export default function App() {
                   <span className="ctx-item-left">
                     <FolderOpen size={13} /> Open File Preview...
                   </span>
-                  <span className="ctx-kbd">Ctrl+Shift+O</span>
+                  <span className="ctx-kbd">{hk('Ctrl+Shift+O')}</span>
                 </button>
                 {!isRemoteBrowser && (
                   <button
@@ -4529,7 +4634,7 @@ export default function App() {
             <button
               className="waiting-pill-btn"
               onClick={jumpToNextWaiting}
-              title="Jump to terminal waiting for approval (Alt+W)"
+              title={hk('Jump to terminal waiting for approval (Alt+W)')}
             >
               <BellRing size={12} />
               <span>{waitingSessions.length} waiting</span>
@@ -4544,12 +4649,12 @@ export default function App() {
               setPaletteMode('all');
               setPaletteOpen(true);
             }}
-            title="Command Palette (Ctrl+K) · Quick File Open (Ctrl+Shift+P)"
+            title={hk('Command Palette (Ctrl+K) · Quick File Open (Ctrl+Shift+P)')}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <Search size={12} /> Search...
             </span>
-            <span className="kbd">Ctrl+K</span>
+            <span className="kbd">{hk('Ctrl+K')}</span>
           </button>
         </div>
 
@@ -4821,6 +4926,8 @@ export default function App() {
             <Settings size={14} />
           </button>
 
+          {/* macOS draws its own window buttons (top left) */}
+          {hostPlatform() !== 'darwin' && (
           <div className="window-controls">
             <button className="win-btn" onClick={() => window.termdesk.minimizeWindow()}>
               <Minus size={14} />
@@ -4832,6 +4939,7 @@ export default function App() {
               <X size={14} />
             </button>
           </div>
+          )}
         </div>
       </header>
 
@@ -5022,7 +5130,7 @@ export default function App() {
                   </label>
                   <button
                     className="icon-btn"
-                    title="Close (Ctrl+Shift+B)"
+                    title={hk('Close (Ctrl+Shift+B)')}
                     onClick={() => setBroadcastOpen(false)}
                   >
                     <X size={13} />
@@ -5340,7 +5448,7 @@ export default function App() {
                     return next;
                   });
                 }}
-                title="Broadcast a prompt to several sessions (Ctrl+Shift+B)"
+                title={hk('Broadcast a prompt to several sessions (Ctrl+Shift+B)')}
               >
                 <Radio size={11} />
                 <span className="sb-p3">Broadcast</span>
@@ -5478,7 +5586,7 @@ export default function App() {
             }}
           >
             <span className="ctx-item-left">
-              <FolderOpen size={13} /> Reveal in Explorer
+              <FolderOpen size={13} /> Reveal in {fileManagerName()}
             </span>
           </button>
 
@@ -5653,6 +5761,10 @@ export default function App() {
         <SettingsModal
           settings={settings}
           tools={tools}
+          onInstallTool={(tool) => {
+            setSettingsModalOpen(false);
+            ensureTool(tool).catch((err) => pushToast('Could not install it', String((err as Error)?.message || err)));
+          }}
           onClose={() => setSettingsModalOpen(false)}
           onApplyThemeLive={handleApplyTheme}
           onOpenThemeMaker={openThemeMaker}
@@ -5669,6 +5781,8 @@ export default function App() {
           }}
         />
       )}
+
+      {installPrompt && <ToolInstallDialog info={installPrompt.info} onAnswer={installPrompt.answer} />}
 
       {remoteModalOpen && remoteStatus && (
         <RemoteAccessModal
