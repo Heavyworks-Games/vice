@@ -6,7 +6,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as pty from 'node-pty';
 import type {
-  AgentTool,
+  InstallTarget,
   ClaudeProfile,
   CreateSessionRequest,
   SessionBufferSnapshot,
@@ -30,6 +30,7 @@ import {
   WINDOWS_POWERSHELL,
 } from './platform';
 import { installInfo, installSpawn, isAgentTool } from './cliInstaller';
+import { isRequirement, requirementInfo, requirementSpawn } from './requirements';
 
 interface ResolvedSpawn {
   file: string;
@@ -486,7 +487,8 @@ export class PtyManager extends EventEmitter {
   }
 
   /** A fresh look for one CLI (it may have been installed since the start) and how to install it. */
-  toolInstallInfo(tool: AgentTool): ToolInstallInfo {
+  async toolInstallInfo(tool: InstallTarget): Promise<ToolInstallInfo> {
+    if (isRequirement(tool)) return requirementInfo(tool);
     if (!isAgentTool(tool)) throw new Error('Unknown tool.');
     const settings = this.settingsStore.get();
     const command =
@@ -567,10 +569,11 @@ export class PtyManager extends EventEmitter {
 
     // The vendor's installer for a missing CLI, after the user agreed (fixed commands only)
     if (req.installTool !== undefined) {
-      if (!isAgentTool(req.installTool)) throw new Error('Unknown tool to install.');
+      const target: unknown = req.installTool;
+      if (!isAgentTool(target) && !isRequirement(target)) throw new Error('Unknown program to install.');
       // The user already said yes in Vice
       env.CODEX_NON_INTERACTIVE = '1';
-      return { spawn: installSpawn(req.installTool, WINDOWS_POWERSHELL), env };
+      return { spawn: isRequirement(target) ? requirementSpawn(target) : installSpawn(target, WINDOWS_POWERSHELL), env };
     }
 
     if (req.tool === 'claude') {

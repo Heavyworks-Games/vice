@@ -48,6 +48,11 @@ declare namespace ViceModule {
      */
     uses?: string[];
     /**
+     * Programs your module runs on the user's computer. When one is missing, Vice offers to install
+     * it (the user can decline) when your module is installed or opened: still handle its absence.
+     */
+    needs?: Array<'node' | 'git' | 'dotnet' | 'python'>;
+    /**
      * Hard dependencies: module id -> version range, e.g. { "steam-core": "^1.2.0" } (max 16).
      * Ranges: "*", "1.2.3" (exact), ">=1.2.3", "^1.2.3" (same major; 0.x: same minor), "~1.2.3"
      * (same minor). Vice installs them (from the module list, by manifest id) together with this

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { hk, modKey, primaryKey } from './shared/keys';
 import { fileManagerName, hostPlatform, isWindowsHost, shellLabel } from './shared/hostUi';
 import { ToolInstallDialog } from './components/ToolInstallDialog';
+import { SetupDialog } from './components/SetupDialog';
+import { moduleNeeds, REQUIREMENTS } from './shared/requirements';
 import './app-shell.css';
 import {
   Activity,
@@ -65,6 +67,8 @@ import type {
   TerminalSession,
   TerminalThemeId,
   AgentTool,
+  InstallTarget,
+  Requirement,
   ToolAvailability,
   ToolInstallInfo,
   ToolKind,
@@ -862,7 +866,14 @@ export default function App() {
     answer: (install: boolean) => void;
   } | null>(null);
   /** Installs asked for or running: a second launch of the same tool waits for the first. */
-  const pendingInstallsRef = useRef(new Map<AgentTool, Promise<boolean>>());
+  const pendingInstallsRef = useRef(new Map<InstallTarget, Promise<boolean>>());
+  /** Requirements the user was asked about since the start: "Not now" is not asked again. */
+  const askedRequirementsRef = useRef(new Set<Requirement>());
+  const [setupPrompt, setSetupPrompt] = useState<{
+    items: ToolInstallInfo[];
+    preselected: InstallTarget[];
+    answer: (install: InstallTarget[]) => void;
+  } | null>(null);
   /** Install tabs being waited for: session id -> told the exit code (null = tab closed). */
   const installExitRef = useRef(new Map<string, (exitCode: number | null) => void>());
   const [folders, setFolders] = useState<WorkspaceFolder[]>([]);
@@ -2123,9 +2134,11 @@ export default function App() {
   }, [handleOpenFileInTab]);
 
   // Open a dockable Git Diff & Commit Review tab
+  const ensureRequirementsRef = useRef<(needs: Requirement[]) => Promise<void>>(async () => {});
   const handleOpenGitDiffTab = useCallback(
     (cwd: string, initialFile?: string) => {
       if (!cwd) return;
+      ensureRequirementsRef.current(['git']).catch(() => {});
       const norm = cwd.toLowerCase();
       const existing = gitDiffTabsRef.current.find((t) => t.cwd.toLowerCase() === norm);
       if (existing) {
@@ -2196,9 +2209,11 @@ export default function App() {
    * each click, like a new chat; others focus theirs. Placement follows the other launchers
    * (focused group, `inNewPane` split, or an explicit group).
    */
+  const ensureModuleNeedsRef = useRef<(mod: InstalledModule | undefined) => void>(() => {});
   const openModuleTab = useCallback(
     (moduleId: string, opts?: { inNewPane?: boolean; targetLeafId?: string; cwd?: string; newTab?: boolean }) => {
       const mod = installedModulesRef.current.find((m) => m.id === moduleId);
+      ensureModuleNeedsRef.current(mod);
       // a companion tab (bound to one chat) is not "the" tab of the module: reuse the free one
       const existing = moduleTabsRef.current.find((t) => t.moduleId === moduleId && !t.context?.sessionId);
       // Opened from a launcher for a folder: tell the module (vice.on('launch', { cwd }))
@@ -2407,9 +2422,16 @@ export default function App() {
     }
   }, []);
 
-  /** Offers the vendor's installer for a missing CLI and runs it in a tab. true: ready to launch. */
+  /** Running modules got their PATH when they started: restart those that use the new program. */
+  const reloadModulesNeeding = async (need: Requirement) => {
+    for (const m of installedModulesRef.current) {
+      if (m.enabled && moduleNeeds(m).includes(need)) await modulesApi?.reload(m.id).catch(() => {});
+    }
+  };
+
+  /** Offers the installer of a missing program and runs it in a tab. true: ready to use. */
   const offerInstall = useCallback(
-    async (tool: AgentTool): Promise<boolean> => {
+    async (tool: InstallTarget, agreedAlready = false): Promise<boolean> => {
       const refreshTools = () => window.termdesk.checkTools().then(setTools).catch(() => {});
       const info = await window.termdesk.getToolInstallInfo(tool);
       if (info.found) {
@@ -2424,7 +2446,7 @@ export default function App() {
         );
         return false;
       }
-      const agreed = await new Promise<boolean>((resolve) => {
+      const agreed = agreedAlready || await new Promise<boolean>((resolve) => {
         setInstallPrompt({
           info,
           answer: (install) => {
@@ -2453,7 +2475,8 @@ export default function App() {
 
       const after = await window.termdesk.getToolInstallInfo(tool);
       void refreshTools();
-      if (code !== 0 || !after.found) {
+      // (winget and package managers can end with an error although the program is there)
+      if (!after.found) {
         pushToast(
           `${info.label} was not installed`,
           code !== 0 ? 'The installer failed: its tab says why.' : 'The installer ended, but Vice cannot find the program.',
@@ -2482,12 +2505,103 @@ export default function App() {
     [offerInstall]
   );
 
+  /** Asks (once) about programs that are missing and installs them. */
+  const ensureRequirements = useCallback(
+    async (needs: Requirement[]): Promise<void> => {
+      if (hostPlatform() === 'web') return;
+      for (const need of needs) {
+        if (askedRequirementsRef.current.has(need)) {
+          await pendingInstallsRef.current.get(need);
+          continue;
+        }
+        askedRequirementsRef.current.add(need);
+        const before = await window.termdesk.getToolInstallInfo(need);
+        if (before.found) continue;
+        const pending = offerInstall(need).finally(() => pendingInstallsRef.current.delete(need));
+        pendingInstallsRef.current.set(need, pending);
+        if (await pending) await reloadModulesNeeding(need);
+      }
+    },
+    [offerInstall]
+  );
+  const ensureModuleNeeds = useCallback(
+    (mod: InstalledModule | undefined) => {
+      if (!mod?.enabled) return;
+      ensureRequirements(moduleNeeds(mod)).catch((err) =>
+        pushToast('Could not check what the module needs', String((err as Error)?.message || err))
+      );
+    },
+    [ensureRequirements, pushToast]
+  );
+  ensureModuleNeedsRef.current = ensureModuleNeeds;
+  ensureRequirementsRef.current = ensureRequirements;
+
+  /** Which programs are missing, and which of them to install. `always`: also when nothing is. */
+  const runSetup = useCallback(
+    async (always: boolean) => {
+      const targets: InstallTarget[] = always
+        ? ['claude', 'codex', 'agy', ...REQUIREMENTS]
+        : ['claude', 'codex', 'agy', 'node', 'git'];
+      const items = await Promise.all(targets.map((t) => window.termdesk.getToolInstallInfo(t)));
+      const missing = items.filter((i) => !i.found && !i.customCommand);
+      const agents = items.filter((i) => !(REQUIREMENTS as readonly string[]).includes(i.tool));
+      // One agent CLI is enough to work with: the others are offered when they are started
+      const worthAsking = agents.every((i) => !i.found) || missing.some((i) => i.tool === 'node' || i.tool === 'git');
+      if (!always) {
+        const saved = await window.termdesk.updateSettings({ setupShown: true });
+        setSettings(saved);
+        if (!worthAsking) return;
+      }
+      const chosen = await new Promise<InstallTarget[]>((resolve) => {
+        setSetupPrompt({
+          items: items.filter((i) => !i.customCommand),
+          preselected: missing.filter((i) => !i.manual && (i.tool === 'node' || i.tool === 'git')).map((i) => i.tool),
+          answer: (install) => {
+            setSetupPrompt(null);
+            resolve(install);
+          },
+        });
+      });
+      // One after the other: two package managers at once would block each other
+      for (const tool of chosen) {
+        const pending = offerInstall(tool, true).finally(() => pendingInstallsRef.current.delete(tool));
+        pendingInstallsRef.current.set(tool, pending);
+        if ((await pending) && (REQUIREMENTS as readonly string[]).includes(tool)) {
+          await reloadModulesNeeding(tool as Requirement);
+        }
+      }
+    },
+    [offerInstall]
+  );
+
+  // First start
+  const setupStartedRef = useRef(false);
+  useEffect(() => {
+    if (!settings || !tools || settings.setupShown || setupStartedRef.current || hostPlatform() === 'web') return;
+    setupStartedRef.current = true;
+    runSetup(false).catch(() => {});
+  }, [settings, tools, runSetup]);
+
+  // A module installed since the start: ask for what it needs right away
+  const knownModulesRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!modulesLoaded) return;
+    const known = knownModulesRef.current;
+    knownModulesRef.current = new Set(installedModules.map((m) => m.id));
+    if (known) for (const m of installedModules) if (!known.has(m.id)) ensureModuleNeeds(m);
+  }, [installedModules, modulesLoaded, ensureModuleNeeds]);
+
   const createAndShowSession = useCallback(
     async (
       req: CreateSessionRequest,
       opts?: { inNewPane?: boolean; targetLeafId?: string }
     ) => {
       if (!(await ensureTool(req.tool))) throw new ToolMissingError(req.tool);
+      if (req.tool === 'claude') {
+        const s = await window.termdesk.getSettings();
+        const profile = s.profiles.find((p) => p.id === (req.profileId || s.activeProfileId));
+        if (profile?.apiKey && profile.useAgentSdk) await ensureRequirements(['node']); // Vice Agent
+      }
       setPendingRestore(null);
       const created = await window.termdesk.createSession(req);
       terminatedIdsRef.current.delete(created.id);
@@ -2499,7 +2613,7 @@ export default function App() {
       showSessionInDock(created.id, opts);
       return created;
     },
-    [ensureTool, showSessionInDock]
+    [ensureTool, ensureRequirements, showSessionInDock]
   );
 
   const activeProfile = useMemo<ClaudeProfile>(() => {
@@ -5765,6 +5879,10 @@ export default function App() {
             setSettingsModalOpen(false);
             ensureTool(tool).catch((err) => pushToast('Could not install it', String((err as Error)?.message || err)));
           }}
+          onSetup={() => {
+            setSettingsModalOpen(false);
+            runSetup(true).catch((err) => pushToast('Could not check the programs', String((err as Error)?.message || err)));
+          }}
           onClose={() => setSettingsModalOpen(false)}
           onApplyThemeLive={handleApplyTheme}
           onOpenThemeMaker={openThemeMaker}
@@ -5782,6 +5900,9 @@ export default function App() {
         />
       )}
 
+      {setupPrompt && (
+        <SetupDialog items={setupPrompt.items} preselected={setupPrompt.preselected} onAnswer={setupPrompt.answer} />
+      )}
       {installPrompt && <ToolInstallDialog info={installPrompt.info} onAnswer={installPrompt.answer} />}
 
       {remoteModalOpen && remoteStatus && (

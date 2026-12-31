@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Requirement } from '../../../src/shared/types';
+import { REQUIREMENTS } from '../../../src/shared/requirements';
 import { pathKey } from '../fsUtil';
 import { isUncOrDevicePath } from '../pathPolicy';
 import { isValidRange } from '../../../src/shared/semver';
@@ -195,6 +197,14 @@ export function validateManifest(raw: unknown, dir: string, checkFiles = true): 
         }
       }
       out.permissions = perms;
+    }
+  }
+
+  if (m.needs !== undefined) {
+    if (!Array.isArray(m.needs) || m.needs.some((n) => !(REQUIREMENTS as readonly unknown[]).includes(n))) {
+      problems.push(`"needs" must be an array of: ${REQUIREMENTS.join(', ')}.`);
+    } else {
+      out.needs = [...new Set(m.needs as Requirement[])];
     }
   }
 

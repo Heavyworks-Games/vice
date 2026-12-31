@@ -44,8 +44,12 @@ export const ToolInstallDialog: React.FC<ToolInstallDialogProps> = ({ info, onAn
         </div>
         <div className="modal-body" style={{ gap: 12 }}>
           <p style={{ margin: 0, lineHeight: 1.5 }}>
-            {info.label} is not installed on this computer. Vice can download it with {info.vendor}&apos;s own
-            installer. It runs in a tab where you can watch it, and your session starts when it is done.
+            {info.label} is not installed on this computer. {info.why}{' '}
+            {info.manual
+              ? `Vice cannot install it here: get it from ${info.vendor}, then try again.`
+              : info.why
+                ? 'Do you want to install it from here? It runs in a tab where you can watch it.'
+                : `Vice can download it with ${info.vendor}'s own installer. It runs in a tab where you can watch it, and your session starts when it is done.`}
           </p>
           <code style={{ overflowWrap: 'anywhere', color: 'var(--text-secondary)' }}>{info.url}</code>
         </div>
@@ -56,9 +60,11 @@ export const ToolInstallDialog: React.FC<ToolInstallDialogProps> = ({ info, onAn
           <button className="btn" onClick={() => onAnswer(false)}>
             Not now
           </button>
-          <button ref={installRef} className="btn primary" onClick={() => onAnswer(true)}>
-            <Download size={13} /> Download &amp; install
-          </button>
+          {!info.manual && (
+            <button ref={installRef} className="btn primary" onClick={() => onAnswer(true)}>
+              <Download size={13} /> Download &amp; install
+            </button>
+          )}
         </div>
       </div>
     </div>

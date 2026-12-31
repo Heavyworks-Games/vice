@@ -136,7 +136,7 @@ export interface TerminalSession {
 
 export interface CreateSessionRequest {
   /** Run the vendor's installer for this CLI instead of a shell (the user agreed to it). */
-  installTool?: AgentTool;
+  installTool?: InstallTarget;
   /** New sessions only: fail with "Folder not found" instead of falling back to the home folder. */
   strictCwd?: boolean;
   tool: ToolKind;
@@ -424,6 +424,8 @@ export interface AppSettings {
   autoRestoreWorkspace: boolean;
   /** Remote clients only: the OS of the computer Vice runs on. */
   hostPlatform?: string;
+  /** The first-start question about missing programs was shown. */
+  setupShown?: boolean;
   startWithWindows: boolean;
   startMinimizedToTray: boolean;
   quakeShortcut: string;
@@ -468,14 +470,23 @@ export interface HistoryScanResult {
 /** An agent CLI Vice can launch and install. */
 export type AgentTool = 'claude' | 'codex' | 'agy';
 
+/** Other programs Vice or its modules use and can install. */
+export type Requirement = 'node' | 'git' | 'dotnet' | 'python';
+
+export type InstallTarget = AgentTool | Requirement;
+
 export interface ToolInstallInfo {
-  tool: AgentTool;
+  tool: InstallTarget;
   found: boolean;
   label: string;
   vendor: string;
-  /** The vendor's install script Vice would run. */
+  /** The vendor's install script (or the package) Vice would use. */
   url: string;
   docs: string;
+  /** Requirements: what it is for. */
+  why?: string;
+  /** Vice cannot install it here: only the vendor's page (`docs`) helps. */
+  manual?: boolean;
   /** Settings names another program for this tool: installing the CLI would not provide it. */
   customCommand?: string;
 }
@@ -627,6 +638,8 @@ export interface ViceModuleManifest {
   /** Hard dependencies: module id -> version range ("*", "1.2.3", ">=1.2.3", "^1.2.3", "~1.2.3"), max 16.
    *  Installed automatically with the module; the module can't be enabled while one is missing / disabled. */
   requires?: Record<string, string>;
+  /** Programs the module runs. Vice offers to install missing ones when the module is installed or opened. */
+  needs?: Requirement[];
   /** Start the backend with Vice (and on enable/install) even when no tab is open, for hubs /
    *  services other modules call. Costs memory: use only when needed. Needs a "backend". */
   backgroundStart?: boolean;
@@ -1045,7 +1058,7 @@ export interface TermDeskAPI {
   getGitStatus: (cwd: string, force?: boolean) => Promise<GitFolderStatus>;
   checkTools: () => Promise<ToolAvailability>;
   /** Looks for one CLI again and says how it would be installed. */
-  getToolInstallInfo: (tool: AgentTool) => Promise<ToolInstallInfo>;
+  getToolInstallInfo: (tool: InstallTarget) => Promise<ToolInstallInfo>;
   /** OS Vice runs on; 'web' in a remote browser (settings.hostPlatform has the computer's). */
   platform: string;
   saveTranscript: (defaultFilename: string, content: string) => Promise<{ saved: boolean; path?: string }>;

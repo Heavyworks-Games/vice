@@ -61,7 +61,7 @@ import { opensAsProgram, setStartAtLogin } from './services/desktop';
 import { adoptLoginShellPath, IS_MAC } from './services/platform';
 import { isMaskedSecret, maskSecret } from '../src/shared/types';
 import type {
-  AgentTool,
+  InstallTarget,
   AppSettings,
   CreateSessionRequest,
   FileInspectResult,
@@ -879,7 +879,7 @@ function registerIpc(): void {
   ipcMain.handle('workspace:consumeLaunchRequests', () => pendingLaunchRequests.splice(0));
   ipcMain.handle('history:purgeTrash', () => purgeExpiredTrashedChats(settingsStore));
   ipcMain.handle('tools:check', () => ptyManager.checkTools());
-  ipcMain.handle('tools:installInfo', (_e, tool: AgentTool) => ptyManager.toolInstallInfo(tool));
+  ipcMain.handle('tools:installInfo', (_e, tool: InstallTarget) => ptyManager.toolInstallInfo(tool));
   ipcMain.handle('transcript:save', async (_e, defaultFilename: string, content: string) => {
     const safeName = (defaultFilename || 'terminal-log.txt').replace(/[<>:"/\\|?*]+/g, '_');
     const opts: Electron.SaveDialogOptions = {

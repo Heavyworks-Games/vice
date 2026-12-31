@@ -63,6 +63,10 @@ installer and then starts your session. CLIs you already have
 ([Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex),
 Antigravity) are found on your PATH.
 
+Vice asks the same way about other programs it needs: at the first start for Node.js and Git, and when
+a module needs one (the .NET SDK for Roslyn C#, Python for Artboard). **Settings → CLI Diagnostics → Other
+programs** checks them again.
+
 Optional extras:
 - [Git](https://git-scm.com) for the Git review tab.
 - Node.js 22.5+ lets Vice read Antigravity and Codex chat titles from their databases.

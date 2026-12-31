@@ -4320,3 +4320,10 @@ select:focus-visible {
   top: auto;
   right: auto;
 }
+
+/* First-start setup */
+.setup-row { display: flex; gap: 10px; align-items: flex-start; }
+.setup-row > input, .setup-row > svg { flex: none; width: 16px; height: 16px; margin: 2px 0 0; }
+.setup-text { display: flex; flex-direction: column; gap: 2px; line-height: 1.45; }
+.setup-text > span { color: var(--text-secondary); }
+.setup-link { padding: 0; border: 0; background: none; color: var(--accent-primary); font: inherit; cursor: pointer; text-decoration: underline; }

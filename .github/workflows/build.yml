@@ -1,5 +1,6 @@
 # Tests Vice on Windows, macOS and Linux and builds the macOS and Linux downloads. The Linux archive
-# is then installed with install.sh and started on different distribution families.
+# is then installed with install.sh and started on different distribution families, where Vice has to
+# install Node.js, Git and Codex itself.
 # Runs for pull requests and branches; release.yml calls it for releases.
 name: Build
 
@@ -35,6 +36,38 @@ jobs:
         if: runner.os != 'Linux'
         run: npm run test:smoke
       - name: Start the app
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:smoke
+
+  # The trusted modules, as published: each one is loaded and opened
+  modules:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Get the modules
+        run: |
+          mkdir ../modules
+          for repo in $(node -p "require('./modules/registry.json').modules.map((m) => m.repo).join(' ')"); do
+            dir=../modules/$(basename "$repo")
+            git clone -q --depth 1 "$repo" "$dir"
+            if node -e "process.exit(Object.keys(require('$dir/package.json').dependencies || {}).length ? 0 : 1)" 2>/dev/null; then (cd "$dir" && npm install --omit=dev --no-audit --no-fund); fi
+          done
+          echo "VICE_SMOKE_MODULES=$(ls -d "$(cd ../modules && pwd)"/* | paste -sd ';' -)" >> "$GITHUB_ENV"
+      - name: Open each module
+        if: runner.os != 'Linux'
+        run: npm run test:smoke
+      - name: Open each module
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:smoke
 
@@ -119,7 +152,7 @@ jobs:
           - image: ghcr.io/void-linux/void-glibc-full:latest
             setup: xbps-install -Syu xbps && xbps-install -Syu curl tar gzip procps-ng xorg-server-xvfb gtk+3 nss alsa-lib libgbm
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -134,7 +167,7 @@ jobs:
         env:
           SETUP: ${{ matrix.setup }}
         run: |
-          docker run --rm --shm-size=1g -e SETUP -v "$PWD:/src:ro" -v "$(dirname "$(dirname "$(command -v node)")"):/node:ro" ${{ matrix.image }} sh -c '
+          docker run --rm --shm-size=1g -e SETUP -e CI=1 -e VICE_SMOKE_INSTALL=1 -v "$PWD:/src:ro" -v "$(dirname "$(dirname "$(command -v node)")"):/node:ro" ${{ matrix.image }} sh -c '
             set -e
             eval "$SETUP"
             VICE_ARCHIVE=$(ls /src/release/Vice-*-linux-x64.tar.gz) sh /src/install.sh

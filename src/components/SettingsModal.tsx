@@ -20,6 +20,7 @@ import {
   Wand2,
   X,
   XCircle,
+  Wrench,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -85,6 +86,8 @@ interface SettingsModalProps {
   tools: ToolAvailability | null;
   /** Offers to download a missing CLI (closes the settings). */
   onInstallTool: (tool: AgentTool) => void;
+  /** Shows which other programs (Node.js, Git...) are missing (closes the settings). */
+  onSetup: () => void;
   onClose: () => void;
   onSave: (patch: Partial<AppSettings>) => Promise<void>;
   onApplyThemeLive?: (themeId: TerminalThemeId) => void;
@@ -327,6 +330,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   tools,
   onInstallTool,
+  onSetup,
   onClose,
   onSave,
   onApplyThemeLive,
@@ -1382,7 +1386,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {t.found ? 'Found' : 'Missing'}
               </span>
             ),
-          }))
+          })).concat({
+            id: 'diag-setup',
+            label: 'Other programs',
+            help: 'Node.js, Git, .NET and Python, which agents and modules use.',
+            helpMono: false,
+            keywords: 'diagnostics node git dotnet python install setup requirements',
+            icon: <Wrench size={15} />,
+            control: (
+              <button className="btn" onClick={onSetup}>
+                Check
+              </button>
+            ),
+          })
         : [
             {
               id: 'diag-loading',
