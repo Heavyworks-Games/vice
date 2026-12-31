@@ -156,7 +156,7 @@ jobs:
           - image: archlinux:latest
             setup: pacman -Syu --noconfirm curl tar gzip procps-ng xorg-server-xvfb gtk3 nss alsa-lib mesa
           - image: opensuse/tumbleweed
-            setup: zypper -n install curl tar gzip procps xorg-x11-server-Xvfb libgtk-3-0 mozilla-nss libasound2 libgbm1
+            setup: zypper -n install curl tar gzip findutils procps xorg-x11-server-Xvfb libgtk-3-0 mozilla-nss libasound2 libgbm1
           - image: ghcr.io/void-linux/void-glibc-full:latest
             setup: xbps-install -Syu xbps && xbps-install -Syu curl tar gzip procps-ng xorg-server-xvfb gtk+3 nss alsa-lib libgbm
     runs-on: ubuntu-latest
